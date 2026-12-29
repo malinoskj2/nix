@@ -12,6 +12,7 @@ in
   additions =
     final: _prev:
     import ../pkgs {
+      inherit (inputs) crane;
       pkgs = final;
     };
 

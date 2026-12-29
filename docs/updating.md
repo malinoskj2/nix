@@ -1356,6 +1356,11 @@ Treat a bump as a hardware change and test it on the device.
   A server whose launcher can't run in the build, such as the craft apps' on the
   host, names the command behind it in `capture`. Once a server runs, mcp-lazy
   compares its lists with the capture and sends `list_changed` when they differ.
+  Each list can span 128 pages and 16 MiB. A repeated cursor or a larger list
+  stops discovery. A single protocol line can use 16 MiB. Startup and pipe
+  queues hold up to 256 messages and 32 MiB each. Excess requests during
+  startup get an error. A full output pipe queue ends the session so that a
+  blocked peer cannot hold up shutdown.
   To update its crates, change `Cargo.toml` and `Cargo.lock`, then build
   `'.#mcp-lazy.tests.protocol'` and `'.#worktree-closeout.tests.closeout'`,
   which also runs it. [`bot-sandbox-refresh`](../pkgs/bot-sandbox-refresh)

@@ -22,6 +22,7 @@
       repo = "palette";
       flake = false;
     };
+    crane.follows = "tohru/crane";
     flake-parts = {
       type = "github";
       owner = "hercules-ci";

@@ -394,6 +394,10 @@
         "apple-fonts": "apple-fonts",
         "catppuccin": "catppuccin",
         "catppuccin-palette": "catppuccin-palette",
+        "crane": [
+          "tohru",
+          "crane"
+        ],
         "flake-parts": "flake-parts",
         "home-manager": "home-manager",
         "iets": "iets",

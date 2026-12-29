@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read, Write};
 use std::os::unix::fs::FileExt;
@@ -9,6 +9,39 @@ use serde_json::Value;
 use serde_json::value::RawValue;
 
 use crate::message::Fields;
+
+#[derive(Debug, Default)]
+pub(crate) struct Pages {
+    cursors: BTreeSet<String>,
+    bytes: usize,
+}
+
+impl Pages {
+    pub(crate) fn record(&mut self, bytes: usize, next: Option<&str>) -> Result<()> {
+        const MAX_PAGES: usize = 128;
+        self.bytes += bytes;
+        ensure!(self.bytes <= 16 * 1024 * 1024, "listing exceeded 16 MiB");
+        if let Some(cursor) = next {
+            ensure!(
+                self.cursors.len() + 1 < MAX_PAGES,
+                "listing exceeded {MAX_PAGES} pages"
+            );
+            ensure!(
+                self.cursors.insert(cursor.to_owned()),
+                "repeated listing cursor"
+            );
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn list_budget_includes_the_last_page() -> Result<()> {
+    let mut pages = Pages::default();
+    pages.record(15 * 1024 * 1024, Some("more"))?;
+    assert!(pages.record(1024 * 1024 + 1, None).is_err());
+    Ok(())
+}
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) enum Listing {

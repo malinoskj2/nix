@@ -1,6 +1,6 @@
 use std::io::{self, Write};
 use std::mem;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 use std::time::Duration;
 
 use anyhow::Result;
@@ -15,7 +15,7 @@ use crate::server::Event;
 /// The harness's end of the connection.
 #[derive(Debug)]
 pub(crate) struct Client {
-    events: Sender<Event>,
+    events: SyncSender<Event>,
     output: Output,
 }
 
@@ -27,7 +27,7 @@ enum Output {
 }
 
 impl Client {
-    pub(crate) fn new(events: Sender<Event>) -> Self {
+    pub(crate) fn new(events: SyncSender<Event>) -> Self {
         Self {
             events,
             output: Output::Direct,
@@ -49,6 +49,14 @@ impl Client {
         if let Output::Queued(outbox) = mem::replace(&mut self.output, Output::Lost) {
             outbox.finish(patience);
         }
+    }
+
+    pub(crate) fn overflowed(&self) -> bool {
+        matches!(&self.output, Output::Queued(outbox) if outbox.overflowed())
+    }
+
+    pub(crate) fn lost(&self) -> bool {
+        matches!(self.output, Output::Lost)
     }
 
     pub(crate) fn send(&mut self, line: Vec<u8>) {
@@ -79,13 +87,13 @@ impl Client {
             Output::Lost => Ok(()),
         };
         if let Err(error) = written {
-            lose(&self.events, &error);
+            report(format_args!("cannot write to the client: {error}"));
             self.output = Output::Lost;
         }
     }
 }
 
-fn lose(events: &Sender<Event>, error: &io::Error) {
+fn lose(events: &SyncSender<Event>, error: &io::Error) {
     report(format_args!("cannot write to the client: {error}"));
     let _ = events.send(Event::ClientGone);
 }

@@ -1,12 +1,12 @@
 {
+  craneLib,
   lib,
   makeBinaryWrapper,
   nodejs-slim,
   runCommand,
-  rustPlatform,
 }:
 let
-  mcp-lazy = rustPlatform.buildRustPackage {
+  common = {
     pname = "mcp-lazy";
     version = "1.0.0";
 
@@ -18,22 +18,35 @@ let
         ./src
       ];
     };
-    cargoLock.lockFile = ./Cargo.lock;
-
-    passthru = {
-      inherit wrap;
-      tests.protocol = runCommand "mcp-lazy-test" { nativeBuildInputs = [ nodejs-slim ]; } ''
-        node ${./test.mjs} ${lib.getExe mcp-lazy}
-        touch $out
-      '';
-    };
-
-    meta = {
-      description = "Answers a stdio MCP server's handshake and catalogs from a build-time capture, starting the server on first use";
-      mainProgram = "mcp-lazy";
-      platforms = lib.platforms.linux;
-    };
   };
+  build = common // {
+    cargoArtifacts = craneLib.buildDepsOnly common;
+  };
+  mcp-lazy = craneLib.buildPackage (
+    build
+    // {
+      doCheck = false;
+
+      passthru = {
+        inherit wrap;
+        tests.clippy = craneLib.cargoClippy (
+          build // { cargoClippyExtraArgs = "--all-targets -- -D warnings"; }
+        );
+        tests.unit = craneLib.cargoTest build;
+        tests.doc = craneLib.cargoDoc build;
+        tests.protocol = runCommand "mcp-lazy-test" { nativeBuildInputs = [ nodejs-slim ]; } ''
+          node ${./test.mjs} ${lib.getExe mcp-lazy}
+          touch $out
+        '';
+      };
+
+      meta = {
+        description = "Answers a stdio MCP server's handshake and catalogs from a build-time capture, starting the server on first use";
+        mainProgram = "mcp-lazy";
+        platforms = lib.platforms.linux;
+      };
+    }
+  );
 
   exports = lib.concatMapAttrsStringSep "" (k: v: "export ${k}=${lib.escapeShellArg v}\n");
 

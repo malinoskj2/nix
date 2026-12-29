@@ -15,7 +15,10 @@
     }:
     let
       localPackages = lib.filterAttrs (_: lib.meta.availableOn pkgs.stdenv.hostPlatform) (
-        import ../pkgs { inherit pkgs; }
+        import ../pkgs {
+          inherit pkgs;
+          inherit (inputs) crane;
+        }
       );
       unexported = lib.subtractLists (lib.attrNames self'.packages) (lib.attrNames localPackages);
       evalHomeModules =
@@ -190,6 +193,9 @@
             secrets-agents = self'.packages.secret.tests.agents;
             worktree-closeout = self'.packages.worktree-closeout.tests.closeout;
             mcp-lazy = self'.packages.mcp-lazy.tests.protocol;
+            mcp-lazy-clippy = self'.packages.mcp-lazy.tests.clippy;
+            mcp-lazy-unit = self'.packages.mcp-lazy.tests.unit;
+            mcp-lazy-doc = self'.packages.mcp-lazy.tests.doc;
             laravel-boost-mcp = self'.packages.laravel-boost-mcp.tests.launcher;
             tmp-sweep = self'.packages.tmp-sweep.tests.sweep;
             main-checkout-report = self'.packages.main-checkout-report.tests.report;

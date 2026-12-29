@@ -1,16 +1,19 @@
 use std::mem;
 use std::ops::ControlFlow;
 use std::process::{ExitCode, ExitStatus};
-use std::sync::mpsc::Sender;
+use std::sync::Arc;
+use std::sync::atomic::AtomicBool;
+use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
 use rustix::process::Signal;
 use serde_json::Value;
 
 use crate::capture::discover;
-use crate::catalog::{Catalog, Listing};
+use crate::catalog::{Catalog, Listing, Pages};
 use crate::client::{Client, Front, Verdict};
 use crate::message::{self, Fault, Fields, INITIALIZE_ID, Message, Outcome};
+use crate::outbox::{MAX_BYTES, MAX_PENDING};
 use crate::report;
 use crate::serve::{START_GRACE, STOP_GRACE, Session};
 use crate::server::{Event, Leftovers, Server, ServerCommand, exit_code};
@@ -23,7 +26,8 @@ const LIST_ID: &str = "mcp-lazy-list";
 pub(crate) struct Relay {
     front: Front,
     command: ServerCommand,
-    events: Sender<Event>,
+    events: SyncSender<Event>,
+    disconnected: Arc<AtomicBool>,
     state: State,
     closing: bool,
     stop_at: Option<Instant>,
@@ -68,8 +72,8 @@ impl Session for Relay {
         ControlFlow::Continue(())
     }
 
-    fn is_idle(&self) -> bool {
-        matches!(self.state, State::Idle)
+    fn server(&self) -> Option<&Server> {
+        self.state.server()
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -82,11 +86,17 @@ impl Session for Relay {
 }
 
 impl Relay {
-    pub(crate) fn new(front: Front, command: ServerCommand, events: Sender<Event>) -> Self {
+    pub(crate) fn new(
+        front: Front,
+        command: ServerCommand,
+        events: SyncSender<Event>,
+        disconnected: Arc<AtomicBool>,
+    ) -> Self {
         Self {
             front,
             command,
             events,
+            disconnected,
             state: State::Idle,
             closing: false,
             stop_at: None,
@@ -100,7 +110,15 @@ impl Relay {
                 Verdict::NeedsLists => self.discover(line),
                 Verdict::NeedsServer => self.start(line),
             },
-            State::Starting { queue, .. } => queue.push(line),
+            State::Starting { queue, .. } => {
+                if queue.len() >= MAX_PENDING
+                    || queue.iter().map(Vec::len).sum::<usize>() + line.len() > MAX_BYTES
+                {
+                    self.refuse(&[line], message::BUSY);
+                } else {
+                    queue.push(line);
+                }
+            }
             State::Ready { server, .. } => server.send(line),
         }
     }
@@ -108,7 +126,11 @@ impl Relay {
     /// Every harness asks for the lists as it starts, so this run ends with the answer and only a
     /// call starts the server that stays.
     fn discover(&mut self, line: Vec<u8>) {
-        match discover(&self.command, &self.front.initialize_params()) {
+        match discover(
+            &self.command,
+            &self.front.initialize_params(),
+            &self.disconnected,
+        ) {
             Ok(catalog) => {
                 self.front.catalog = catalog;
                 self.front.settle(&line);
@@ -263,6 +285,7 @@ impl Relay {
 #[derive(Debug)]
 struct ListCheck {
     waiting: Vec<Listing>,
+    pages: Pages,
     items: Vec<Value>,
     cursor: Option<Value>,
 }
@@ -276,6 +299,7 @@ impl ListCheck {
 
         Self {
             waiting,
+            pages: Pages::default(),
             items: Vec::new(),
             cursor: None,
         }
@@ -299,8 +323,8 @@ impl ListCheck {
     /// notification that makes the client ask again.
     fn take(&mut self, outcome: Outcome<'_>, catalog: &Catalog) -> Option<&'static str> {
         let listing = *self.waiting.last()?;
-        let mut page = match outcome {
-            Ok(page) => message::fields(Some(page)),
+        let page = match outcome {
+            Ok(page) => page,
             Err(error) => {
                 report(format_args!("{} failed: {}", listing.method(), error.get()));
                 self.next_listing();
@@ -308,10 +332,20 @@ impl ListCheck {
             }
         };
 
+        let bytes = page.get().len();
+        let mut page = message::fields(Some(page));
+        self.cursor = page.remove("nextCursor").filter(Value::is_string);
+        if let Err(error) = self
+            .pages
+            .record(bytes, self.cursor.as_ref().and_then(Value::as_str))
+        {
+            report(format_args!("{} failed: {error}", listing.method()));
+            self.next_listing();
+            return None;
+        }
         if let Some(Value::Array(items)) = page.remove(listing.items()) {
             self.items.extend(items);
         }
-        self.cursor = page.remove("nextCursor").filter(Value::is_string);
         if self.cursor.is_some() {
             return None;
         }
@@ -332,6 +366,7 @@ impl ListCheck {
 
     fn next_listing(&mut self) -> Vec<Value> {
         self.waiting.pop();
+        self.pages = Pages::default();
         self.cursor = None;
         mem::take(&mut self.items)
     }

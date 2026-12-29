@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 use std::mem;
 use std::ops::ControlFlow;
 use std::process::ExitCode;
-use std::sync::mpsc::Sender;
+use std::sync::mpsc::SyncSender;
 use std::time::{Duration, Instant};
 
 use rustix::process::Signal;
@@ -10,6 +10,7 @@ use serde_json::Value;
 
 use crate::client::{Client, Front, Verdict};
 use crate::message::{self, INITIALIZE_ID, Message, Outcome};
+use crate::outbox::{MAX_BYTES, MAX_PENDING};
 use crate::report;
 use crate::serve::{START_GRACE, STOP_GRACE, Session};
 use crate::server::{Event, Leftovers, Server, ServerCommand};
@@ -21,7 +22,7 @@ use crate::server::{Event, Leftovers, Server, ServerCommand};
 pub(crate) struct Restartable {
     front: Front,
     command: ServerCommand,
-    events: Sender<Event>,
+    events: SyncSender<Event>,
     running: Option<Running>,
     queue: Vec<Queued>,
     in_flight: Vec<InFlight>,
@@ -85,8 +86,8 @@ impl Session for Restartable {
         }
     }
 
-    fn is_idle(&self) -> bool {
-        self.running.is_none()
+    fn server(&self) -> Option<&Server> {
+        self.running.as_ref().map(|running| &running.server)
     }
 
     fn deadline(&self) -> Option<Instant> {
@@ -99,7 +100,7 @@ impl Session for Restartable {
 }
 
 impl Restartable {
-    pub(crate) fn new(front: Front, command: ServerCommand, events: Sender<Event>) -> Self {
+    pub(crate) fn new(front: Front, command: ServerCommand, events: SyncSender<Event>) -> Self {
         Self {
             front,
             command,
@@ -194,8 +195,30 @@ impl Restartable {
             return;
         }
 
+        if !id.is_string() && !id.is_number() {
+            self.front
+                .client
+                .reject(&Value::Null, message::INVALID_REQUEST);
+            return;
+        }
+        if self.full(&line) {
+            self.front.client.reject(&id, message::BUSY);
+            return;
+        }
         self.deliver(id, line, Attempt::First);
         self.start();
+    }
+
+    fn full(&self, line: &[u8]) -> bool {
+        let queued = self.queue.iter().map(|call| call.line.len()).sum::<usize>();
+        let ids = self
+            .in_flight
+            .iter()
+            .filter_map(|call| call.id.as_str())
+            .map(str::len)
+            .sum::<usize>();
+        self.queue.len() + self.in_flight.len() >= MAX_PENDING
+            || queued + ids + line.len() > MAX_BYTES
     }
 
     /// Whether the server has the request and so has to hear of its cancellation.
@@ -221,6 +244,9 @@ impl Restartable {
     /// Late notifications and client replies belong to a server that is retiring, so they are
     /// never kept for the next one.
     fn notify(&mut self, line: Vec<u8>) {
+        if !self.is_ready() && self.full(&line) {
+            return;
+        }
         match &mut self.running {
             Some(Running {
                 server,
@@ -273,9 +299,7 @@ impl Restartable {
                     server,
                     ready: false,
                 });
-                if self.closing {
-                    self.restart_grace(START_GRACE);
-                }
+                self.restart_grace(START_GRACE);
             }
             Err(error) => {
                 report(format_args!("{error:#}"));
@@ -306,7 +330,7 @@ impl Restartable {
         };
         if let Err(error) = outcome {
             report(format_args!("server refused initialize: {}", error.get()));
-            running.server.close_input();
+            running.server.signal(Signal::KILL);
             return;
         }
 
@@ -314,6 +338,7 @@ impl Restartable {
             .server
             .send(message::notification("notifications/initialized"));
         running.ready = true;
+        self.stop_at = None;
         for waiting in mem::take(&mut self.queue) {
             match waiting.id {
                 Some(id) => self.deliver(id, waiting.line, waiting.attempt),
@@ -326,6 +351,7 @@ impl Restartable {
     }
 
     fn end(&mut self) {
+        self.stop_at = None;
         let Some(running) = self.running.take() else {
             return;
         };

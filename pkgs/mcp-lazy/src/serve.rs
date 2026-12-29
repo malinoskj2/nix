@@ -4,7 +4,7 @@ use std::path::Path;
 use std::process::ExitCode;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::mpsc::{Receiver, RecvTimeoutError, Sender};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result};
@@ -14,11 +14,10 @@ use signal_hook::flag;
 use signal_hook::iterator::Signals;
 
 use crate::catalog::{Catalog, exits_when_idle};
-use crate::client::{Client, Front, Lists};
-use crate::outbox::unbounded;
+use crate::client::{Client, Front, Lists, Verdict};
 use crate::relay::Relay;
 use crate::restartable::Restartable;
-use crate::server::{Event, ServerCommand, background, read_line};
+use crate::server::{Event, Server, ServerCommand, background, read_line};
 
 const TERMINATION: [i32; 3] = [SIGHUP, SIGINT, SIGTERM];
 
@@ -32,8 +31,7 @@ pub(crate) const START_GRACE: Duration = Duration::from_secs(60);
 pub(crate) trait Session {
     fn handle(&mut self, event: Event) -> ControlFlow<ExitCode>;
 
-    /// Whether no server runs, so only the client can have anything to say.
-    fn is_idle(&self) -> bool;
+    fn server(&self) -> Option<&Server>;
 
     fn deadline(&self) -> Option<Instant>;
 
@@ -43,56 +41,69 @@ pub(crate) trait Session {
 pub fn serve(manifest: &Path, command: ServerCommand) -> Result<ExitCode> {
     let catalog = Catalog::open(manifest)?;
     let initialize = catalog.initialize()?;
-    let (sender, receiver) = unbounded();
+    let (sender, receiver) = crate::server::events();
     let client = Client::new(sender.clone());
 
-    if exits_when_idle(&initialize) {
-        let front = Front::new(catalog, client, Lists::Fixed);
-        run(
-            Restartable::new(front, command, sender.clone()),
-            &sender,
-            &receiver,
-        )
+    let restartable = exits_when_idle(&initialize);
+    let lists = if restartable {
+        Lists::Fixed
     } else {
-        let front = Front::new(catalog, client, Lists::MayChange);
-        run(
-            Relay::new(front, command, sender.clone()),
-            &sender,
-            &receiver,
-        )
-    }
-}
-
-/// Every agent keeps one stand-in per server and most never start theirs, so until then a single
-/// thread waits for the client. The others come with the first server.
-fn run(
-    mut session: impl Session,
-    sender: &Sender<Event>,
-    receiver: &Receiver<Event>,
-) -> Result<ExitCode> {
+        Lists::MayChange
+    };
+    let mut front = Front::new(catalog, client, lists);
     let idle = Arc::new(AtomicBool::new(true));
     for signal in TERMINATION {
         flag::register_conditional_shutdown(signal, 0, Arc::clone(&idle))
             .context("cannot handle signals")?;
     }
 
-    while session.is_idle() {
-        if let ControlFlow::Break(code) = session.handle(next_from_client()) {
-            return Ok(code);
+    // Stay single-threaded for captured lists, but disarm immediate exit before any spawn.
+    let first = loop {
+        let Event::Client(line) = next_from_client() else {
+            return Ok(ExitCode::SUCCESS);
+        };
+        if front.settle(&line) != Verdict::Settled {
+            break Event::Client(line);
         }
-    }
+        if front.client.lost() {
+            return Ok(ExitCode::FAILURE);
+        }
+    };
 
-    watch_signals(sender.clone())?;
+    let closing = Arc::new(AtomicBool::new(false));
+    watch_signals(sender.clone(), Arc::clone(&closing))?;
     idle.store(false, Ordering::SeqCst);
-    watch_client(sender.clone())?;
-    session.client().queue_output()?;
+    watch_client(sender.clone(), Arc::clone(&closing))?;
+    front.client.queue_output()?;
 
+    if restartable {
+        run(Restartable::new(front, command, sender), first, &receiver)
+    } else {
+        run(
+            Relay::new(front, command, sender, closing),
+            first,
+            &receiver,
+        )
+    }
+}
+
+fn run(
+    mut session: impl Session,
+    mut event: Event,
+    receiver: &Receiver<Event>,
+) -> Result<ExitCode> {
     loop {
-        let event = next(receiver, session.deadline())?;
         if let ControlFlow::Break(code) = session.handle(event) {
             session.client().finish(STOP_GRACE);
             return Ok(code);
         }
+        if session.client().overflowed() || session.server().is_some_and(Server::overflowed) {
+            if let Some(server) = session.server() {
+                server.signal(Signal::KILL);
+            }
+            anyhow::bail!("MCP output queue full");
+        }
+        event = next(receiver, session.deadline())?;
     }
 }
 
@@ -119,11 +130,14 @@ fn next_from_client() -> Event {
     }
 }
 
-fn watch_client(events: Sender<Event>) -> Result<()> {
+fn watch_client(events: SyncSender<Event>, closing: Arc<AtomicBool>) -> Result<()> {
     background("client", move || {
         loop {
             let event = next_from_client();
             let last = matches!(event, Event::ClientGone);
+            if last {
+                closing.store(true, Ordering::Release);
+            }
             if events.send(event).is_err() || last {
                 return;
             }
@@ -131,10 +145,11 @@ fn watch_client(events: Sender<Event>) -> Result<()> {
     })
 }
 
-fn watch_signals(events: Sender<Event>) -> Result<()> {
+fn watch_signals(events: SyncSender<Event>, closing: Arc<AtomicBool>) -> Result<()> {
     let mut signals = Signals::new(TERMINATION).context("cannot handle signals")?;
     background("signals", move || {
         for signal in signals.forever().filter_map(Signal::from_named_raw) {
+            closing.store(true, Ordering::Release);
             if events.send(Event::Signal(signal)).is_err() {
                 return;
             }

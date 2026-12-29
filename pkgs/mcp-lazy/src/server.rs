@@ -1,9 +1,9 @@
 use std::ffi::OsString;
-use std::io::{self, BufRead, BufReader};
+use std::io::{self, BufRead, BufReader, Read};
 use std::os::unix::process::CommandExt;
 use std::path::Path;
 use std::process::{Child, ChildStdout, Command, ExitCode, ExitStatus, Stdio};
-use std::sync::mpsc::{self, Sender};
+use std::sync::mpsc::{self, SyncSender};
 use std::thread;
 use std::time::Duration;
 
@@ -14,6 +14,11 @@ use crate::outbox::Outbox;
 
 /// How long output that is already written may take to arrive once the server is gone.
 const DRAIN: Duration = Duration::from_secs(1);
+const MAX_LINE: u64 = 16 * 1024 * 1024;
+
+pub(crate) fn events() -> (SyncSender<Event>, mpsc::Receiver<Event>) {
+    mpsc::sync_channel(4)
+}
 
 #[derive(Debug)]
 pub struct ServerCommand {
@@ -55,7 +60,7 @@ pub(crate) struct Server {
 impl Server {
     pub(crate) fn start(
         command: &ServerCommand,
-        events: &Sender<Event>,
+        events: &SyncSender<Event>,
         leftovers: Leftovers,
     ) -> Result<Self> {
         let mut child = Command::new(&command.program)
@@ -94,6 +99,10 @@ impl Server {
         self.input.as_ref().is_some_and(Outbox::is_behind)
     }
 
+    pub(crate) fn overflowed(&self) -> bool {
+        self.input.as_ref().is_some_and(Outbox::overflowed)
+    }
+
     pub(crate) fn close_input(&mut self) {
         self.input = None;
     }
@@ -114,7 +123,7 @@ fn watch(
     group: Pid,
     mut child: Child,
     stdout: ChildStdout,
-    events: &Sender<Event>,
+    events: &SyncSender<Event>,
     leftovers: Leftovers,
 ) -> Result<()> {
     let (open, closed) = mpsc::sync_channel::<()>(0);
@@ -123,7 +132,16 @@ fn watch(
     background("server-output", move || {
         let _open = open;
         let mut stdout = BufReader::new(stdout);
-        while let Ok(Some(line)) = read_line(&mut stdout) {
+        loop {
+            let line = match read_line(&mut stdout) {
+                Ok(Some(line)) => line,
+                Ok(None) => return,
+                Err(error) => {
+                    crate::report(format_args!("cannot read server output: {error}"));
+                    signal_group(group, Signal::KILL);
+                    return;
+                }
+            };
             if output.send(Event::Server(line)).is_err() {
                 return;
             }
@@ -172,15 +190,35 @@ pub(crate) fn background(name: &str, work: impl FnOnce() + Send + 'static) -> Re
 pub(crate) fn read_line(input: &mut impl BufRead) -> io::Result<Option<Vec<u8>>> {
     loop {
         let mut line = Vec::new();
-        if input.read_until(b'\n', &mut line)? == 0 {
+        let read = input.take(MAX_LINE + 1).read_until(b'\n', &mut line)?;
+        if read == 0 {
             return Ok(None);
+        }
+        if line.len() as u64 > MAX_LINE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "MCP line too long",
+            ));
         }
 
         let length = line.trim_ascii_end().len();
         if length > 0 {
             line.truncate(length);
             line.push(b'\n');
+            if line.capacity() > line.len() * 2 {
+                line.shrink_to_fit();
+            }
             return Ok(Some(line));
         }
     }
+}
+
+#[test]
+fn rejects_an_oversized_line_before_reading_to_eof() -> Result<()> {
+    let size = usize::try_from(MAX_LINE)?;
+    let bytes = vec![b'x'; size + 2];
+    let mut input = bytes.as_slice();
+    assert!(read_line(&mut input).is_err());
+    assert_eq!(input.len(), 1);
+    Ok(())
 }

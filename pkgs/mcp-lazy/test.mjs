@@ -201,6 +201,11 @@ const liveServer = `
     const { method, id, params } = JSON.parse(line);
     if (id === undefined) return;
     const page = Number(params?.cursor ?? 0);
+    if (method === "tools/list" && settings.loop) {
+      require("node:fs").appendFileSync("pages", ".");
+      send({ id, result: { tools: [], nextCursor: settings.loop === "cycle" ? "1" : String(page + 1) } });
+      return;
+    }
     const results = {
       "initialize": () => ({
         protocolVersion: "2025-11-25",
@@ -302,6 +307,24 @@ test("a capture that misses anything fails", t => {
   }
   assert.equal(spawnSync(lazy, ["--capture", "manifest.json"], { cwd }).status, 2);
 });
+
+for (const [loop, pages] of [["cycle", 2], ["endless", 128]]) {
+  test(`discovery and live list comparison stop on cursor overflow (${loop})`, async t => {
+    const cwd = workdir(t);
+    const { result } = capture(cwd, { loop });
+    assert.equal(result.status, 1, result.stderr);
+    assert.match(result.stderr, /listing (cursor|exceeded)/);
+    const count = () => readFileSync(join(cwd, "pages"), "utf8").length;
+    assert.equal(count(), pages);
+    const { manifest } = capture(cwd, { tools: [{ name: "a" }] });
+    const live = connect(t, cwd, manifest, { loop });
+    await live.initialize();
+    await live.ask(1, "tools/call");
+    for (let i = 0; count() < pages * 2 && i < 100; i++) await delay(20);
+    assert((await live.ask(2, "tools/call")).result.pid > 0);
+    assert.equal(count(), pages * 2);
+  });
+}
 
 test("a client's whole startup leaves the server alone", async t => {
   const cwd = workdir(t);
@@ -419,8 +442,10 @@ const deafServer = `
   appendFileSync("pids", process.pid + " " + helper + " ");
   if (settings.reads) process.stdin.once("data", () => {
     process.stdin.pause();
-    const answer = result => JSON.stringify({ jsonrpc: "2.0", id: "mcp-lazy-initialize", result }) + "\\n";
+    const answer = result => JSON.stringify({ jsonrpc: "2.0", id: "mcp-lazy-initialize",
+      ...(settings.refuses ? { error: { code: -1, message: "refused" } } : { result }) }) + "\\n";
     process.stdout.write(answer({ capabilities: {} }), () => {
+      if (settings.announce) console.log(JSON.stringify({ jsonrpc: "2.0", method: "notifications/ready" }));
       if (settings.exits) process.exit(0);
       if (settings.answers) {
         process.stdin.once("data", () => process.stdout.write(JSON.stringify({ jsonrpc: "2.0", id: 1, result: {} }) + "\\n", () => process.exit(0)));
@@ -437,7 +462,7 @@ function connectDeaf(t, settings) {
   const { idleExit } = settings;
   writeFileSync(manifest, JSON.stringify({
     initialize: { protocolVersion: "2025-11-25", ...(idleExit && { _meta: { "zword/launch": { idle_shutdown_secs: 15 } } }) },
-    results: { "tools/list": { tools: [{ name: "a" }] } },
+    results: settings.discovery ? undefined : { "tools/list": { tools: [{ name: "a" }] } },
   }));
   const proxy = spawn(lazy, ["--manifest", manifest, "--", process.execPath, "-e", deafServer], {
     cwd, env: { PATH: process.env.PATH, SETTINGS: JSON.stringify(settings) }, stdio: ["pipe", "pipe", "ignore"],
@@ -452,7 +477,7 @@ function connectDeaf(t, settings) {
   const send = (id, method, params) => proxy.stdin.write(JSON.stringify({ jsonrpc: "2.0", id, method, params }) + "\n");
   send(0, "initialize", { protocolVersion: "2025-06-18", capabilities: {}, clientInfo: { name: "client", version: "1" } });
   const call = bytes => send(1, "tools/call", { name: "a", arguments: { text: "x".repeat(bytes) } });
-  return { proxy, exited, pids, call };
+  return { proxy, exited, pids, call, send };
 }
 
 async function endsWithin(seconds, { exited, pids }) {
@@ -463,6 +488,11 @@ async function endsWithin(seconds, { exited, pids }) {
   assert.deepEqual(pids().filter(running), []);
 }
 
+async function waitForServer({ pids }) {
+  for (let i = 0; !pids().length && i < 100; i++) await delay(20);
+  assert.equal(pids().length, 2);
+}
+
 const leave = {
   "a closed stdin": proxy => proxy.stdin.end(),
   "a signal": proxy => proxy.kill("SIGTERM"),
@@ -471,6 +501,60 @@ const leave = {
     proxy.kill("SIGTERM");
   },
 };
+
+for (const [how, stop] of Object.entries(leave)) {
+  test(`${how} during uncaptured tool discovery kills the probe and its child`, async t => {
+    const session = connectDeaf(t, { discovery: true });
+    session.proxy.stdout.resume();
+    session.send(1, "tools/list");
+    await waitForServer(session);
+    stop(session.proxy);
+    await endsWithin(3, session);
+  });
+}
+
+for (const idleExit of [false, true]) {
+  test(`startup refuses excess calls without blocking shutdown (restartable: ${idleExit})`, async t => {
+    const session = connectDeaf(t, { idleExit });
+    const replies = createInterface({ input: session.proxy.stdout })[Symbol.asyncIterator]();
+    await replies.next();
+    for (let i = 1; i <= 257; i++) session.send(i, "tools/call");
+    const { value } = await Promise.race([replies.next(), delay(3000, { value: "null" }, { ref: false })]);
+    const reply = JSON.parse(value);
+    assert.equal(reply?.id, 257);
+    assert.match(reply.error.message, /pending messages/);
+    await waitForServer(session);
+    session.proxy.kill("SIGTERM");
+    await endsWithin(9, session);
+  });
+}
+
+test("a stalled server cannot buffer arbitrary notifications", async t => {
+  const session = connectDeaf(t, { reads: true, announce: true });
+  const replies = createInterface({ input: session.proxy.stdout })[Symbol.asyncIterator]();
+  await replies.next();
+  session.call(3e5);
+  assert.match((await replies.next()).value, /notifications\/ready/);
+  for (let i = 0; i < 600; i++) session.send(undefined, "notifications/progress");
+  await endsWithin(3, session);
+  assert.deepEqual(await session.exited, [1, null]);
+});
+
+test("a restartable server that refuses startup stays stopped until a new call", async t => {
+  const session = connectDeaf(t, { idleExit: true, reads: true, refuses: true });
+  const replies = createInterface({ input: session.proxy.stdout })[Symbol.asyncIterator]();
+  await replies.next();
+  for (const id of [1, 2]) {
+    session.send(id, "tools/call");
+    const { value } = await Promise.race([replies.next(), delay(3000, { value: "null" }, { ref: false })]);
+    const reply = JSON.parse(value);
+    assert.equal(reply?.id, id);
+    assert.match(reply.error.message, /did not initialize/);
+    assert.equal(session.pids().length, 2 * id);
+  }
+  session.proxy.stdin.end();
+  await endsWithin(3, session);
+});
 
 describe("a peer that stops reading", { concurrency: true }, () => {
   for (const idleExit of [false, true]) {

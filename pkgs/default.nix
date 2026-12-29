@@ -1,7 +1,8 @@
-{ pkgs }:
+{ pkgs, crane }:
 let
   # The hosts install agent CLIs from pkgs.unstable; wrappers use those builds.
   callPackage = pkgs.newScope {
+    craneLib = crane.mkLib pkgs;
     inherit (pkgs.unstable)
       claude-code
       codex
