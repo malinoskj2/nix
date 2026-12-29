@@ -201,6 +201,15 @@
             main-checkout-report = self'.packages.main-checkout-report.tests.report;
             nixos-mcp = pkgs.callPackage ../pkgs/mcp-nixos/test.nix { };
             orca-patch-report = self'.packages.orca-patch-report.tests.report;
+            orca-reconcile =
+              pkgs.runCommand "orca-reconcile-test"
+                { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.inotify-simple ])) ]; }
+                ''
+                  cp ${../users/jesse/orca/reconcile.py} reconcile.py
+                  cp ${../users/jesse/orca/test_reconcile.py} test_reconcile.py
+                  python3 -B -m unittest test_reconcile
+                  touch "$out"
+                '';
             orca-restart = self'.packages.orca-restart.tests.unit;
             zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
           }

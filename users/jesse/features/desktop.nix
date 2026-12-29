@@ -94,6 +94,8 @@ let
     codexModelSettings =
       (import ../../../pkgs/agent-sandbox/codex-model-config.nix { inherit lib; }).settings;
   };
+  orcaPending = "%t/orca-declarative-setup.pending";
+  orcaWatcher = pkgs.python3.withPackages (ps: [ ps.inotify-simple ]);
   orcaSetup = pkgs.writeText "orca-declarative-setup.json" (
     builtins.toJSON {
       cli = "${orca-ade}/bin/orca-ide";
@@ -223,6 +225,7 @@ in
       Service = {
         # A oneshot would hold up the switch until the script's last retry.
         Type = "exec";
+        ExecStartPre = "${pkgs.coreutils}/bin/rm -f ${orcaPending}";
         ExecStart = "${pkgs.python3}/bin/python3 ${../orca/reconcile.py} ${orcaSetup} %S/orca-nix/initialized-repos.json";
         Environment = "PATH=${
           lib.makeBinPath [
@@ -234,11 +237,20 @@ in
       };
       Install.WantedBy = [ "default.target" ];
     };
-    # Orca replaces this file once its CLI socket listens and removes it on a clean quit. It stays
-    # for as long as Orca runs, so PathExists would rerun the service without end.
+    # PathChanged stops watching while setup runs. PathExists rechecks any pending start on exit.
+    systemd.user.services.orca-declarative-watch = {
+      Unit.Description = "Queue declarative setup when Orca starts";
+      Service = {
+        Type = "exec";
+        ExecStart = "${orcaWatcher}/bin/python3 ${../orca/reconcile.py} --watch ${orcaPending}";
+        Restart = "on-failure";
+        RestartSec = 5;
+      };
+      Install.WantedBy = [ "default.target" ];
+    };
     systemd.user.paths.orca-declarative-setup = {
       Unit.Description = "Run declarative Orca setup when Orca starts";
-      Path.PathChanged = "${config.xdg.configHome}/orca/orca-runtime.json";
+      Path.PathExists = orcaPending;
       Install.WantedBy = [ "paths.target" ];
     };
 

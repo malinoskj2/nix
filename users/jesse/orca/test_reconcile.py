@@ -7,7 +7,9 @@ import shutil
 import socket
 import stat
 import subprocess
+import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -213,6 +215,37 @@ class RunningRuntime(unittest.TestCase):
         self.listen()
         self.publish()
         self.assertEqual(running_runtime(), "first")
+
+    def test_runtime_replaced_after_last_check_leaves_another_setup_pending(self):
+        pending = self.profile / "pending"
+        self.listen()
+        self.publish()
+
+        def await_pending():
+            for _ in range(200):
+                if pending.exists():
+                    return
+                time.sleep(0.01)
+            self.fail("runtime publication did not queue setup")
+
+        script = Path(__file__).with_name("reconcile.py")
+        with subprocess.Popen([sys.executable, script, "--watch", pending]) as watcher:
+            try:
+                await_pending()
+                pending.unlink()
+                seen = []
+                apply_to_running(lambda: seen.append(running_runtime()))
+                self.assertFalse(pending.exists())
+                runtime = self.profile / "orca-runtime.json"
+                replacement = runtime.with_suffix(".new")
+                replacement.write_text(json.dumps({**json.loads(runtime.read_text()), "runtimeId": "second"}))
+                os.replace(replacement, runtime)
+                await_pending()
+                pending.unlink()
+                apply_to_running(lambda: seen.append(running_runtime()))
+                self.assertEqual(seen, ["first", "second"])
+            finally:
+                watcher.terminate()
 
     def test_a_crashed_runtimes_file_is_not_a_running_one(self):
         self.publish()

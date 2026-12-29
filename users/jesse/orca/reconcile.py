@@ -68,6 +68,23 @@ def user_data():
     return Path(os.environ.get("ORCA_USER_DATA_PATH") or Path(config) / "orca")
 
 
+def watch_runtime(pending):
+    from inotify_simple import INotify, flags
+
+    profile = user_data()
+    profile.mkdir(parents=True, exist_ok=True)
+    with INotify() as watch:
+        watch.add_watch(profile, flags.MOVED_TO | flags.CLOSE_WRITE | flags.MOVE_SELF | flags.DELETE_SELF)
+        # Register first so a publication during the initial check stays queued.
+        pending.touch()
+        while True:
+            events = watch.read()
+            if any(event.mask & (flags.MOVE_SELF | flags.DELETE_SELF | flags.IGNORED) for event in events):
+                raise RuntimeError("Orca profile directory replaced")
+            if any(event.name == "orca-runtime.json" or event.mask & flags.Q_OVERFLOW for event in events):
+                pending.touch()
+
+
 def running_runtime():
     """The ID of the Orca runtime serving this profile, or None when none is."""
     try:
@@ -175,12 +192,14 @@ def apply_to_running(apply):
             elif running_runtime() == runtime:
                 raise
         else:
-            # systemd's path unit doesn't watch while this runs, so an Orca that started meanwhile is ours to apply to.
             if running_runtime() == runtime:
                 return
 
 
 def main():
+    if sys.argv[1] == "--watch":
+        watch_runtime(Path(sys.argv[2]))
+        return
     config = json.loads(Path(sys.argv[1]).read_text())
     apply_to_running(lambda: reconcile(config, Path(sys.argv[2])))
 

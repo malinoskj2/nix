@@ -1151,10 +1151,14 @@ Treat a bump as a hardware change and test it on the device.
   the native CLI, including the exact returned
   consent fingerprint for only this pinned plugin and the theme. It runs at
   login, on each switch that activates a new Home Manager generation, and when
-  Orca starts: its path unit watches `~/.config/orca/orca-runtime.json`, which
+  Orca starts. The `orca-declarative-watch` service watches
+  `~/.config/orca/orca-runtime.json`, which
   Orca replaces once its CLI socket listens
   (`src/main/runtime/rpc/server/runtime-rpc-lifecycle.ts`) and removes when it
-  quits. Follow that file if a release moves it or writes it earlier. With Orca
+  quits. It creates a pending file in the user runtime directory. The setup
+  service removes that file at startup, so another start during setup leaves
+  a pending file for the path unit to pick up on exit.
+  Follow the runtime file if a release moves it or writes it earlier. With Orca
   stopped, or only a crashed Orca's file left, the service does nothing. While
   Orca runs it retries a failure five times over about two minutes, then fails
   until the next Orca start or switch. A repository added while Orca runs gets
