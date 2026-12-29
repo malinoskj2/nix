@@ -292,7 +292,7 @@ Treat a bump as a hardware change and test it on the device.
   `nixpkgs-unstable` and moves with `nix flake update`; iets builds from source, as
   `cache.numtide.com` isn't a substituter here. [`host-switch`](host-switch.md)
   sets `IETS_NIX_FALLBACK=always`, so real Nix evaluates and builds everything it activates: iets
-  0.4.1 reads blobs through `git cat-file --batch` without checking their hashes, while real Nix
+  0.5.1 reads blobs through `git cat-file --batch` without checking their hashes, while real Nix
   refuses an object whose content doesn't match its ID. Once iets checks them too,
   `bash pkgs/host-switch/real-nix-test.sh` says so, and that setting is no longer needed for
   safety. `nix-land` and `nix-daemon` don't set it:
@@ -303,6 +303,27 @@ Treat a bump as a hardware change and test it on the device.
   iets's `nix eval` and from the real Nix (`$(cat <classic>/share/iets/real-nix-bin)/nix`): they
   must match, or `host-switch` refuses every landing, since `nix-land` evaluates with one and the
   service with the other.
+
+  Keep iets at 0.5.1 or newer: older releases let a pure or restricted evaluation follow links out
+  of the files it may read and open other local Git repositories, and could run programs named in a
+  local repository's Git config. No host, sandbox, command or workflow here sets `restrict-eval` or
+  `allowed-uris`. What they rely on is pure evaluation: `nix-land`'s builds and derivation and
+  `host-switch`'s client get iets's, while `nix-land`'s `structure.nix` listing, the `host-switch`
+  service and GitHub's checks get real Nix's. Nothing here calls `nix-eval-jobs`. If you turn
+  `restrict-eval` on, by `--option`, `NIX_CONFIG` or `nix.conf`, know its limits:
+
+  - iets enforces it in its own commands (`iets eval`, `iets build`), which never fall back, and
+    under the classic names. There, a `builtins.getFlake` of a local repository that iets refuses
+    goes to real Nix, which has looser rules, unless `IETS_NIX_FALLBACK=never` is set.
+  - It is the caller's own setting and covers evaluation only, so it doesn't confine an agent
+    sandbox: the sandbox can turn it off, and nix-daemon still fetches what its builds ask for.
+  - Both modes trust the `.git` of the project being evaluated. Don't evaluate an unpacked archive
+    from a stranger that contains one.
+
+  Pure evaluation in iets also refuses `path:`, `file:` and `git+file:` inputs outside the project,
+  even locked ones, which real Nix accepts; use `--impure` for a project you trust. After an update,
+  check all of this with local fixtures, in both kinds of command:
+  `IETS=<iets>/bin/iets node --test hosts/common/optional/iets.test.ts`.
 - **NVIDIA driver on `home`.**
   [`hosts/home/nvidia.nix`](../hosts/home/nvidia.nix) builds the R620
   production driver, newer than the release's default. The version and every
