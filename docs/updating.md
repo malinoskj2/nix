@@ -1016,6 +1016,12 @@ Treat a bump as a hardware change and test it on the device.
   after `bot-group-natural-openers.patch`. The first voluntary reply to an opener needs an interest of
   40 and the second 50, before the random offset, instead of 50 and 60, so an opener usually gets an
   answer. Later replies use the bars of a person's post. Rebase
+  [`bot-group-natural-bid-notice.patch`](../pkgs/orca-ade/bot-group-natural-bid-notice.patch)
+  after `bot-group-natural-opener-bar.patch`. Under a person's unanswered post in a Natural room, the
+  desktop says that the bots are deciding, that none had anything to add, or, when a bid failed or a
+  member couldn't be asked, that some or all couldn't. Upstream's "No bot was asked" stays in other
+  rooms and under a command that names nobody. `bots.groups.read` returns this as `bidNotices`, kept in
+  memory only, so after a restart those posts have no line. The phone app shows no line. Rebase
   [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) after
   `bot-group-natural-reply-request.patch`.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so

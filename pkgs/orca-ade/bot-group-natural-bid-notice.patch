@@ -1,0 +1,707 @@
+diff --git a/src/main/bots/bot-group-natural-bid-notice.ts b/src/main/bots/bot-group-natural-bid-notice.ts
+new file mode 100644
+index 00000000..254579a7
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-bid-notice.ts
+@@ -0,0 +1,70 @@
++import type { NaturalBidNotice } from '../../shared/bots/groups/bot-group-transcript'
++import type { BidOutcome, NaturalCycleRun, NaturalCycleState } from './bot-group-natural-state'
++
++const MAX_NOTICES = 100
++
++/** How the members' bids on one post went, for what the room is told once nobody answered. */
++export type NaturalBidTally = {
++  /** Members whose own model decided. */
++  decided: number
++  /** A member's bid failed, or it couldn't be asked. */
++  missed: boolean
++}
++
++export function setBidNotice(run: NaturalCycleRun, notice: NaturalBidNotice | null): void {
++  const { bidNotices } = run.roomState
++  const { rootMessageId, groupId } = run.cycle
++  if ((bidNotices.get(rootMessageId) ?? null) === notice) {
++    return
++  }
++  bidNotices.delete(rootMessageId)
++  if (notice) {
++    bidNotices.set(rootMessageId, notice)
++    const oldest = bidNotices.keys().next().value
++    if (bidNotices.size > MAX_NOTICES && oldest !== undefined) {
++      bidNotices.delete(oldest)
++    }
++  }
++  run.env.groups.changed(groupId)
++}
++
++/** Says under a person's unanswered post that the members are deciding. */
++export function announceBidding(run: NaturalCycleRun, memberIds: readonly string[]): void {
++  const { cycle, roomState, env } = run
++  const root = env.groups.store.message(cycle.rootMessageId)
++  if (!root || root.turns.some((turn) => !turn.error)) {
++    return
++  }
++  const now = env.config.now()
++  if (memberIds.some((id) => (roomState.failureCooldownUntil.get(id) ?? 0) > now)) {
++    cycle.bidTally.missed = true
++  }
++  setBidNotice(run, 'deciding')
++}
++
++export function tallyBids(cycle: NaturalCycleState, outcomes: readonly BidOutcome[]): void {
++  for (const outcome of outcomes) {
++    if (outcome.kind === 'aborted') {
++      continue
++    }
++    // The adapter turns its own failures into a pass, which isn't the member's decision.
++    if (outcome.kind === 'failed' || (outcome.detailed && outcome.detailed.status !== 'ok')) {
++      cycle.bidTally.missed = true
++    } else {
++      cycle.bidTally.decided += 1
++    }
++  }
++}
++
++/** Replaces "deciding" with how the bids ended, once nobody took the floor. */
++export function concludeBidding(run: NaturalCycleRun): void {
++  const { cycle, roomState } = run
++  if (roomState.bidNotices.get(cycle.rootMessageId) !== 'deciding') {
++    return
++  }
++  const { decided, missed } = cycle.bidTally
++  const unseated = [...cycle.candidates.values()].some(
++    ({ lastDecision }) => lastDecision.intent === 'answer'
++  )
++  setBidNotice(run, decided === 0 ? 'unavailable' : missed || unseated ? 'partly_passed' : 'passed')
++}
+diff --git a/src/main/bots/bot-group-natural-bids.ts b/src/main/bots/bot-group-natural-bids.ts
+index 7e79a471..f57077d3 100644
+--- a/src/main/bots/bot-group-natural-bids.ts
++++ b/src/main/bots/bot-group-natural-bids.ts
+@@ -8,6 +8,7 @@ import {
+   type NaturalParticipationInput,
+   type NaturalRecentMessage
+ } from './bot-group-natural-contract'
++import { tallyBids } from './bot-group-natural-bid-notice'
+ import { recordNaturalBidTimeoutDiagnostic } from './bot-group-natural-diagnostics'
+ import { recordNaturalBidOutcomes } from './bot-group-natural-history'
+ import {
+@@ -317,6 +318,7 @@ export function applyBidOutcomes(
+   outcomes: readonly BidOutcome[],
+   phase: 'initial' | 'reevaluate'
+ ): void {
++  tallyBids(cycle, outcomes)
+   for (const outcome of outcomes) {
+     if (outcome.kind === 'aborted') {
+       continue
+diff --git a/src/main/bots/bot-group-natural-coordinator.ts b/src/main/bots/bot-group-natural-coordinator.ts
+index a9f826d5..d7515760 100644
+--- a/src/main/bots/bot-group-natural-coordinator.ts
++++ b/src/main/bots/bot-group-natural-coordinator.ts
+@@ -1,4 +1,5 @@
+ import type { BotGroup } from '../../shared/bots/groups/bot-group'
++import type { NaturalBidNotice } from '../../shared/bots/groups/bot-group-transcript'
+ import {
+   DEFAULT_NATURAL_COORDINATOR_CONFIG,
+   defaultNaturalParticipationDecider,
+@@ -14,6 +15,7 @@ import {
+   type NaturalMemberSessions
+ } from './bot-group-natural-availability'
+ import { createNaturalMemberSessions } from './bot-group-natural-availability-read'
++import { setBidNotice } from './bot-group-natural-bid-notice'
+ import {
+   handleSpeakerFailureOrSilence,
+   handleSpeakerSettled,
+@@ -99,6 +101,7 @@ function newCycle(cycleId: number, input: NaturalHumanMessageInput, room: BotGro
+     continuedReplyCount: 0,
+     botMentionQueue: [],
+     candidates: new Map(),
++    bidTally: { decided: 0, missed: false },
+     settledOperationIds: new Set(),
+     historyBotRefs: new Map(),
+     historyDirectMentioned: new Set(),
+@@ -217,6 +220,12 @@ export class BotGroupNaturalCoordinator {
+     }
+   }
+ 
++  /** What each post nobody has answered yet should say about its bids, by message id. */
++  bidNotices(groupId: string, threadId?: string): Record<string, NaturalBidNotice> | undefined {
++    const notices = this.rooms.get(roomKeyOf(groupId, threadId))?.bidNotices
++    return notices?.size ? Object.fromEntries(notices) : undefined
++  }
++
+   hasActiveSpeaker(groupId: string, threadId: string | undefined, operationId: string): boolean {
+     const cycle = this.rooms.get(roomKeyOf(groupId, threadId))?.activeCycle
+     return !!cycle && !cycle.aborted && cycle.activeSpeaker?.operationId === operationId
+@@ -270,7 +279,12 @@ export class BotGroupNaturalCoordinator {
+     const cycle = newCycle(this.nextCycleId++, input, room)
+     roomState.activeCycle = cycle
+     const run = this.runOf(key, roomState, cycle)
+-    void enqueueRoomWork(roomState, () => startCycle(run))
++    void enqueueRoomWork(roomState, () =>
++      startCycle(run).catch((error: unknown) => {
++        setBidNotice(run, null)
++        throw error
++      })
++    )
+   }
+ 
+   async onTurnSettled(input: NaturalTurnSettledInput): Promise<void> {
+diff --git a/src/main/bots/bot-group-natural-cycle.ts b/src/main/bots/bot-group-natural-cycle.ts
+index 7c0f09d9..571fa561 100644
+--- a/src/main/bots/bot-group-natural-cycle.ts
++++ b/src/main/bots/bot-group-natural-cycle.ts
+@@ -10,6 +10,7 @@ import {
+   reevaluateStaleCandidates
+ } from './bot-group-natural-bids'
+ import { refusesDirectMention } from './bot-group-natural-availability'
++import { announceBidding } from './bot-group-natural-bid-notice'
+ import {
+   dispatchBotMentionTurn,
+   dispatchOwnSessionTurn,
+@@ -114,6 +115,10 @@ export async function startCycle(run: NaturalCycleRun): Promise<void> {
+ }
+ 
+ async function openBidding(run: NaturalCycleRun, room: BotGroup): Promise<void> {
++  announceBidding(
++    run,
++    room.members.map(({ botId }) => botId)
++  )
+   const { cycle, roomState, env } = run
+   cycle.biddingOpened = true
+   const members = eligibleBiddingBots(env, room, roomState, cycle.rootSequence)
+diff --git a/src/main/bots/bot-group-natural-dispatch.ts b/src/main/bots/bot-group-natural-dispatch.ts
+index 381b061c..16fc7882 100644
+--- a/src/main/bots/bot-group-natural-dispatch.ts
++++ b/src/main/bots/bot-group-natural-dispatch.ts
+@@ -8,6 +8,7 @@ import { runKeyedSerializedOperation } from '../../shared/concurrency/keyed-seri
+ import { deliverTurn } from './groups/bot-group-delivery'
+ import { withNamingReply } from './groups/bot-group-mention-handoffs'
+ import { firstReplySessionFor, noteFirstReplyEnded } from './bot-group-first-reply'
++import { setBidNotice } from './bot-group-natural-bid-notice'
+ import { canBotTakeNonDirectTurn } from './bot-group-natural-bids'
+ import { PASS_DECISION } from './bot-group-natural-contract'
+ import { watchQueuedTurn } from './bot-group-natural-pass-over'
+@@ -281,6 +282,7 @@ async function commitAndDeliverSpeaker(
+   }, env.config.turnTimeoutMs)
+   cycle.speakerTimer.unref?.()
+ 
++  setBidNotice(run, null)
+   env.groups.changed(cycle.groupId)
+   const fingerprint = await deliverTurn(env.groups, message, turn)
+   if (fingerprint !== undefined) {
+diff --git a/src/main/bots/bot-group-natural-pass-over.ts b/src/main/bots/bot-group-natural-pass-over.ts
+index 68fd7317..6352c0f0 100644
+--- a/src/main/bots/bot-group-natural-pass-over.ts
++++ b/src/main/bots/bot-group-natural-pass-over.ts
+@@ -42,6 +42,7 @@ function recordSkipped(run: NaturalCycleRun, botId: string, reason: string): voi
+   if (!bot) {
+     return
+   }
++  cycle.bidTally.missed = true
+   cycle.historyPendingBidBotIds.delete(botId)
+   cycle.historyRecordedBotIds.add(botId)
+   void env.historyStore.enqueueRecordExchange(bot, roomInputOf(cycle), {
+diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
+index 03e0e045..cb79886c 100644
+--- a/src/main/bots/bot-group-natural-state.ts
++++ b/src/main/bots/bot-group-natural-state.ts
+@@ -1,5 +1,6 @@
+ import { botGroupRoom, findBotGroupRoom } from '../../shared/bots/groups/bot-group'
+ import type { BotGroup, BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
++import type { NaturalBidNotice } from '../../shared/bots/groups/bot-group-transcript'
+ import type { GroupMemberReply } from './groups/bot-group-mention-handoffs'
+ import {
+   isNaturalReplyMode,
+@@ -23,6 +24,7 @@ import {
+   type NaturalCycleEndReason
+ } from './bot-group-natural-history'
+ import type { NaturalMemberSessions } from './bot-group-natural-availability'
++import { concludeBidding, type NaturalBidTally } from './bot-group-natural-bid-notice'
+ import type { ParticipationDecisionOutcome } from './bot-group-participation-contract'
+ import type {
+   ParticipationSelectionSource,
+@@ -135,6 +137,7 @@ export type NaturalCycleState = NaturalPostRequest & {
+   readonly opener?: NaturalOpener
+   biddingOpened?: true
+   readonly candidates: Map<string, NaturalCandidateState>
++  readonly bidTally: NaturalBidTally
+   readonly settledOperationIds: Set<string>
+   readonly historyBotRefs: Map<string, ParticipationHistoryBotRef>
+   readonly historyDirectMentioned: Set<string>
+@@ -153,6 +156,8 @@ export type NaturalRoomState = {
+   readonly startedMessageIds: Set<string>
+   firstReplyHeldUntil?: number
+   firstReplyFailures?: number
++  /** What the room says under a post nobody has answered. In memory only, so a restart says nothing. */
++  readonly bidNotices: Map<string, NaturalBidNotice>
+   activeCycle: NaturalCycleState | null
+   work: Promise<void>
+ }
+@@ -212,6 +217,7 @@ export function newRoomState(): NaturalRoomState {
+     lastSpokeOrder: new Map(),
+     failureCooldownUntil: new Map(),
+     startedMessageIds: new Set(),
++    bidNotices: new Map(),
+     activeCycle: null,
+     work: Promise.resolve()
+   }
+@@ -266,6 +272,10 @@ export function abortRoomCycle(
+   previous.botMentionQueue.length = 0
+   previous.abortController.abort()
+   roomState.activeCycle = null
++  if (roomState.bidNotices.get(previous.rootMessageId) === 'deciding') {
++    roomState.bidNotices.delete(previous.rootMessageId)
++    env?.groups.changed(previous.groupId)
++  }
+   if (env) {
+     recordNaturalCycleFinalized(env, previous, roomState, endReason)
+     recordNaturalCycleDiagnostic(previous, endReason)
+@@ -365,6 +375,7 @@ export function finishCycle(
+   run.cycle.activeSpeaker = null
+   if (run.roomState.activeCycle === run.cycle) {
+     run.roomState.activeCycle = null
++    concludeBidding(run)
+     recordNaturalCycleFinalized(run.env, run.cycle, run.roomState, endReason)
+     recordNaturalCycleDiagnostic(run.cycle, endReason)
+   }
+diff --git a/src/main/bots/groups/bot-group-runtime.ts b/src/main/bots/groups/bot-group-runtime.ts
+index 06af67ca..954aae4a 100644
+--- a/src/main/bots/groups/bot-group-runtime.ts
++++ b/src/main/bots/groups/bot-group-runtime.ts
+@@ -280,7 +280,11 @@ export class BotGroupRuntime {
+     if (includeReplies && replyRange) {
+       return readBotGroupReplies(this, groupId, threadId, replyRange)
+     }
+-    const page = readBotGroup(this, groupId, params.beforeSequence, threadId)
++    const bidNotices = this.natural.bidNotices(groupId, threadId)
++    const page = {
++      ...readBotGroup(this, groupId, params.beforeSequence, threadId),
++      ...(bidNotices ? { bidNotices } : {})
++    }
+     return includeReplies
+       ? { ...page, replyCursor: this.store.roomReplies.latestBotGroupReplyId(groupId, threadId) }
+       : page
+diff --git a/src/main/bots/nix-bot-group-natural-bid-notice.test.ts b/src/main/bots/nix-bot-group-natural-bid-notice.test.ts
+new file mode 100644
+index 00000000..51caa4f9
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-bid-notice.test.ts
+@@ -0,0 +1,157 @@
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import {
++  ALWAYS_AVAILABLE_SESSIONS,
++  type NaturalUnavailable
++} from './bot-group-natural-availability'
++import type {
++  NaturalParticipationDecider,
++  NaturalParticipationDecision
++} from './bot-group-natural-contract'
++import {
++  cleanupHarnesses,
++  createHarness,
++  type TestHarness
++} from './nix-bot-group-natural.test-fixture'
++import { mockHost } from './nix-bot-group-natural-host.test-fixture'
++
++vi.mock('./hosts/bot-structured-host', async (load) => {
++  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return structuredHostMock(await load<Record<string, unknown>>())
++})
++
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
++  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return followUpDeliveryMock(await load<Record<string, unknown>>())
++})
++
++afterEach(cleanupHarnesses)
++
++const PASS: NaturalParticipationDecision = { intent: 'pass', interest: 0, canWait: true }
++const ANSWER: NaturalParticipationDecision = { intent: 'answer', interest: 95, canWait: true }
++
++const noticeOf = (harness: TestHarness, messageId: string) =>
++  harness.groups.read({ groupId: harness.groupId }).bidNotices?.[messageId]
++
++const idle = (harness: TestHarness) => harness.groups.natural.whenIdle(harness.groupId)
++
++/** A decider whose bids wait until the test lets them go. */
++function heldBids(decision: NaturalParticipationDecision) {
++  let release = (): void => {}
++  const gate = new Promise<void>((resolve) => {
++    release = resolve
++  })
++  let asked = 0
++  const decider: NaturalParticipationDecider = async () => {
++    asked += 1
++    await gate
++    return decision
++  }
++  return { decider, release, asked: () => asked }
++}
++
++async function ended(decider: NaturalParticipationDecider, unavailable?: NaturalUnavailable) {
++  const harness = createHarness({
++    botNames: ['Ash', 'Brook'],
++    decider,
++    ...(unavailable
++      ? { sessions: { ...ALWAYS_AVAILABLE_SESSIONS, unavailable: async () => unavailable } }
++      : {})
++  })
++  const { id } = await harness.sendHuman('Any thoughts?')
++  await idle(harness)
++  return noticeOf(harness, id)
++}
++
++describe('what a Natural room says under a post nobody has answered', () => {
++  it('says the bots are deciding, then that none had anything to add', async () => {
++    const bids = heldBids(PASS)
++    const harness = createHarness({ botNames: ['Ash', 'Brook'], decider: bids.decider })
++    const changed = vi.spyOn(harness.groups, 'changed')
++    const { id } = await harness.sendHuman('Any thoughts?')
++    await vi.waitFor(() => expect(bids.asked()).toBe(2))
++    expect(noticeOf(harness, id)).toBe('deciding')
++
++    changed.mockClear()
++    bids.release()
++    await idle(harness)
++    expect(noticeOf(harness, id)).toBe('passed')
++    expect(changed).toHaveBeenCalledWith(harness.groupId)
++  })
++
++  it('counts a bid below the bar as nothing to add', async () => {
++    expect(await ended(async () => ({ ...ANSWER, interest: 5 }))).toBe('passed')
++  })
++
++  it('says nothing once a bot takes the floor, whether or not it answers', async () => {
++    const harness = createHarness({
++      botNames: ['Ash', 'Brook'],
++      decider: async ({ bot }) => (bot.name === 'Ash' ? ANSWER : PASS)
++    })
++    const { id } = await harness.sendHuman('Any thoughts?')
++    await harness.waitForDeliveries(1)
++    expect(noticeOf(harness, id)).toBeUndefined()
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'NO_REPLY' })
++    await idle(harness)
++    expect(noticeOf(harness, id)).toBeUndefined()
++  })
++
++  it('never says a failed bid was a pass', async () => {
++    const failing: NaturalParticipationDecider = async () => {
++      throw new Error('no route')
++    }
++    expect(await ended(failing)).toBe('unavailable')
++    expect(await ended(async (input) => (input.bot.name === 'Ash' ? PASS : failing(input)))).toBe(
++      'partly_passed'
++    )
++  })
++
++  it('knows a pass the adapter made up for a harness that never decided', async () => {
++    const madeUp: NaturalParticipationDecider = async (input) => {
++      input.onAttemptOutcome?.({
++        decision: { intent: 'pass', interest: 0, canWait: true },
++        status: 'timed_out',
++        harness: input.bot.agent,
++        durationMs: 1
++      })
++      return PASS
++    }
++    expect(await ended(madeUp)).toBe('unavailable')
++    expect(await ended(async (input) => (input.bot.name === 'Ash' ? PASS : madeUp(input)))).toBe(
++      'partly_passed'
++    )
++  })
++
++  it('says none could be asked when no member can start a turn', async () => {
++    expect(await ended(async () => ANSWER, { kind: 'signed_out' })).toBe('unavailable')
++  })
++
++  it('says nothing for a post the owner moved on from, stopped or mentioned someone in', async () => {
++    const bids = heldBids(PASS)
++    const harness = createHarness({ botNames: ['Ash', 'Brook'], decider: bids.decider })
++    const first = await harness.sendHuman('Any thoughts?')
++    await vi.waitFor(() => expect(bids.asked()).toBe(2))
++    const second = await harness.sendHuman('Never mind, this instead?')
++    await vi.waitFor(() => expect(bids.asked()).toBe(4))
++    expect(noticeOf(harness, first.id)).toBeUndefined()
++    expect(noticeOf(harness, second.id)).toBe('deciding')
++
++    await harness.groups.stop(harness.groupId)
++    expect(noticeOf(harness, second.id)).toBeUndefined()
++
++    const named = await harness.sendHuman('@Ash and you?')
++    await harness.waitForDeliveries(1)
++    expect(noticeOf(harness, named.id)).toBeUndefined()
++    bids.release()
++  })
++
++  it('claims nothing about other rooms', async () => {
++    const harness = createHarness({
++      botNames: ['Ash'],
++      replyMode: { kind: 'mentions' },
++      decider: async () => PASS
++    })
++    await harness.sendHuman('Any thoughts?')
++    await idle(harness)
++    expect(harness.groups.read({ groupId: harness.groupId })).not.toHaveProperty('bidNotices')
++  })
++})
+diff --git a/src/renderer/src/components/bots/groups/BotGroupChat.tsx b/src/renderer/src/components/bots/groups/BotGroupChat.tsx
+index d647b549..c2cbaaf3 100644
+--- a/src/renderer/src/components/bots/groups/BotGroupChat.tsx
++++ b/src/renderer/src/components/bots/groups/BotGroupChat.tsx
+@@ -108,7 +108,8 @@ export function BotGroupChat({
+     () => botGroupRoomTimeline(loaded, data?.replies),
+     [loaded, data?.replies]
+   )
+-  const unaskedOwnerIds = useMemo(() => unaskedOwnerPostIds(loaded), [loaded])
++  const replyMode = group?.replyMode
++  const unaskedOwnerIds = useMemo(() => unaskedOwnerPostIds(loaded, replyMode), [loaded, replyMode])
+   const readers = useBotGroupReaders(group, bots, messages)
+   const roomScope = `${BOT_GROUP_DRAFT_SCOPE_PREFIX}${roomId}`
+   const { room, mentionNames, recipientId, localBots } = useBotGroupComposerRoom(
+@@ -346,6 +347,7 @@ export function BotGroupChat({
+                       onReply={reply}
+                       scrollMessageToTop={scrollMessageToTop}
+                       unaskedOwnerIds={unaskedOwnerIds}
++                      bidNotices={data?.bidNotices}
+                     />
+                   )}
+                   {data && pendingRow ? (
+diff --git a/src/renderer/src/components/bots/groups/BotGroupMessageList.tsx b/src/renderer/src/components/bots/groups/BotGroupMessageList.tsx
+index 4983f116..941182ac 100644
+--- a/src/renderer/src/components/bots/groups/BotGroupMessageList.tsx
++++ b/src/renderer/src/components/bots/groups/BotGroupMessageList.tsx
+@@ -18,6 +18,7 @@ import { useBotGroupMessageRange } from './use-bot-group-message-range'
+ import { BotGroupTurn } from './BotGroupTurn'
+ import { BotGroupRemoteAsk } from './BotGroupRemoteAsk'
+ import { BotGroupUnaskedLine } from './BotGroupUnaskedLine'
++import type { BotGroupTranscript } from '../../../../../shared/bots/groups/bot-group-transcript'
+ 
+ const BOT_GROUP_WINDOW_OVERSCAN = 6
+ 
+@@ -51,7 +52,8 @@ export function BotGroupMessageList({
+   onStop,
+   onReply,
+   scrollMessageToTop,
+-  unaskedOwnerIds
++  unaskedOwnerIds,
++  bidNotices
+ }: {
+   messages: readonly TimelineMessage[]
+   hostId: BotGroup['hostId']
+@@ -78,6 +80,7 @@ export function BotGroupMessageList({
+   scrollMessageToTop: (row: HTMLElement, edge?: 'start' | 'end', inset?: number) => void
+   /** Owner posts whose stored turns and remote asks are both empty. */
+   unaskedOwnerIds: ReadonlySet<string>
++  bidNotices: BotGroupTranscript['bidNotices']
+ }): React.JSX.Element {
+   const virtualizerScrollOffset = useRef<(() => number | null | undefined) | null>(null)
+   const { scrollMargin, sizerRef } = useNativeChatScrollMargin({
+@@ -300,7 +303,9 @@ export function BotGroupMessageList({
+                 {message.remoteAsks?.map((ask) => (
+                   <BotGroupRemoteAsk key={ask.requestId} ask={ask} />
+                 ))}
+-                {unaskedOwnerIds.has(message.id) ? <BotGroupUnaskedLine /> : null}
++                {bidNotices?.[message.id] || unaskedOwnerIds.has(message.id) ? (
++                  <BotGroupUnaskedLine notice={bidNotices?.[message.id]} />
++                ) : null}
+               </div>
+             </div>
+           </Fragment>
+diff --git a/src/renderer/src/components/bots/groups/BotGroupUnaskedLine.fixture.tsx b/src/renderer/src/components/bots/groups/BotGroupUnaskedLine.fixture.tsx
+index 129af082..e2ac2b7d 100644
+--- a/src/renderer/src/components/bots/groups/BotGroupUnaskedLine.fixture.tsx
++++ b/src/renderer/src/components/bots/groups/BotGroupUnaskedLine.fixture.tsx
+@@ -40,3 +40,16 @@ export const silent = defineFixture({
+   width: 640,
+   render: () => <Room notice={false} />
+ })
++
++/** A Natural room while its members bid on the post, and once none of them wanted to answer. */
++export const bidding = defineFixture({
++  width: 640,
++  render: () => (
++    <>
++      <BotGroupUnaskedLine notice="deciding" />
++      <BotGroupUnaskedLine notice="passed" />
++      <BotGroupUnaskedLine notice="partly_passed" />
++      <BotGroupUnaskedLine notice="unavailable" />
++    </>
++  )
++})
+diff --git a/src/renderer/src/components/bots/groups/BotGroupUnaskedLine.tsx b/src/renderer/src/components/bots/groups/BotGroupUnaskedLine.tsx
+index 05700515..677aa085 100644
+--- a/src/renderer/src/components/bots/groups/BotGroupUnaskedLine.tsx
++++ b/src/renderer/src/components/bots/groups/BotGroupUnaskedLine.tsx
+@@ -1,21 +1,27 @@
+ import { useTranslate } from '@/i18n/use-translate'
++import type { BotGroup } from '../../../../../shared/bots/groups/bot-group'
++import type { NaturalBidNotice } from '../../../../../shared/bots/groups/bot-group-transcript'
+ 
+ /** Posts whose stored turns and remote asks are both empty. A timeline row can drop turns that a
+- *  posted reply drew separately, so this reads the stored page, not that copy. */
++ *  posted reply drew separately, so this reads the stored page, not that copy. A Natural room asks
++ *  its members without naming any, so there only a command can have asked nobody. */
+ export function unaskedOwnerPostIds(
+   messages: readonly {
+     id: string
+     author: { kind: 'owner' | 'bot' }
+     turns: readonly unknown[]
+     remoteAsks?: readonly unknown[]
+-  }[]
++    command?: unknown
++  }[],
++  replyMode?: BotGroup['replyMode']
+ ): ReadonlySet<string> {
+   const ids = new Set<string>()
+   for (const message of messages) {
+     if (
+       message.author.kind === 'owner' &&
+       message.turns.length === 0 &&
+-      !message.remoteAsks?.length
++      !message.remoteAsks?.length &&
++      (replyMode?.kind !== 'natural' || message.command)
+     ) {
+       ids.add(message.id)
+     }
+@@ -23,15 +29,40 @@ export function unaskedOwnerPostIds(
+   return ids
+ }
+ 
+-/** Under an owner post that named nobody and woke nobody, including by the room's reply mode. */
+-export function BotGroupUnaskedLine(): React.JSX.Element {
++function bidNoticeText(t: ReturnType<typeof useTranslate>, notice: NaturalBidNotice): string {
++  switch (notice) {
++    case 'deciding':
++      return t('bots.groups.bidsRunning', 'Bots are deciding who answers…')
++    case 'passed':
++      return t('bots.groups.bidsPassed', 'No bot had anything to add.')
++    case 'partly_passed':
++      return t(
++        'bots.groups.bidsPartlyPassed',
++        'No bot answered. Some had nothing to add, and others couldn’t be asked.'
++      )
++    case 'unavailable':
++      return t(
++        'bots.groups.bidsUnavailable',
++        'No bot could be asked. Mention one with @Name to try it directly.'
++      )
++  }
++}
++
++/** Under an owner post that named nobody and woke nobody, including by the room's reply mode, or
++ *  under one a Natural room's bots are deciding on or left unanswered. */
++export function BotGroupUnaskedLine({ notice }: { notice?: NaturalBidNotice }): React.JSX.Element {
+   const t = useTranslate()
+   return (
+     <p
+       data-group-unasked
+       className="min-w-0 max-w-full select-text text-sm text-chat-foreground-faint [overflow-wrap:anywhere]"
+     >
+-      {t('bots.groups.noBotAsked', 'No bot was asked. Mention one with @Name or change Replies.')}
++      {notice
++        ? bidNoticeText(t, notice)
++        : t(
++            'bots.groups.noBotAsked',
++            'No bot was asked. Mention one with @Name or change Replies.'
++          )}
+     </p>
+   )
+ }
+diff --git a/src/renderer/src/components/bots/nix-natural-bid-notice.test.tsx b/src/renderer/src/components/bots/nix-natural-bid-notice.test.tsx
+new file mode 100644
+index 00000000..6d686565
+--- /dev/null
++++ b/src/renderer/src/components/bots/nix-natural-bid-notice.test.tsx
+@@ -0,0 +1,57 @@
++import { describe, expect, it } from 'vitest'
++import { renderToStaticMarkup } from 'react-dom/server'
++import type { BotGroup } from '../../../../shared/bots/groups/bot-group'
++import {
++  reduceBotGroupTranscript,
++  type BotGroupTranscript
++} from '../../../../shared/bots/groups/bot-group-transcript'
++import { BotGroupUnaskedLine, unaskedOwnerPostIds } from './groups/BotGroupUnaskedLine'
++
++const text = (line: React.JSX.Element) => renderToStaticMarkup(line).replaceAll(/<[^>]+>/g, '')
++
++describe('the line under an unanswered post', () => {
++  it('keeps the stock text without a notice', () => {
++    expect(text(<BotGroupUnaskedLine />)).toBe(
++      'No bot was asked. Mention one with @Name or change Replies.'
++    )
++  })
++
++  it('claims a pass only when every member passed', () => {
++    expect(text(<BotGroupUnaskedLine notice="deciding" />)).toBe('Bots are deciding who answers…')
++    expect(text(<BotGroupUnaskedLine notice="passed" />)).toBe('No bot had anything to add.')
++    expect(text(<BotGroupUnaskedLine notice="partly_passed" />)).toContain('couldn’t be asked')
++    expect(text(<BotGroupUnaskedLine notice="unavailable" />)).toContain('No bot could be asked')
++  })
++
++  it('never calls a Natural room’s post unasked, only a command there', () => {
++    const post = { id: 'post', author: { kind: 'owner' }, turns: [] } as const
++    const command = { ...post, id: 'command', command: { name: 'compact' } }
++    const ids = (kind: 'natural' | 'mentions') => [
++      ...unaskedOwnerPostIds([post, command], { kind })
++    ]
++    expect(ids('natural')).toEqual(['command'])
++    expect(ids('mentions')).toEqual(['post', 'command'])
++  })
++
++  it('drops the notice when the next page no longer has it', () => {
++    const group: BotGroup = {
++      id: 'room',
++      name: 'Room',
++      hostId: 'local',
++      folder: '/room',
++      folderWorkspaceId: 'folder',
++      revision: 1,
++      createdAt: 0,
++      members: [],
++      replyMode: { kind: 'natural' }
++    }
++    const page: BotGroupTranscript = { group, messages: [], hasEarlier: false }
++    const deciding = reduceBotGroupTranscript(null, {
++      kind: 'recent',
++      page: { ...page, bidNotices: { post: 'deciding' } }
++    })
++    expect(deciding?.bidNotices).toEqual({ post: 'deciding' })
++    const next = reduceBotGroupTranscript(deciding, { kind: 'recent', page })
++    expect(next?.bidNotices).toBeUndefined()
++  })
++})
+diff --git a/src/shared/bots/groups/bot-group-transcript.ts b/src/shared/bots/groups/bot-group-transcript.ts
+index 7b96e1ac..e4656d6a 100644
+--- a/src/shared/bots/groups/bot-group-transcript.ts
++++ b/src/shared/bots/groups/bot-group-transcript.ts
+@@ -3,6 +3,10 @@ import type { BotGroup, BotGroupMessage } from './bot-group'
+ import type { BotGroupPostedReply } from './bot-group-schema'
+ import type { BotGroupReplyRange } from './bot-group-command-schemas'
+ 
++/** How a Natural room's bids on a post nobody has answered stand: still running, every member with
++ *  nothing to add, only some of them, or no member that could be asked. */
++export type NaturalBidNotice = 'deciding' | 'passed' | 'partly_passed' | 'unavailable'
++
+ export type BotGroupTranscript = {
+   group: BotGroup
+   messages: BotGroupMessage[]
+@@ -11,6 +15,8 @@ export type BotGroupTranscript = {
+   replyCursor?: number
+   beforeSequence?: number
+   hasEarlier: boolean
++  /** By message id. */
++  bidNotices?: Readonly<Record<string, NaturalBidNotice>>
+ }
+ 
+ export type ReadRoom = (query: {
+@@ -193,7 +199,8 @@ export function reduceBotGroupTranscript(
+             group: recentGroup(current.group, group),
+             messages: upsert(current.messages, page.messages),
+             replies: mergeReplies(current, page),
+-            replyCursor: page.replyCursor
++            replyCursor: page.replyCursor,
++            bidNotices: page.bidNotices
+           }
+         : page
+     }
