@@ -972,6 +972,11 @@ Treat a bump as a hardware change and test it on the device.
   reached its count has the `budgetStop` code `requested_replies_met`.
   Counts already reported ("we had two replies"), quoted, or of anything else are ignored,
   so extend the test's list of phrases with any pattern. Rebase
+  [`bot-group-natural-saved-agent.patch`](../pkgs/orca-ade/bot-group-natural-saved-agent.patch)
+  after it. Since 1.4.324 a room session moves to its bot's newly saved agent at its next
+  turn, even past the old agent's usage limit, so while such a move is due
+  (`resolveDefaultTargetSelection`) the availability check ignores that limit. Without
+  this, a Natural room would give the bot no turn to move on until the old limit reset. Rebase
   [`bot-group-chat-guidance.patch`](../pkgs/orca-ade/bot-group-chat-guidance.patch)
   after every other bot group patch. It puts the body of the
   [`group-chat`](../users/jesse/claude/skills/group-chat/SKILL.md) skill in every

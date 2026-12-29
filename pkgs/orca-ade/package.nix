@@ -289,6 +289,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./worker-readiness-timing.patch
     ./tohru-host-opencode2.patch
     ./worker-handoff.patch
+    ./bot-group-natural-saved-agent.patch
     ./bot-group-chat-guidance.patch
     ./bot-group-natural-reply-target.patch
     ./bot-group-natural-recipient.patch

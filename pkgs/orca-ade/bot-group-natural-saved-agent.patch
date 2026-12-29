@@ -1,0 +1,80 @@
+diff --git a/src/main/bots/bot-group-natural-availability-read.ts b/src/main/bots/bot-group-natural-availability-read.ts
+index 387727c..3675620 100644
+--- a/src/main/bots/bot-group-natural-availability-read.ts
++++ b/src/main/bots/bot-group-natural-availability-read.ts
+@@ -38,6 +38,13 @@ async function readUsageLimit(
+   return held || undated ? { kind: 'usage_limit', held } : null
+ }
+ 
++/** Whether the seat's next turn moves it to its bot's newly saved agent, which the limit of the
++ *  agent it leaves doesn't hold. */
++function leavesItsAgent({ deps }: Pick<StructuredAgentSessionHost, 'deps'>, sessionId: string) {
++  const record = deps.store.getRecord(sessionId)
++  return record !== null && deps.resolveDefaultTargetSelection?.(record) !== undefined
++}
++
+ /** A held card is skipped, not waited for, and mail runs between turns: neither blocks a post. */
+ async function hasWaitingCard(journal: AgentSessionJournal): Promise<boolean> {
+   return (await journal.queuedMessages.list()).some(
+@@ -65,7 +72,9 @@ export function createNaturalMemberSessions(
+ 
+   const read = async (sessionId: string): Promise<NaturalUnavailable | null> => {
+     const { host, journal } = await journalOf(sessionId)
+-    const limit = await readUsageLimit(host, journal, sessionId, now())
++    const limit = leavesItsAgent(host, sessionId)
++      ? null
++      : await readUsageLimit(host, journal, sessionId, now())
+     if (limit) {
+       return limit
+     }
+diff --git a/src/main/bots/nix-bot-group-natural-availability-read.test.ts b/src/main/bots/nix-bot-group-natural-availability-read.test.ts
+index c2a8f6b..6da2129 100644
+--- a/src/main/bots/nix-bot-group-natural-availability-read.test.ts
++++ b/src/main/bots/nix-bot-group-natural-availability-read.test.ts
+@@ -16,6 +16,7 @@ import {
+   type AgentSessionFailureKind
+ } from '../../shared/agent-session/failures/agent-session-failure'
+ import { agentJournalItemKey } from '../../shared/agent-session/journal/agent-session-journal-item-key'
++import type { StructuredAgentSessionTargetSelection } from '../../shared/agent-session/requests/structured-agent-session-send-mutation'
+ import { createNaturalMemberSessions } from './bot-group-natural-availability-read'
+ import type { BotGroupRuntime } from './groups/bot-group-runtime'
+ 
+@@ -41,12 +42,15 @@ afterEach(async () => {
+   holder.host = undefined
+ })
+ 
+-async function seat() {
++type RigOptions = NonNullable<Parameters<typeof createQueuedMessageTestRig>[0]>
++
++async function seat(hostDeps?: RigOptions['hostDeps']) {
+   clock = NOW
+   const current = await createQueuedMessageTestRig({
+     sessionId: SEAT,
+     agent: 'claude',
+-    now: () => clock
++    now: () => clock,
++    ...(hostDeps ? { hostDeps } : {})
+   })
+   rig = current
+   holder.host = current.host
+@@ -92,6 +96,20 @@ describe('what a room seat can take now', () => {
+     expect(await queue.get(earlier)).toMatchObject({ state: 'waiting' })
+   })
+ 
++  it.each([RESET, null])(
++    'is not held by the limit of an agent its bot has left (reset %s)',
++    async (resetsAt) => {
++      let saved: StructuredAgentSessionTargetSelection | undefined
++      const { current, sessions } = await seat({ resolveDefaultTargetSelection: () => saved })
++      await appendUsageLimitedTurn(current.journal(), { fence: 1, resetsAt })
++      expect(await sessions.unavailable(SEAT)).toMatchObject({ kind: 'usage_limit' })
++      saved = { agent: 'codex', options: { model: 'gpt-5.4' } }
++      expect(await sessions.unavailable(SEAT)).toBeNull()
++      saved = undefined
++      expect(await sessions.unavailable(SEAT)).toMatchObject({ kind: 'usage_limit' })
++    }
++  )
++
+   it('tries a limit that gave no reset again after a while', async () => {
+     const { current, sessions } = await seat()
+     await appendUsageLimitedTurn(current.journal(), { fence: 1, resetsAt: null })
