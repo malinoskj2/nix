@@ -289,6 +289,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-group-natural-openers.patch
     ./bot-group-natural-opener-bar.patch
     ./bot-group-natural-bid-notice.patch
+    ./bot-group-natural-waiting-mentions.patch
   ];
 
   postPatch = ''
@@ -676,6 +677,7 @@ stdenv.mkDerivation (finalAttrs: {
         src/main/bots/nix-bot-group-natural-opener.test.ts \
         src/main/bots/nix-bot-group-natural-bid-notice.test.ts \
         src/renderer/src/components/bots/nix-natural-bid-notice.test.tsx \
+        src/main/bots/nix-bot-group-natural-waiting-mention.test.ts \
         src/main/bots/nix-bot-group-first-reply.test.ts \
         src/main/bots/nix-bot-group-first-reply-session.test.ts \
         src/main/bots/groups/nix-bot-group-first-reply-worker.test.ts \

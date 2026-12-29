@@ -1022,6 +1022,15 @@ Treat a bump as a hardware change and test it on the device.
   member couldn't be asked, that some or all couldn't. Upstream's "No bot was asked" stays in other
   rooms and under a command that names nobody. `bots.groups.read` returns this as `bidNotices`, kept in
   memory only, so after a restart those posts have no line. The phone app shows no line. Rebase
+  [`bot-group-natural-waiting-mentions.patch`](../pkgs/orca-ade/bot-group-natural-waiting-mentions.patch)
+  after `bot-group-natural-bid-notice.patch`. A first reply's hand-over to the bot's own session, and a
+  bot's @mention, no longer lose their queued card after the 10 s grace because the member is busy.
+  They give up the floor and wait up to 15 minutes (`queuedMentionLimitMs`). The card is withdrawn, and
+  the turn's row says why, when that runs out, when the member runs out of usage or is signed out, or
+  when a person posts something newer. Stop takes it back as before. Bids and posts that only name a
+  member still pass the floor on after the grace, and a person's own @mention still waits without a
+  limit. The wait is kept in memory, so after a restart the card stays queued without a limit. A late
+  answer's own @mentions wake nobody. Rebase
   [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) after
   `bot-group-natural-reply-request.patch`.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so

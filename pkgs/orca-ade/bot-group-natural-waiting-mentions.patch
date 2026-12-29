@@ -1,0 +1,793 @@
+diff --git a/src/main/bots/bot-group-natural-contract.ts b/src/main/bots/bot-group-natural-contract.ts
+index c3ee9cdb..00b93b7d 100644
+--- a/src/main/bots/bot-group-natural-contract.ts
++++ b/src/main/bots/bot-group-natural-contract.ts
+@@ -27,6 +27,9 @@ export const DEFAULT_NATURAL_BID_TIMEOUT_MS = 14_000
+ export const DEFAULT_NATURAL_TURN_TIMEOUT_MS = 180_000
+ /** How long a turn accepted only as a queued card may wait to start before the floor moves on. */
+ export const DEFAULT_NATURAL_QUEUED_TURN_GRACE_MS = 10_000
++/** How long a hand-over or a bot's @mention waits, without the floor, for a busy member. */
++export const DEFAULT_NATURAL_QUEUED_MENTION_LIMIT_MS = 15 * 60_000
++export const DEFAULT_NATURAL_QUEUED_MENTION_POLL_MS = 10_000
+ export const DEFAULT_NATURAL_MAX_REEVALUATE_CANDIDATES = 3
+ export const DEFAULT_NATURAL_FAILURE_COOLDOWN_MS = 30_000
+ export const DEFAULT_NATURAL_RECENT_MESSAGES_LIMIT = 12
+@@ -97,6 +100,8 @@ export type NaturalCoordinatorConfig = {
+   readonly bidTimeoutMs: number
+   readonly turnTimeoutMs: number
+   readonly queuedTurnGraceMs: number
++  readonly queuedMentionLimitMs: number
++  readonly queuedMentionPollMs: number
+   readonly maxReevaluateCandidates: number
+   readonly failureCooldownMs: number
+   readonly recentMessagesLimit: number
+@@ -111,6 +116,8 @@ export const DEFAULT_NATURAL_COORDINATOR_CONFIG: NaturalCoordinatorConfig = {
+   bidTimeoutMs: DEFAULT_NATURAL_BID_TIMEOUT_MS,
+   turnTimeoutMs: DEFAULT_NATURAL_TURN_TIMEOUT_MS,
+   queuedTurnGraceMs: DEFAULT_NATURAL_QUEUED_TURN_GRACE_MS,
++  queuedMentionLimitMs: DEFAULT_NATURAL_QUEUED_MENTION_LIMIT_MS,
++  queuedMentionPollMs: DEFAULT_NATURAL_QUEUED_MENTION_POLL_MS,
+   maxReevaluateCandidates: DEFAULT_NATURAL_MAX_REEVALUATE_CANDIDATES,
+   failureCooldownMs: DEFAULT_NATURAL_FAILURE_COOLDOWN_MS,
+   recentMessagesLimit: DEFAULT_NATURAL_RECENT_MESSAGES_LIMIT,
+diff --git a/src/main/bots/bot-group-natural-coordinator.ts b/src/main/bots/bot-group-natural-coordinator.ts
+index d7515760..99314423 100644
+--- a/src/main/bots/bot-group-natural-coordinator.ts
++++ b/src/main/bots/bot-group-natural-coordinator.ts
+@@ -51,6 +51,13 @@ import {
+   type NaturalRoomState,
+   type NaturalTurnSettledInput
+ } from './bot-group-natural-state'
++import {
++  dropWaitingMentions,
++  endWaitingMentions,
++  recordLateMention,
++  takeWaitingMention
++} from './bot-group-natural-waiting-mentions'
++import { isBotGroupPersonPost } from '../../shared/bots/groups/bot-group-turn-takeovers'
+ import type { BotGroupRuntime } from './groups/bot-group-runtime'
+ 
+ export type {
+@@ -270,6 +277,9 @@ export class BotGroupNaturalCoordinator {
+       return
+     }
+     rememberStartedMessage(roomState, input.message.id)
++    if (isBotGroupPersonPost(input.message)) {
++      dropWaitingMentions(roomState)
++    }
+     abortRoomCycle(roomState, this.env, 'cycle_aborted')
+ 
+     const room = readRoomSafely(this.env.groups, input.groupId, input.threadId)
+@@ -294,10 +304,16 @@ export class BotGroupNaturalCoordinator {
+     const key = roomKeyOf(input.groupId, input.threadId)
+     const roomState = this.rooms.get(key)
+     const cycle = roomState?.activeCycle
+-    if (!roomState || !cycle || cycle.aborted) {
+-      return
+-    }
+-    if (!releaseActiveSpeaker(cycle, input.turn.operationId)) {
++    const mention = takeWaitingMention(roomState, input.turn.operationId)
++    if (
++      !roomState ||
++      !cycle ||
++      cycle.aborted ||
++      !releaseActiveSpeaker(cycle, input.turn.operationId)
++    ) {
++      if (mention) {
++        recordLateMention(mention, input)
++      }
+       return
+     }
+     const run = this.runOf(key, roomState, cycle)
+@@ -324,6 +340,7 @@ export class BotGroupNaturalCoordinator {
+     if (!roomState) {
+       return
+     }
++    endWaitingMentions(roomState, 'stopped', botId)
+     if (!botId) {
+       abortRoomCycle(roomState, this.env, 'room_stopped')
+       return
+@@ -350,6 +367,7 @@ export class BotGroupNaturalCoordinator {
+   onGroupDeleted(groupId: string): void {
+     for (const [key, roomState] of this.rooms) {
+       if (isRoomKeyOfGroup(key, groupId)) {
++        endWaitingMentions(roomState, 'group_deleted')
+         abortRoomCycle(roomState, this.env, 'group_deleted')
+         this.rooms.delete(key)
+       }
+@@ -369,6 +387,7 @@ export class BotGroupNaturalCoordinator {
+ 
+   onBotRemoved(botId: string): void {
+     for (const [key, roomState] of this.rooms) {
++      endWaitingMentions(roomState, 'bot_removed', botId)
+       this.dropBotFromCycle(key, roomState, botId, 'failed', 'bot_removed')
+     }
+   }
+diff --git a/src/main/bots/bot-group-natural-cycle.ts b/src/main/bots/bot-group-natural-cycle.ts
+index 571fa561..ed4d9934 100644
+--- a/src/main/bots/bot-group-natural-cycle.ts
++++ b/src/main/bots/bot-group-natural-cycle.ts
+@@ -43,6 +43,7 @@ import {
+   type NaturalCycleRun,
+   type NaturalTurnSettledInput
+ } from './bot-group-natural-state'
++import { refusesBotMention } from './bot-group-natural-waiting-mentions'
+ 
+ function speakerOutcomes(run: NaturalCycleRun): SpeakerOutcomes {
+   return {
+@@ -352,7 +353,7 @@ async function dispatchNextBotMention(run: NaturalCycleRun, room: BotGroup): Pro
+     if (!target || !canBotTakeNonDirectTurn(run, room, target.botId)) {
+       continue
+     }
+-    if (await skipUnavailableSpeaker(run, target.botId)) {
++    if (await skipUnavailableSpeaker(run, target.botId, refusesBotMention)) {
+       continue
+     }
+     const dispatched = await dispatchBotMentionTurn(run, target, speakerOutcomes(run))
+diff --git a/src/main/bots/bot-group-natural-pass-over.ts b/src/main/bots/bot-group-natural-pass-over.ts
+index 6352c0f0..753de0dd 100644
+--- a/src/main/bots/bot-group-natural-pass-over.ts
++++ b/src/main/bots/bot-group-natural-pass-over.ts
+@@ -1,7 +1,6 @@
+ import type { Bot } from '../../shared/bot-types'
+ import type { BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
+ import { runKeyedSerializedOperation } from '../../shared/concurrency/keyed-serialized-operations'
+-import { isHostShuttingDown } from '../host/host-shutdown-state'
+ import {
+   naturalUnavailableNotice,
+   refusesDirectMention,
+@@ -14,9 +13,15 @@ import {
+   isCycleCurrent,
+   liveNaturalRoom,
+   releaseActiveSpeaker,
+-  type NaturalCycleRun,
+-  type NaturalEnv
++  type NaturalCycleRun
+ } from './bot-group-natural-state'
++import { isNaturalHostClosed, withdrawQueuedTurn } from './bot-group-natural-queued-turn'
++import {
++  refusesBotMention,
++  takeWaitingMention,
++  trackMention,
++  waitForBusyMember
++} from './bot-group-natural-waiting-mentions'
+ import {
+   formatIsoTimestamp,
+   type ParticipationSelectionSource
+@@ -142,10 +147,6 @@ export async function skipUnavailableSpeaker(
+   return true
+ }
+ 
+-function isClosed(env: NaturalEnv): boolean {
+-  return isHostShuttingDown() || env.groups.db.isClosed
+-}
+-
+ /** After the grace, moves the floor on from a turn that still waits in its member's queue. The
+  *  watch outlives the cycle, so a turn a newer post left behind doesn't answer late either. */
+ export function watchQueuedTurn(
+@@ -153,9 +154,12 @@ export function watchQueuedTurn(
+   dispatched: DispatchedTurn,
+   passedOver: (botId: string) => void
+ ): void {
++  if (dispatched.via === 'bot_mention') {
++    trackMention(run, dispatched.message, dispatched.turn)
++  }
+   const timer = setTimeout(() => {
+     void passOverQueuedTurn(run, dispatched, passedOver).catch((error: unknown) => {
+-      if (!isClosed(run.env)) {
++      if (!isNaturalHostClosed(run.env)) {
+         console.warn('[bot-groups] could not pass over a queued turn', error)
+       }
+     })
+@@ -169,49 +173,46 @@ async function passOverQueuedTurn(
+   passedOver: (botId: string) => void
+ ): Promise<void> {
+   const { env, cycle } = run
+-  const { groups, sessions } = env
+-  if (
+-    isClosed(env) ||
+-    cycle.settledOperationIds.has(turn.operationId) ||
+-    !(await sessions.isQueued(turn.sessionId, turn.operationId))
+-  ) {
++  const { sessions } = env
++  if (cycle.settledOperationIds.has(turn.operationId)) {
++    takeWaitingMention(run.roomState, turn.operationId)
++    return
++  }
++  if (isNaturalHostClosed(env) || !(await sessions.isQueued(turn.sessionId, turn.operationId))) {
+     return
+   }
+   const unavailable = (await sessions.unavailable(turn.sessionId)) ?? { kind: 'queue_blocked' }
+   // A person who named a member that is only busy still gets its answer, without holding the room.
++  // One that another bot named, or that owes the room a follow-up, gets a while to be free.
+   const answersLater =
+-    via === 'direct_mention' && !cycle.replyTarget && !refusesDirectMention(unavailable)
++    via === 'bot_mention'
++      ? !cycle.aborted && !refusesBotMention(unavailable)
++      : via === 'direct_mention' && !cycle.replyTarget && !refusesDirectMention(unavailable)
+   if (!answersLater) {
+-    if (isClosed(env) || !(await sessions.withdraw(turn.sessionId, turn.operationId))) {
++    const error = naturalUnavailableNotice(unavailable, env.config.now())
++    if (!(await withdrawQueuedTurn(env, message, turn, error))) {
+       return
+     }
+-    await runKeyedSerializedOperation(groups.queues, message.groupId, async () => {
+-      const current = groups.store.message(message.id)
+-      if (!current) {
+-        return
+-      }
+-      const error = naturalUnavailableNotice(unavailable, env.config.now())
+-      groups.store.update({
+-        ...current,
+-        turns: current.turns.map((item) =>
+-          item.operationId === turn.operationId ? { ...item, error, failure: undefined } : item
+-        )
+-      })
+-      groups.changed(message.groupId)
+-    })
++    takeWaitingMention(run.roomState, turn.operationId)
++  }
++  const mentionWaits = answersLater && via === 'bot_mention'
++  if (mentionWaits) {
++    waitForBusyMember(run, turn.operationId)
+   }
+   if (!isCycleCurrent(run) || !releaseActiveSpeaker(cycle, turn.operationId)) {
+     return
+   }
+   cycle.attemptsUsed -= 1
+-  recordNaturalTurnSettled(env, cycle, {
+-    botId: turn.botId,
+-    operationId: turn.operationId,
+-    messageId: message.id,
+-    via,
+-    harness: turn.agent,
+-    status: 'failed',
+-    reason: unavailable.kind
+-  })
++  if (!mentionWaits) {
++    recordNaturalTurnSettled(env, cycle, {
++      botId: turn.botId,
++      operationId: turn.operationId,
++      messageId: message.id,
++      via,
++      harness: turn.agent,
++      status: 'failed',
++      reason: unavailable.kind
++    })
++  }
+   passedOver(turn.botId)
+ }
+diff --git a/src/main/bots/bot-group-natural-queued-turn.ts b/src/main/bots/bot-group-natural-queued-turn.ts
+new file mode 100644
+index 00000000..7904d1d1
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-queued-turn.ts
+@@ -0,0 +1,36 @@
++import type { BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
++import { runKeyedSerializedOperation } from '../../shared/concurrency/keyed-serialized-operations'
++import { isHostShuttingDown } from '../host/host-shutdown-state'
++import type { NaturalEnv } from './bot-group-natural-state'
++
++export function isNaturalHostClosed(env: NaturalEnv): boolean {
++  return isHostShuttingDown() || env.groups.db.isClosed
++}
++
++/** Takes back a turn that still waits in its member's queue and shows `error` in its row. False when
++ *  it started first. */
++export async function withdrawQueuedTurn(
++  env: NaturalEnv,
++  message: BotGroupMessage,
++  turn: BotGroupTurn,
++  error: string
++): Promise<boolean> {
++  const { groups, sessions } = env
++  if (isNaturalHostClosed(env) || !(await sessions.withdraw(turn.sessionId, turn.operationId))) {
++    return false
++  }
++  await runKeyedSerializedOperation(groups.queues, message.groupId, async () => {
++    const current = groups.store.message(message.id)
++    if (!current) {
++      return
++    }
++    groups.store.update({
++      ...current,
++      turns: current.turns.map((item) =>
++        item.operationId === turn.operationId ? { ...item, error, failure: undefined } : item
++      )
++    })
++    groups.changed(message.groupId)
++  })
++  return true
++}
+diff --git a/src/main/bots/bot-group-natural-state.ts b/src/main/bots/bot-group-natural-state.ts
+index cb79886c..16fc83db 100644
+--- a/src/main/bots/bot-group-natural-state.ts
++++ b/src/main/bots/bot-group-natural-state.ts
+@@ -36,6 +36,7 @@ import type {
+ } from './bot-group-participation-history-store'
+ import type { BotGroupRuntime } from './groups/bot-group-runtime'
+ import type { VoluntaryScreen } from './bot-group-natural-voluntary'
++import type { NaturalWaitingMention } from './bot-group-natural-waiting-mentions'
+ 
+ const MAX_REMEMBERED_MESSAGE_IDS = 200
+ 
+@@ -153,6 +154,8 @@ export type NaturalRoomState = {
+   spokeSeq: number
+   readonly lastSpokeOrder: Map<string, number>
+   readonly failureCooldownUntil: Map<string, number>
++  /** By operation id; outlives the cycle that asked. */
++  readonly waitingMentions: Map<string, NaturalWaitingMention>
+   readonly startedMessageIds: Set<string>
+   firstReplyHeldUntil?: number
+   firstReplyFailures?: number
+@@ -216,6 +219,7 @@ export function newRoomState(): NaturalRoomState {
+     spokeSeq: 0,
+     lastSpokeOrder: new Map(),
+     failureCooldownUntil: new Map(),
++    waitingMentions: new Map(),
+     startedMessageIds: new Set(),
+     bidNotices: new Map(),
+     activeCycle: null,
+diff --git a/src/main/bots/bot-group-natural-waiting-mentions.ts b/src/main/bots/bot-group-natural-waiting-mentions.ts
+new file mode 100644
+index 00000000..b69d2944
+--- /dev/null
++++ b/src/main/bots/bot-group-natural-waiting-mentions.ts
+@@ -0,0 +1,173 @@
++import type { BotGroupMessage, BotGroupTurn } from '../../shared/bots/groups/bot-group'
++import { naturalUnavailableNotice, type NaturalUnavailable } from './bot-group-natural-availability'
++import { recordNaturalTurnSettled } from './bot-group-natural-history'
++import { isNaturalHostClosed, withdrawQueuedTurn } from './bot-group-natural-queued-turn'
++import type {
++  NaturalCycleRun,
++  NaturalRoomState,
++  NaturalTurnSettledInput
++} from './bot-group-natural-state'
++
++/** A hand-over or a bot's @mention, from its delivery until its turn ends or is given up. */
++export type NaturalWaitingMention = {
++  readonly run: NaturalCycleRun
++  readonly message: BotGroupMessage
++  readonly turn: BotGroupTurn
++  timer?: ReturnType<typeof setTimeout>
++  /** It left the queue, so only its end is still awaited. */
++  started?: true
++}
++
++const MAX_TRACKED_MENTIONS = 50
++
++const SUPERSEDED_NOTICE = 'Not done: a newer message came before this bot was free.'
++
++function expiredNotice(limitMs: number): string {
++  const minutes = Math.max(1, Math.round(limitMs / 60_000))
++  return `Not done: still busy after ${minutes} ${minutes === 1 ? 'minute' : 'minutes'}. Ask again if you still want it.`
++}
++
++/** Whether a turn another bot asked for, or a member owes the room, should be refused rather than
++ *  left to wait: only a busy member is sure to be free again soon. */
++export function refusesBotMention(unavailable: NaturalUnavailable): boolean {
++  return unavailable.kind !== 'queue_blocked'
++}
++
++function forget(mention: NaturalWaitingMention): void {
++  clearTimeout(mention.timer)
++  mention.run.roomState.waitingMentions.delete(mention.turn.operationId)
++}
++
++function recordGivenUp(mention: NaturalWaitingMention, reason: string): void {
++  const { run, message, turn } = mention
++  forget(mention)
++  recordNaturalTurnSettled(run.env, run.cycle, {
++    botId: turn.botId,
++    operationId: turn.operationId,
++    messageId: message.id,
++    status: 'failed',
++    reason
++  })
++}
++
++/** Takes the mention back if it hasn't started, and says why in its row. */
++async function giveUp(
++  mention: NaturalWaitingMention,
++  reason: string,
++  notice: string
++): Promise<void> {
++  const { run, message, turn } = mention
++  if (mention.started) {
++    return
++  }
++  if (!(await withdrawQueuedTurn(run.env, message, turn, notice))) {
++    mention.started = true
++    return
++  }
++  recordGivenUp(mention, reason)
++}
++
++function warnUnlessClosed(mention: NaturalWaitingMention, error: unknown): void {
++  if (!isNaturalHostClosed(mention.run.env)) {
++    console.warn('[bot-groups] could not check a waiting mention', error)
++  }
++}
++
++export function trackMention(
++  run: NaturalCycleRun,
++  message: BotGroupMessage,
++  turn: BotGroupTurn
++): void {
++  const { waitingMentions } = run.roomState
++  waitingMentions.set(turn.operationId, { run, message, turn })
++  const oldest = waitingMentions.values().next().value
++  if (waitingMentions.size > MAX_TRACKED_MENTIONS && oldest) {
++    forget(oldest)
++  }
++}
++
++/** Lets a mention wait for its busy member without the floor, for as long as the room's limit. */
++export function waitForBusyMember(run: NaturalCycleRun, operationId: string): void {
++  const mention = run.roomState.waitingMentions.get(operationId)
++  if (!mention) {
++    return
++  }
++  const { config, sessions } = run.env
++  const { turn } = mention
++  let remainingMs = config.queuedMentionLimitMs
++  const check = async (): Promise<void> => {
++    if (
++      isNaturalHostClosed(run.env) ||
++      run.roomState.waitingMentions.get(operationId) !== mention ||
++      !(await sessions.isQueued(turn.sessionId, operationId))
++    ) {
++      return
++    }
++    const unavailable = await sessions.unavailable(turn.sessionId)
++    if (unavailable && refusesBotMention(unavailable)) {
++      await giveUp(mention, unavailable.kind, naturalUnavailableNotice(unavailable, config.now()))
++    } else if (remainingMs <= 0) {
++      await giveUp(mention, 'queue_wait_expired', expiredNotice(config.queuedMentionLimitMs))
++    } else {
++      schedule()
++    }
++  }
++  const schedule = (): void => {
++    const delayMs = Math.min(config.queuedMentionPollMs, remainingMs)
++    remainingMs -= delayMs
++    mention.timer = setTimeout(() => {
++      void check().catch((error: unknown) => warnUnlessClosed(mention, error))
++    }, delayMs)
++    mention.timer.unref?.()
++  }
++  schedule()
++}
++
++/** Gives up every mention that hasn't started, now that a person moved the room on. */
++export function dropWaitingMentions(roomState: NaturalRoomState): void {
++  for (const mention of roomState.waitingMentions.values()) {
++    void giveUp(mention, 'superseded', SUPERSEDED_NOTICE).catch((error: unknown) =>
++      warnUnlessClosed(mention, error)
++    )
++  }
++}
++
++/** Stops watching mentions whose cards a Stop or a removal takes back itself. */
++export function endWaitingMentions(
++  roomState: NaturalRoomState,
++  reason: string,
++  botId?: string
++): void {
++  for (const mention of roomState.waitingMentions.values()) {
++    if (!botId || mention.turn.botId === botId) {
++      recordGivenUp(mention, reason)
++    }
++  }
++}
++
++/** Ends the wait of a mention whose turn ended, and returns it. */
++export function takeWaitingMention(
++  roomState: NaturalRoomState | undefined,
++  operationId: string
++): NaturalWaitingMention | undefined {
++  const mention = roomState?.waitingMentions.get(operationId)
++  if (mention) {
++    forget(mention)
++  }
++  return mention
++}
++
++/** Logs a mention that got its turn only after the floor had moved on. */
++export function recordLateMention(
++  { run }: NaturalWaitingMention,
++  { turn, message, turnId, status }: NaturalTurnSettledInput
++): void {
++  recordNaturalTurnSettled(run.env, run.cycle, {
++    botId: turn.botId,
++    operationId: turn.operationId,
++    messageId: message.id,
++    ...(turnId ? { turnId } : {}),
++    status: status === 'replied' ? 'spoke' : status,
++    ...(status === 'replied' ? {} : { reason: status === 'failed' ? 'turn_failed' : 'no_reply' })
++  })
++}
+diff --git a/src/main/bots/nix-bot-group-natural-waiting-mention.test.ts b/src/main/bots/nix-bot-group-natural-waiting-mention.test.ts
+new file mode 100644
+index 00000000..38b2cf03
+--- /dev/null
++++ b/src/main/bots/nix-bot-group-natural-waiting-mention.test.ts
+@@ -0,0 +1,252 @@
++import { setTimeout as sleep } from 'node:timers/promises'
++import { afterEach, describe, expect, it, vi } from 'vitest'
++import { sendBotGroupAutomationRun } from './groups/bot-group-automation-run'
++import type { NaturalMemberSessions, NaturalUnavailable } from './bot-group-natural-availability'
++import { BotGroupParticipationHistoryStore } from './bot-group-participation-history-store'
++import {
++  cleanupHarnesses,
++  createHarness,
++  type TestHarness
++} from './nix-bot-group-natural.test-fixture'
++import { mockHost } from './nix-bot-group-natural-host.test-fixture'
++
++const configured = vi.hoisted(() => ({
++  replies: {} as Record<string, { model: string; effort: string }>
++}))
++
++vi.mock('../../shared/nix-group-chat', () => ({
++  nixGroupChatGuidance: 'Talk like yourself.',
++  nixClaudeFirstReplies: configured.replies
++}))
++
++vi.mock('./hosts/bot-structured-host', async (load) => {
++  const { structuredHostMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return structuredHostMock(await load<Record<string, unknown>>())
++})
++
++vi.mock('./groups/bot-group-follow-up-delivery', async (load) => {
++  const { followUpDeliveryMock } = await import('./nix-bot-group-natural-host.test-fixture')
++  return followUpDeliveryMock(await load<Record<string, unknown>>())
++})
++
++vi.mock('./chats/bot-chat-session', async (load) => ({
++  ...(await load<Record<string, unknown>>()),
++  startBotSession: async (_runtime: unknown, _bot: unknown, input: { sessionId: string }) =>
++    input.sessionId
++}))
++
++const ROOM = 'group-natural-1'
++const GRACE_MS = 30
++const LIMIT_MS = 300
++const SUPERSEDED = 'Not done: a newer message came before this bot was free.'
++const EXPIRED = 'Not done: still busy after 1 minute. Ask again if you still want it.'
++
++afterEach(() => {
++  cleanupHarnesses()
++  delete configured.replies[ROOM]
++  vi.restoreAllMocks()
++})
++
++/** Ash volunteers; `busy` sessions only queue what they are sent until the test frees them. */
++function room(options: Partial<Parameters<typeof createHarness>[0]> = {}) {
++  const busy = new Set<string>()
++  const unavailable = new Map<string, NaturalUnavailable>()
++  const withdrawn: string[] = []
++  const queued = new Set<string>()
++  mockHost.onSend = ({ sessionId, operationId }) => {
++    if (busy.has(sessionId)) {
++      queued.add(operationId)
++    }
++  }
++  const sessions: NaturalMemberSessions = {
++    unavailable: async (sessionId) => unavailable.get(sessionId) ?? null,
++    isQueued: async (_sessionId, operationId) => queued.has(operationId),
++    withdraw: async (_sessionId, operationId) => {
++      const waited = queued.delete(operationId)
++      if (waited) {
++        withdrawn.push(operationId)
++      }
++      return waited
++    },
++    noteFailure: () => {},
++    noteReply: () => {}
++  }
++  const harness = createHarness({
++    botNames: ['Ash', 'Brook', 'Cedar'],
++    agents: ['claude', 'claude', 'claude'],
++    sessions,
++    queuedTurnGraceMs: GRACE_MS,
++    queuedMentionPollMs: 20,
++    queuedMentionLimitMs: LIMIT_MS,
++    runtimeExtras: { structuredAgentModelCatalog: async () => ({ peek: () => undefined }) },
++    decider: async ({ bot }) => ({
++      intent: bot.name === 'Ash' ? 'answer' : 'pass',
++      interest: bot.name === 'Ash' ? 95 : 0,
++      canWait: true
++    }),
++    ...options
++  })
++  const seat = (name: string) =>
++    harness.memberSessions.get(harness.bots.find((bot) => bot.name === name)!.id)!
++  return { harness, busy, unavailable, withdrawn, queued, seat }
++}
++
++const idle = (harness: TestHarness) => harness.groups.natural.whenIdle(harness.groupId)
++const pastGrace = () => sleep(GRACE_MS * 3)
++
++/** Ash answers and asks busy Brook, whose turn is then queued behind other work. */
++async function askBusyBrook(setup: ReturnType<typeof room>) {
++  const { harness, busy, seat } = setup
++  busy.add(seat('Brook'))
++  const post = await harness.sendHuman('Is the build slow?')
++  await harness.waitForDeliveries(1)
++  await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: '@Brook, can you check?' })
++  const delivery = (await harness.waitForDeliveries(2))[1]!
++  expect(delivery.sessionId).toBe(seat('Brook'))
++  const turn = () =>
++    harness.groups.store
++      .operationMessage(delivery.operationId)!
++      .turns.find(({ operationId }) => operationId === delivery.operationId)!
++  return { post, delivery, turn }
++}
++
++describe('a turn owed to the room by a busy member', () => {
++  it('keeps a first reply’s hand-over until the bot’s own session is free', async () => {
++    configured.replies[ROOM] = { model: 'sonnet', effort: 'low' }
++    const setup = room()
++    const { harness, busy, withdrawn, queued, seat } = setup
++    const logged = vi.spyOn(BotGroupParticipationHistoryStore.prototype, 'enqueueRecordExchange')
++    busy.add(seat('Ash'))
++    const post = await harness.sendHuman('@Ash is the build slow?')
++    await harness.waitForDeliveries(1)
++    await harness.settleDelivery(mockHost.deliveries[0]!, { replyText: 'I will check, @Ash.' })
++    const deeper = (await harness.waitForDeliveries(2))[1]!
++    expect(deeper.sessionId).toBe(seat('Ash'))
++    await pastGrace()
++    await idle(harness)
++
++    expect(withdrawn).toEqual([])
++    expect(harness.groups.natural.hasActiveSpeaker(ROOM, undefined, deeper.operationId)).toBe(false)
++    expect(harness.groups.store.message(post.id)!.turns[1]!.error).toBeUndefined()
++
++    queued.delete(deeper.operationId)
++    await harness.settleDelivery(deeper, { replyText: 'The cache was cold.' })
++    expect(harness.groups.store.message(post.id)!.turns[1]).toMatchObject({
++      continuesFirstReply: true,
++      reply: 'The cache was cold.'
++    })
++    expect(logged.mock.lastCall?.[2].turns).toMatchObject([
++      { operationId: deeper.operationId, via: 'bot_mention', status: 'spoke' }
++    ])
++    await sleep(LIMIT_MS + GRACE_MS)
++    expect(withdrawn).toEqual([])
++  })
++
++  it('keeps a bot’s @mention too, and lets the others go on meanwhile', async () => {
++    const setup = room({
++      decider: async ({ bot, priorAnswers }) => ({
++        intent: bot.name === 'Brook' ? 'pass' : 'answer',
++        interest: bot.name === 'Ash' ? (priorAnswers?.length ? 0 : 99) : 95,
++        canWait: true
++      })
++    })
++    const { harness, seat, withdrawn } = setup
++    const { delivery, turn } = await askBusyBrook(setup)
++    const next = (await harness.waitForDeliveries(3))[2]!
++    expect(next.sessionId).toBe(seat('Cedar'))
++    expect(withdrawn).toEqual([])
++
++    setup.queued.delete(delivery.operationId)
++    await harness.settleDelivery(delivery, { replyText: 'Checked: it is.' })
++    expect(turn().reply).toBe('Checked: it is.')
++  })
++
++  it('asks a member whose queue already holds a card, but not one out of usage', async () => {
++    const setup = room()
++    setup.unavailable.set(setup.seat('Brook'), { kind: 'queue_blocked' })
++    const { turn } = await askBusyBrook(setup)
++    await pastGrace()
++    expect(setup.withdrawn).toEqual([])
++    expect(turn().error).toBeUndefined()
++
++    setup.unavailable.set(setup.seat('Brook'), { kind: 'usage_limit', held: true })
++    await vi.waitFor(() => expect(turn().error).toBe('Unavailable: out of usage.'))
++    expect(setup.withdrawn).toHaveLength(1)
++  })
++
++  it('says so under the post when the member never got free in time', async () => {
++    const setup = room()
++    const changed = vi.spyOn(setup.harness.groups, 'changed')
++    const { delivery, turn } = await askBusyBrook(setup)
++    await pastGrace()
++    expect(turn().error).toBeUndefined()
++
++    changed.mockClear()
++    await vi.waitFor(() => expect(turn().error).toBe(EXPIRED))
++    expect(setup.withdrawn).toEqual([delivery.operationId])
++    expect(changed).toHaveBeenCalledWith(ROOM)
++  })
++
++  it('drops it, visibly, once the owner posts something newer', async () => {
++    const setup = room()
++    const { delivery, turn } = await askBusyBrook(setup)
++    await pastGrace()
++    await setup.harness.sendHuman('Never mind, new topic.')
++    await vi.waitFor(() => expect(turn().error).toBe(SUPERSEDED))
++    expect(setup.withdrawn).toEqual([delivery.operationId])
++  })
++
++  it('drops it even before the grace is over, but leaves one that already started', async () => {
++    const early = room({ queuedTurnGraceMs: 5_000 })
++    const waiting = await askBusyBrook(early)
++    await early.harness.sendHuman('New topic.')
++    await vi.waitFor(() => expect(waiting.turn().error).toBe(SUPERSEDED))
++
++    cleanupHarnesses()
++    const late = room()
++    const started = await askBusyBrook(late)
++    late.queued.clear()
++    await late.harness.sendHuman('New topic.')
++    await pastGrace()
++    expect(started.turn().error).toBeUndefined()
++    await late.harness.settleDelivery(started.delivery, { replyText: 'Done anyway.' })
++    expect(started.turn().reply).toBe('Done anyway.')
++  })
++
++  it('is not dropped by an automation’s post', async () => {
++    const setup = room()
++    const { harness, seat, withdrawn } = setup
++    await askBusyBrook(setup)
++    await pastGrace()
++    const cedar = harness.bots.find((bot) => bot.name === 'Cedar')!
++    await sendBotGroupAutomationRun(harness.groups, cedar, seat('Cedar'), 'Morning summary')
++    await harness.settleDelivery((await harness.waitForDeliveries(3))[2]!, { replyText: 'Sunny.' })
++    await idle(harness)
++    expect(withdrawn).toEqual([])
++  })
++
++  it('leaves the card to Stop, which takes it back itself', async () => {
++    const setup = room()
++    const { turn } = await askBusyBrook(setup)
++    await pastGrace()
++    await setup.harness.groups.stop(ROOM)
++    await sleep(LIMIT_MS + GRACE_MS)
++    expect(setup.withdrawn).toEqual([])
++    expect(turn().error).not.toBe(EXPIRED)
++  })
++
++  it('still passes the floor on from a bid winner after the grace', async () => {
++    const setup = room({
++      decider: async ({ bot }) => ({
++        intent: 'answer',
++        interest: bot.name === 'Ash' ? 95 : 80,
++        canWait: true
++      })
++    })
++    setup.busy.add(setup.seat('Ash'))
++    await setup.harness.sendHuman('Is the build slow?')
++    const second = (await setup.harness.waitForDeliveries(2))[1]!
++    expect(second.sessionId).not.toBe(setup.seat('Ash'))
++    expect(setup.withdrawn).toEqual([mockHost.deliveries[0]!.operationId])
++  })
++})
+diff --git a/src/main/bots/nix-bot-group-natural.test-fixture.ts b/src/main/bots/nix-bot-group-natural.test-fixture.ts
+index 892bec96..67d85efe 100644
+--- a/src/main/bots/nix-bot-group-natural.test-fixture.ts
++++ b/src/main/bots/nix-bot-group-natural.test-fixture.ts
+@@ -64,6 +64,8 @@ export function createHarness(options: {
+   readonly bidTimeoutMs?: number
+   readonly turnTimeoutMs?: number
+   readonly queuedTurnGraceMs?: number
++  readonly queuedMentionLimitMs?: number
++  readonly queuedMentionPollMs?: number
+   /** Defaults to the runtime's own reader, which the mock host leaves nothing to read. */
+   readonly sessions?: NaturalMemberSessions
+   readonly maxReevaluateCandidates?: number
+@@ -126,6 +128,12 @@ export function createHarness(options: {
+     ...(options.queuedTurnGraceMs !== undefined
+       ? { queuedTurnGraceMs: options.queuedTurnGraceMs }
+       : {}),
++    ...(options.queuedMentionLimitMs !== undefined
++      ? { queuedMentionLimitMs: options.queuedMentionLimitMs }
++      : {}),
++    ...(options.queuedMentionPollMs !== undefined
++      ? { queuedMentionPollMs: options.queuedMentionPollMs }
++      : {}),
+     ...(options.maxReevaluateCandidates !== undefined
+       ? { maxReevaluateCandidates: options.maxReevaluateCandidates }
+       : {}),
