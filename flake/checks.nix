@@ -325,7 +325,14 @@
                       ../users/jesse/firefox-autoconfig.nix
                       ../users/jesse/global/palette.nix
                       ../users/jesse/features/personal.nix
-                      { options.orca.discordPresence.enable = lib.mkEnableOption ""; }
+                      {
+                        options.orca = {
+                          discordPresence.enable = lib.mkEnableOption "";
+                          claudeFirstReplies = lib.mkOption {
+                            type = lib.types.attrsOf (lib.types.attrsOf lib.types.str);
+                          };
+                        };
+                      }
                     ]
                     ++ lib.optional withOpencode ../users/jesse/opencode.nix;
                   };
