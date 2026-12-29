@@ -1,0 +1,1585 @@
+diff --git a/src/main/bots/natural-replay/natural-replay.ts b/src/main/bots/natural-replay/natural-replay.ts
+new file mode 100644
+index 00000000..f440e5d5
+--- /dev/null
++++ b/src/main/bots/natural-replay/natural-replay.ts
+@@ -0,0 +1,93 @@
++import { appendFile, readFile } from 'node:fs/promises'
++import { parseArgs } from 'node:util'
++import { collectPost, readReplayBots } from './replay-collect'
++import { readReplayLabels, readReplayRoom, readReplayRounds } from './replay-data'
++import { reportReplay } from './replay-report'
++import { opensBidding } from './replay-routing'
++import { embeddingJudge, LOCAL_JUDGES } from './replay-similarity'
++
++const USAGE = `usage:
++  natural-replay collect <posts.json> <labels.json> --bots <bots.json> --out <bids.jsonl>
++      [--seq <n,n>] [--repeat <n>] [--links]
++  natural-replay report <posts.json> <labels.json> [<bids.jsonl>]
++      [--embeddings <http://127.0.0.1:port/v1/embeddings> [--model <name>]]
++
++collect makes real, billed decision calls and writes room text to --out, so keep that file private.
++report prints counts, times and post numbers only.`
++
++const readJson = async (path: string): Promise<unknown> => JSON.parse(await readFile(path, 'utf8'))
++
++async function readSaved(path: string): Promise<string> {
++  try {
++    return await readFile(path, 'utf8')
++  } catch (error) {
++    if (error instanceof Error && 'code' in error && error.code === 'ENOENT') {
++      return ''
++    }
++    throw error
++  }
++}
++
++async function main(argv: string[]): Promise<void> {
++  const { positionals, values } = parseArgs({
++    args: argv,
++    allowPositionals: true,
++    options: {
++      bots: { type: 'string' },
++      out: { type: 'string' },
++      seq: { type: 'string' },
++      repeat: { type: 'string', default: '1' },
++      links: { type: 'boolean', default: false },
++      embeddings: { type: 'string' },
++      model: { type: 'string' }
++    }
++  })
++  const [command, postsPath, labelsPath, bidsPath] = positionals
++  if (!postsPath || !labelsPath || (command !== 'collect' && command !== 'report')) {
++    throw new Error(USAGE)
++  }
++  const room = readReplayRoom(await readJson(postsPath))
++  const labels = readReplayLabels(await readJson(labelsPath), room)
++  if (command === 'report') {
++    const rounds = bidsPath ? readReplayRounds(await readFile(bidsPath, 'utf8')) : []
++    const judges = [
++      ...LOCAL_JUDGES,
++      ...(values.embeddings ? [embeddingJudge(values.embeddings, values.model)] : [])
++    ]
++    process.stdout.write(
++      `${JSON.stringify(await reportReplay(room, labels, rounds, judges), null, 2)}\n`
++    )
++    return
++  }
++  const { bots: botsPath, out, links } = values
++  const repeats = Number(values.repeat)
++  if (!botsPath || !out || !Number.isInteger(repeats) || repeats < 1) {
++    throw new Error(USAGE)
++  }
++  const bots = readReplayBots(await readJson(botsPath), room)
++  const wanted = values.seq ? new Set(values.seq.split(',').map(Number)) : null
++  const done = new Set(
++    readReplayRounds(await readSaved(out)).map(
++      (round) => `${round.seq}/${round.rep}/${round.links}`
++    )
++  )
++  const posts = room.posts.filter(
++    (post) => labels.has(post.seq) && (!wanted || wanted.has(post.seq)) && opensBidding(room, post)
++  )
++  for (let rep = 0; rep < repeats; rep += 1) {
++    for (const post of posts) {
++      if (done.has(`${post.seq}/${rep}/${links}`)) {
++        continue
++      }
++      const rounds = await collectPost(room, bots, post, { rep, links })
++      const lines = rounds.map((round) => `${JSON.stringify(round)}\n`)
++      await appendFile(out, lines.join(''), { mode: 0o600 })
++      process.stderr.write(`${post.seq}/${rep}\n`)
++    }
++  }
++}
++
++main(process.argv.slice(2)).catch((error: unknown) => {
++  process.stderr.write(`${error instanceof Error ? error.message : String(error)}\n`)
++  process.exitCode = 1
++})
+diff --git a/src/main/bots/natural-replay/nix-natural-replay.test.ts b/src/main/bots/natural-replay/nix-natural-replay.test.ts
+new file mode 100644
+index 00000000..dafdeee6
+--- /dev/null
++++ b/src/main/bots/natural-replay/nix-natural-replay.test.ts
+@@ -0,0 +1,297 @@
++import { beforeEach, describe, expect, it, vi } from 'vitest'
++import type {
++  DecideParticipationInput,
++  ParticipationDecision,
++  ParticipationDecisionOutcome
++} from '../bot-group-participation-contract'
++import { collectPost, readReplayBots } from './replay-collect'
++import { readReplayLabels, readReplayRoom, readReplayRounds } from './replay-data'
++import { reportReplay } from './replay-report'
++import { embeddingJudge, LOCAL_JUDGES } from './replay-similarity'
++
++const decide = vi.hoisted(() =>
++  vi.fn<(input: DecideParticipationInput) => Promise<ParticipationDecisionOutcome>>()
++)
++
++vi.mock('../bot-group-participation', () => ({ decideParticipationDetailed: decide }))
++
++const reply = (bot: string, text: string, durationMs: number) => ({
++  bot,
++  text,
++  outcome: 'success',
++  durationMs
++})
++const ownerPost = (seq: number, text: string, replies: ReturnType<typeof reply>[]) => ({
++  seq,
++  id: `post-${seq}`,
++  author: 'owner',
++  createdAt: seq * 60_000,
++  text,
++  mentions: [],
++  replyTarget: null,
++  usedForTuningIn1667: seq === 4,
++  replies,
++  savedBids: { ash: { outcome: 'pass', decisions: [{ round: 'initial' }] } }
++})
++const ROOM = {
++  members: ['Ash', 'Birch', 'Cedar', 'Dale'],
++  posts: [
++    ownerPost(1, 'Which cache should the import use?', [
++      reply('Ash', 'The import should write parsed rows to the disk cache before indexing.', 4000)
++    ]),
++    ownerPost(2, 'how long would that take', [reply('Birch', 'About a week.', 2000)]),
++    ownerPost(3, 'What should the import do about memory on small machines?', [
++      reply('Dale', 'Read the memory limit first and lower the batch size.', 3000)
++    ]),
++    ownerPost(4, 'Any ideas for the release name?', [reply('Cedar', 'Call it Juniper.', 1000)])
++  ]
++}
++const LABELS = {
++  version: 1,
++  labels: {
++    '1': {
++      recipient: 'open',
++      pairs: [
++        { a: 'reply:0', b: 'bid:birch', verdict: 'duplicate' },
++        { a: 'reply:0', b: 'bid:cedar', verdict: 'distinct' },
++        { a: 'reply:0', b: 'bid:dale:3', verdict: 'distinct' }
++      ]
++    },
++    '2': { recipient: 'ash', wrongFirstSpeaker: true },
++    '3': { recipient: 'open', held: [{ from: 1, bot: 'dale', verdict: 'timely' }] },
++    '4': { recipient: 'open' }
++  }
++}
++
++const bid = (
++  bot: string,
++  intent: ParticipationDecision['intent'],
++  interest: number,
++  recipient: string,
++  contribution = ''
++) => ({
++  bot,
++  harness: 'claude',
++  model: 'haiku',
++  status: 'ok',
++  ms: 1500,
++  decision: { intent, interest, canWait: false, contribution, recipient, confidence: 80 }
++})
++const REORDERED = 'Before indexing, cache the parsed rows: write them to disk'
++const FIRST_BIDS = [
++  bid('ash', 'answer', 90, 'open', 'Use the disk cache for the raw file'),
++  bid('birch', 'answer', 80, 'open', REORDERED),
++  bid('cedar', 'answer', 70, 'open', 'Keep a memory cache for small imports instead'),
++  bid('dale', 'answer', 30, 'open', 'Check the import memory limit on small machines')
++]
++const round = (seq: number, after: 0 | 1, bids: ReturnType<typeof bid>[]) => ({
++  seq,
++  rep: 0,
++  links: false,
++  after,
++  ms: 2000,
++  bids
++})
++const ROUNDS = [
++  round(1, 0, FIRST_BIDS),
++  round(1, 1, [bid('birch', 'answer', 75, 'open', REORDERED), bid('cedar', 'pass', 5, 'open')]),
++  round(2, 0, [
++    bid('ash', 'answer', 70, 'Ash', 'Two days including the backfill'),
++    bid('birch', 'answer', 85, 'Birch', 'Two hours for the disk part'),
++    bid('cedar', 'answer', 60, 'Ash', 'Depends on the table size'),
++    bid('dale', 'listen', 20, 'Ash')
++  ]),
++  round(3, 0, [
++    bid('ash', 'pass', 5, 'open'),
++    bid('birch', 'listen', 30, 'open'),
++    bid('cedar', 'answer', 55, 'open', 'Skip the memory cache on small machines'),
++    bid('dale', 'answer', 82, 'open', 'Check the import memory limit on small machines')
++  ]),
++  round(4, 0, [
++    bid('ash', 'pass', 5, 'open'),
++    bid('birch', 'pass', 5, 'open'),
++    bid('cedar', 'answer', 75, 'open', 'Call it Juniper'),
++    bid('dale', 'answer', 40, 'open', 'Name it after the import work')
++  ])
++]
++
++const room = readReplayRoom(ROOM)
++const labels = readReplayLabels(LABELS, room)
++const rounds = readReplayRounds(ROUNDS.map((entry) => `${JSON.stringify(entry)}\n`).join(''))
++
++describe('the Natural replay data', () => {
++  it('refuses a label for a post or a member that is not there', () => {
++    const label = (seq: string, recipient: string) => ({
++      version: 1,
++      labels: { [seq]: { recipient } }
++    })
++    expect(() => readReplayLabels(label('9', 'open'), room)).toThrow('fits no post')
++    expect(() => readReplayLabels(label('1', 'elm'), room)).toThrow("isn't in the room")
++  })
++
++  it('refuses a bots file that lacks a member', () => {
++    expect(() => readReplayBots([{ name: 'Ash', agent: 'claude' }], room)).toThrow(
++      'lacks Birch, Cedar, Dale'
++    )
++  })
++})
++
++describe('the Natural replay report', () => {
++  it('scores the first speaker with first refusal and without the recipient', async () => {
++    const { saved, withoutLinks, withLinks } = await reportReplay(room, labels, rounds, [])
++    expect(saved.fresh.directedByBids).toEqual({
++      posts: 1,
++      firstSpeakerRight: 0,
++      wrong: [2],
++      quiet: []
++    })
++    expect(withLinks).toBeNull()
++    expect(withoutLinks?.routing.fresh).toMatchObject({
++      directed: { rounds: 1, standingRight: 0, firstRefusalRight: 1, fixed: ['2/0'] },
++      openOrAmbiguous: { rounds: 2, falseRedirects: [], agreedAnyway: [] },
++      withoutTheRecipient: { rounds: 1, someoneElseAnswers: 1, quiet: [], agreedOnAnother: [] }
++    })
++    expect(withoutLinks?.routing.tuned.openOrAmbiguous.rounds).toBe(1)
++  })
++
++  it('lists bids overlap would skip, and the ones whose bot still had an answer', async () => {
++    const { withoutLinks } = await reportReplay(room, labels, rounds, [])
++    expect(withoutLinks?.overlap).toEqual({
++      askedAgainNow: 5,
++      dropped: ['1/0 birch'],
++      droppedButStillBidding: ['1/0 birch'],
++      held: [],
++      heldButStillBidding: []
++    })
++  })
++
++  it('plays held points forward and scores them against the labels', async () => {
++    const { withoutLinks } = await reportReplay(room, labels, rounds, [])
++    expect(withoutLinks?.deferral).toEqual({
++      offered: 1,
++      timely: 1,
++      stale: [],
++      unlabelled: [],
++      onAnotherBotsPost: [],
++      expired: 0,
++      answered: 1,
++      askedOnceMoreAfterAReply: []
++    })
++  })
++
++  it('counts decision calls and adds the bids to the first reply time', async () => {
++    const { withoutLinks } = await reportReplay(room, labels, rounds, [])
++    expect(withoutLinks?.cost.decisionCalls.now).toEqual({ count: 4, p50: 5, p95: 6, max: 6 })
++    expect(withoutLinks?.cost.firstReplyMs).toEqual({
++      count: 4,
++      p50: 4000,
++      p95: 6000,
++      max: 6000
++    })
++    expect(withoutLinks?.cost.bidMs).toEqual({
++      claude: { count: 18, p50: 1500, p95: 1500, max: 1500 }
++    })
++  })
++
++  it('compares the similarity checks on the labelled pairs', async () => {
++    const { similarity } = await reportReplay(room, labels, rounds, LOCAL_JUDGES)
++    expect(similarity).toMatchObject({
++      duplicates: 1,
++      distinct: 1,
++      unresolved: ['1 reply:0 bid:dale:3']
++    })
++    const judged = (name: string) => similarity.judges.find((judge) => judge.name === name)
++    expect(judged('near-verbatim')).toMatchObject({ caught: [], lost: [] })
++    expect(judged('already-said')).toMatchObject({
++      caught: ['1 reply:0 bid:birch'],
++      lost: [],
++      unrelatedHits: 0
++    })
++  })
++
++  it('never repeats what was said', async () => {
++    const report = JSON.stringify(await reportReplay(room, labels, rounds, LOCAL_JUDGES))
++    const said = [
++      ...room.posts.flatMap(({ text, replies }) => [text, ...replies.map((entry) => entry.text)]),
++      ...rounds.flatMap(({ bids }) => bids.flatMap(({ decision }) => decision.contribution || []))
++    ]
++    expect(said.filter((text) => report.includes(text))).toEqual([])
++  })
++})
++
++describe('the embeddings check', () => {
++  const embeddings = vi.fn(async (_url: URL, init: RequestInit) => {
++    const { input }: { input: string[] } = JSON.parse(String(init.body))
++    const data = input.map((text, index) => ({
++      index,
++      embedding: text.includes('disk') ? [1, 0] : [0, 1]
++    }))
++    return Response.json({ data: data.toReversed() })
++  })
++
++  it('takes the closest passage of a reply', async () => {
++    const judge = embeddingJudge('http://127.0.0.1:8080/v1/embeddings', undefined, embeddings)
++    await expect(
++      judge.score([
++        { reply: 'It rained. Keep it on disk.', statement: 'disk it is' },
++        { reply: 'Keep it on disk.', statement: 'use memory' }
++      ])
++    ).resolves.toEqual([1, 0])
++  })
++
++  it('refuses to send room text to another computer', () => {
++    expect(() => embeddingJudge('https://example.com/v1/embeddings', undefined)).toThrow(
++      'must be on this computer'
++    )
++  })
++})
++
++describe('collecting bids', () => {
++  const bots = readReplayBots(
++    ROOM.members.map((name) => ({ name, agent: 'claude' })),
++    room
++  )
++  const [first, second] = room.posts
++
++  beforeEach(() => {
++    decide.mockReset()
++    decide.mockImplementation(async ({ bot }) => ({
++      decision: FIRST_BIDS.find((entry) => entry.bot === bot.id)?.decision ?? {
++        intent: 'pass',
++        interest: 0,
++        canWait: true
++      },
++      status: 'ok',
++      harness: 'claude',
++      durationMs: 1
++    }))
++  })
++
++  it('asks again only the bots that wanted to answer, with the first reply shown', async () => {
++    if (!first) {
++      throw new Error('No post to collect.')
++    }
++    const collected = await collectPost(room, bots, first, { rep: 0, links: false })
++    expect(collected.map(({ after, bids }) => [after, bids.map(({ bot }) => bot)])).toEqual([
++      [0, ['ash', 'birch', 'cedar', 'dale']],
++      [1, ['birch', 'cedar']]
++    ])
++    expect(decide.mock.calls.at(-1)?.[0].priorAnswers).toEqual([
++      { name: 'Ash', text: first.replies[0]?.text }
++    ])
++  })
++
++  it.each([
++    { links: true, replyTo: 'Owner' },
++    { links: false, replyTo: undefined }
++  ])('shows who answered whom only with links: $links', async ({ links, replyTo }) => {
++    if (!second) {
++      throw new Error('No post to collect.')
++    }
++    await collectPost(room, bots, second, { rep: 0, links })
++    const recent = decide.mock.calls[0]?.[0].recentMessages ?? []
++    expect(recent.map(({ id }) => id)).toEqual(['post-1', 'post-1:0', 'post-2'])
++    expect(recent[1]).toHaveProperty('author.name', 'Ash')
++    expect(recent[1] && 'replyTo' in recent[1] ? recent[1].replyTo : undefined).toBe(replyTo)
++  })
++})
+diff --git a/src/main/bots/natural-replay/replay-bidding.ts b/src/main/bots/natural-replay/replay-bidding.ts
+new file mode 100644
+index 00000000..56709066
+--- /dev/null
++++ b/src/main/bots/natural-replay/replay-bidding.ts
+@@ -0,0 +1,277 @@
++import { DEFAULT_NATURAL_MAX_REEVALUATE_CANDIDATES } from '../bot-group-natural-contract'
++import {
++  heldPointStanding,
++  reopensPoint,
++  type NaturalHeldPoint
++} from '../bot-group-natural-deferral'
++import { repeatedBids } from '../bot-group-natural-overlap'
++import { looksAlike } from '../bot-group-natural-similarity'
++import {
++  transcriptAt,
++  type ReplayLabels,
++  type ReplayPost,
++  type ReplayRoom,
++  type ReplayRound
++} from './replay-data'
++import { opensBidding, rankedBidders, routeOf, screenBid } from './replay-routing'
++
++type ReplayBid = ReplayRound['bids'][number]
++
++/** One bidding on one post: the first bids, and the bids after the first saved reply. */
++type Bidding = {
++  readonly key: string
++  readonly rep: number
++  readonly post: ReplayPost
++  readonly first: ReplayRound
++  readonly later: ReplayRound | undefined
++}
++
++function biddingsOf(room: ReplayRoom, rounds: readonly ReplayRound[]): Bidding[] {
++  return rounds
++    .flatMap((first) => {
++      const post = room.posts.find(({ seq }) => seq === first.seq)
++      return first.after === 0 && post
++        ? [
++            {
++              key: `${first.seq}/${first.rep}`,
++              rep: first.rep,
++              post,
++              first,
++              later: rounds.find(
++                ({ seq, rep, after }) => seq === first.seq && rep === first.rep && after === 1
++              )
++            }
++          ]
++        : []
++    })
++    .toSorted((left, right) => left.rep - right.rep || left.post.seq - right.post.seq)
++}
++
++/** The pending bids the first reply leaves to ask about, strongest first. */
++function pendingAfterReply(room: ReplayRoom, { post, first }: Bidding) {
++  const contributionOf = new Map(
++    first.bids.map(({ bot, decision: { contribution } }) => [bot, contribution])
++  )
++  return rankedBidders(room, post, first.bids).flatMap((botId) => {
++    const contribution = contributionOf.get(botId)
++    return contribution && botId !== post.replies[0]?.botId ? [{ botId, contribution }] : []
++  })
++}
++
++function overlapIn(room: ReplayRoom, bidding: Bidding) {
++  const pending = pendingAfterReply(room, bidding)
++  const [reply] = bidding.post.replies
++  const { dropped, held } =
++    reply && routeOf(room, bidding.post) !== 'several'
++      ? repeatedBids([reply.text], pending)
++      : { dropped: [], held: [] }
++  const wouldBidAgain = (botId: string): boolean => {
++    const again = bidding.later?.bids.find(({ bot }) => bot === botId)
++    return (
++      reply !== undefined &&
++      again !== undefined &&
++      screenBid(room, bidding.post, again, [reply.text]).decision.intent === 'answer'
++    )
++  }
++  const skipped = new Set([...dropped, ...held])
++  return {
++    dropped,
++    held,
++    wouldBidAgain,
++    askedNow: reply ? pending.length : 0,
++    askedAfterwards: reply ? pending.filter(({ botId }) => !skipped.has(botId)).length : 0
++  }
++}
++
++/** Bids that word overlap would skip, and the ones whose bot still had an answer when asked. */
++export function reportOverlap(room: ReplayRoom, rounds: readonly ReplayRound[]) {
++  const compared = biddingsOf(room, rounds).map((bidding) => ({
++    key: bidding.key,
++    ...overlapIn(room, bidding)
++  }))
++  const list = (kind: 'dropped' | 'held', stillBidding: boolean) =>
++    compared.flatMap((entry) =>
++      entry[kind].flatMap((botId) =>
++        !stillBidding || entry.wouldBidAgain(botId) ? [`${entry.key} ${botId}`] : []
++      )
++    )
++  return {
++    askedAgainNow: compared.reduce((sum, { askedNow }) => sum + askedNow, 0),
++    dropped: list('dropped', false),
++    droppedButStillBidding: list('dropped', true),
++    held: list('held', false),
++    heldButStillBidding: list('held', true)
++  }
++}
++
++type Offer = {
++  readonly key: string
++  readonly rep: number
++  readonly seq: number
++  readonly from: number
++  readonly bot: string
++}
++
++/** Plays the posts in order, keeping each bot's unused point the way the room does. */
++function playDeferral(room: ReplayRoom, rounds: readonly ReplayRound[]) {
++  const offers: Offer[] = []
++  const returning: string[] = []
++  let expired = 0
++  let answered = 0
++  const biddings = biddingsOf(room, rounds)
++  for (const rep of new Set(biddings.map((bidding) => bidding.rep))) {
++    const points = new Map<string, NaturalHeldPoint & { readonly from: number }>()
++    for (const post of room.posts.filter(({ author }) => author === null)) {
++      const offered = new Set<string>()
++      for (const [bot, point] of opensBidding(room, post) ? points : []) {
++        const standing = heldPointStanding(
++          point,
++          post.createdAt,
++          post.text,
++          transcriptAt(room, post)
++        )
++        if (standing === 'expired' || standing === 'answered') {
++          points.delete(bot)
++          expired += standing === 'expired' ? 1 : 0
++          answered += standing === 'answered' ? 1 : 0
++        } else if (standing === 'offered') {
++          points.set(bot, { ...point, offers: point.offers + 1 })
++          offered.add(bot)
++          const key = `${post.seq}/${rep} ${bot} from ${point.from}`
++          offers.push({ key, rep, seq: post.seq, from: point.from, bot })
++        }
++      }
++      const bidding = biddings.find((entry) => entry.rep === rep && entry.post.seq === post.seq)
++      for (const bid of bidding?.first.bids ?? []) {
++        holdPoint(room, post, bid, points, offered.has(bid.bot))
++      }
++      const [reply] = post.replies
++      const back = bidding && reply ? returningBot(room, bidding, reply.text, points) : undefined
++      if (back) {
++        returning.push(`${post.seq}/${rep} ${back}`)
++      }
++      for (const { botId } of post.replies) {
++        points.delete(botId)
++      }
++    }
++  }
++  return { offers, returning, expired, answered }
++}
++
++function holdPoint(
++  room: ReplayRoom,
++  post: ReplayPost,
++  bid: ReplayBid,
++  points: Map<string, NaturalHeldPoint & { readonly from: number }>,
++  offered: boolean
++): void {
++  const { contribution } = bid.decision
++  const { decision, rejection } = screenBid(room, post, bid)
++  if (!contribution || (decision.intent !== 'answer' && rejection !== 'low_score')) {
++    if (offered) {
++      points.delete(bid.bot)
++    }
++    return
++  }
++  const earlier = points.get(bid.bot)
++  points.set(
++    bid.bot,
++    earlier && looksAlike(earlier.contribution, contribution)
++      ? { ...earlier, contribution }
++      : { contribution, heldAt: post.createdAt, offers: 0, from: post.seq }
++  )
++}
++
++/** The one bot below the bar that the first reply gives a reason to be asked again. */
++function returningBot(
++  room: ReplayRoom,
++  { post, first }: Bidding,
++  reply: string,
++  points: ReadonlyMap<string, NaturalHeldPoint>
++): string | undefined {
++  const [best] = first.bids
++    .filter((bid) => {
++      const contribution = points.get(bid.bot)?.contribution
++      return (
++        contribution !== undefined &&
++        screenBid(room, post, bid).rejection === 'low_score' &&
++        reopensPoint([reply], contribution)
++      )
++    })
++    .toSorted((left, right) => right.decision.interest - left.decision.interest)
++  return best?.bot
++}
++
++/** Points that would come back later, and whether the label says they were still timely. */
++export function reportDeferral(
++  room: ReplayRoom,
++  labels: ReplayLabels,
++  rounds: readonly ReplayRound[]
++) {
++  const { offers, returning, expired, answered } = playDeferral(room, rounds)
++  const verdictOf = ({ seq, from, bot }: Offer) =>
++    labels.get(seq)?.held?.find((entry) => entry.from === from && entry.bot === bot)?.verdict
++  const keys = (kept: readonly Offer[]) => kept.map(({ key }) => key)
++  return {
++    offered: offers.length,
++    timely: offers.filter((offer) => verdictOf(offer) === 'timely').length,
++    stale: keys(offers.filter((offer) => verdictOf(offer) === 'stale')),
++    unlabelled: keys(offers.filter((offer) => verdictOf(offer) === undefined)),
++    onAnotherBotsPost: keys(
++      offers.filter(({ seq, bot }) => {
++        const recipient = labels.get(seq)?.recipient
++        return recipient && recipient !== bot && recipient !== 'open' && recipient !== 'ambiguous'
++      })
++    ),
++    expired,
++    answered,
++    askedOnceMoreAfterAReply: returning
++  }
++}
++
++const spreadOf = (values: readonly number[]) => {
++  const sorted = values.toSorted((left, right) => left - right)
++  const at = (share: number) => sorted[Math.max(0, Math.ceil(sorted.length * share) - 1)] ?? null
++  return { count: sorted.length, p50: at(0.5), p95: at(0.95), max: sorted.at(-1) ?? null }
++}
++
++/** Decision calls per post up to the second reply, and how long bids and first replies take. */
++export function reportCost(room: ReplayRoom, rounds: readonly ReplayRound[]) {
++  const biddings = biddingsOf(room, rounds)
++  const { returning } = playDeferral(room, rounds)
++  const calls = biddings.map((bidding) => {
++    const { askedNow, askedAfterwards } = overlapIn(room, bidding)
++    const extra = returning.some((entry) => entry.startsWith(`${bidding.key} `)) ? 1 : 0
++    const most = DEFAULT_NATURAL_MAX_REEVALUATE_CANDIDATES
++    const first = bidding.first.bids.length
++    return {
++      now: first + Math.min(most, askedNow),
++      withBehaviors: first + Math.min(most, askedAfterwards + extra)
++    }
++  })
++  const bids = rounds.flatMap((round) => round.bids)
++  return {
++    decisionCalls: {
++      savedPerPost: spreadOf(
++        room.posts.flatMap(({ savedDecisionCalls }) =>
++          savedDecisionCalls > 0 ? [savedDecisionCalls] : []
++        )
++      ),
++      now: spreadOf(calls.map(({ now }) => now)),
++      withBehaviors: spreadOf(calls.map(({ withBehaviors }) => withBehaviors))
++    },
++    failedBids: bids.filter(({ status }) => status !== 'ok').length,
++    bidMs: Object.fromEntries(
++      [...new Set(bids.map(({ harness }) => harness))].map((harness) => [
++        harness,
++        spreadOf(bids.flatMap((bid) => (bid.harness === harness ? [bid.ms] : [])))
++      ])
++    ),
++    firstRoundMs: spreadOf(biddings.map(({ first }) => first.ms)),
++    firstReplyMs: spreadOf(
++      biddings.flatMap(({ post: { replies }, first }) =>
++        replies[0] ? [first.ms + replies[0].ms] : []
++      )
++    )
++  }
++}
+diff --git a/src/main/bots/natural-replay/replay-collect.ts b/src/main/bots/natural-replay/replay-collect.ts
+new file mode 100644
+index 00000000..ed9ed297
+--- /dev/null
++++ b/src/main/bots/natural-replay/replay-collect.ts
+@@ -0,0 +1,148 @@
++import { spawn } from 'node:child_process'
++import * as z from 'zod'
++import { BOT_AGENTS } from '../../../shared/bot-types'
++import { BotRoleSchema } from '../../../shared/bots/bot-role'
++import { lazyZodSchema } from '../../../shared/schema/lazy-zod-schema'
++import type {
++  SpawnedSourceControlAgentProcess,
++  SpawnSourceControlAgent
++} from '../../text-generation/source-control-text-generation-types'
++import {
++  DEFAULT_NATURAL_BID_CONCURRENCY,
++  DEFAULT_NATURAL_RECENT_MESSAGES_LIMIT
++} from '../bot-group-natural-contract'
++import { runBoundedConcurrency } from '../bot-group-natural-policy'
++import { readPostRequest } from '../bot-group-natural-reply-request'
++import { decideParticipationDetailed } from '../bot-group-participation'
++import { PARTICIPATION_DEFAULT_TIMEOUT_MS } from '../bot-group-participation-contract'
++import {
++  memberIdOf,
++  transcriptAt,
++  withoutLinks,
++  type ReplayMember,
++  type ReplayPost,
++  type ReplayRoom,
++  type ReplayRound
++} from './replay-data'
++import { screenBid } from './replay-routing'
++
++const BotsSchema = lazyZodSchema(() =>
++  z.array(
++    z.object({
++      name: z.string().min(1),
++      agent: z.enum(BOT_AGENTS),
++      role: BotRoleSchema.optional(),
++      /** What the bot's account lists, for a harness whose cheap model depends on it. */
++      models: z
++        .array(z.object({ id: z.string(), effortLevels: z.array(z.string()).optional() }))
++        .optional()
++    })
++  )
++)
++
++type ReplayBot = ReplayMember & Omit<z.infer<typeof BotsSchema>[number], 'name'>
++
++export function readReplayBots(data: unknown, { members }: ReplayRoom): ReplayBot[] {
++  const bots = BotsSchema.parse(data).map((bot) => ({ ...bot, id: memberIdOf(bot.name) }))
++  const missing = members.filter(({ id }) => !bots.some((bot) => bot.id === id))
++  if (missing.length > 0) {
++    throw new Error(`The bots file lacks ${missing.map(({ name }) => name).join(', ')}.`)
++  }
++  return bots.filter(({ id }) => members.some((member) => member.id === id))
++}
++
++const spawnAgent: SpawnSourceControlAgent = ({ binary, args, cwd, env, stdinMode }) =>
++  spawn(binary, args, { cwd, env, detached: true, stdio: [stdinMode, 'pipe', 'pipe'] })
++
++async function stopProcess({ pid }: SpawnedSourceControlAgentProcess): Promise<void> {
++  try {
++    if (pid !== undefined) {
++      process.kill(-pid, 'SIGKILL')
++    }
++  } catch {
++    // It had already exited.
++  }
++}
++
++async function collectRound(
++  room: ReplayRoom,
++  bots: readonly ReplayBot[],
++  bidders: readonly ReplayBot[],
++  post: ReplayPost,
++  round: Pick<ReplayRound, 'rep' | 'links' | 'after'>
++): Promise<ReplayRound> {
++  const transcript = transcriptAt(room, post).slice(-DEFAULT_NATURAL_RECENT_MESSAGES_LIMIT)
++  const request = readPostRequest(post.text, post.mentions.length > 0)
++  const priorAnswers = post.replies.slice(0, round.after).map(({ botId, text }) => ({
++    name: bots.find(({ id }) => id === botId)?.name ?? botId,
++    text
++  }))
++  const startedAt = Date.now()
++  const bids = await runBoundedConcurrency(
++    bidders,
++    DEFAULT_NATURAL_BID_CONCURRENCY,
++    async ({ models, ...bot }) => {
++      const outcome = await decideParticipationDetailed(
++        {
++          bot,
++          roomId: 'replay',
++          participants: bots.map(({ id, name, role }) => ({ id, name, ...(role ? { role } : {}) })),
++          recentMessages: round.links ? transcript : transcript.map(withoutLinks),
++          humanMessage: { id: post.id, text: post.text, createdAt: post.createdAt },
++          timeoutMs: PARTICIPATION_DEFAULT_TIMEOUT_MS,
++          ...(priorAnswers.length > 0 ? { priorAnswers } : {}),
++          ...(request.roundtable ? { roundtable: true } : {}),
++          ...(request.requestedReplies === null
++            ? {}
++            : {
++                replyRequest: {
++                  count: request.requestedReplies,
++                  remaining: Math.max(0, request.requestedReplies - round.after),
++                  checkIn: request.checkIn
++                }
++              })
++        },
++        {
++          spawnAgent,
++          stopProcess,
++          // Sandboxed bots don't share a Codex home, so their bids don't wait for each other.
++          withCodexLock: (_key, run) => run(),
++          listDiscoveredModels: async () => models
++        }
++      )
++      return {
++        bot: bot.id,
++        harness: bot.agent,
++        model: outcome.model,
++        status: outcome.status,
++        reason: outcome.reason,
++        ms: outcome.durationMs,
++        decision: outcome.decision
++      }
++    }
++  )
++  return { seq: post.seq, ...round, ms: Date.now() - startedAt, bids }
++}
++
++/** Asks every bot to bid on a post, then asks the ones that wanted to answer once more, now that
++ *  the reply people saw first is there. Runs real, billed decision calls and posts nothing. */
++export async function collectPost(
++  room: ReplayRoom,
++  bots: readonly ReplayBot[],
++  post: ReplayPost,
++  round: Pick<ReplayRound, 'rep' | 'links'>
++): Promise<ReplayRound[]> {
++  const first = await collectRound(room, bots, bots, post, { ...round, after: 0 })
++  const [reply] = post.replies
++  const wanting = new Set(
++    first.bids.flatMap((bid) =>
++      screenBid(room, post, bid).decision.intent === 'answer' && bid.bot !== reply?.botId
++        ? [bid.bot]
++        : []
++    )
++  )
++  const bidders = bots.filter(({ id }) => wanting.has(id))
++  return reply && bidders.length > 0
++    ? [first, await collectRound(room, bots, bidders, post, { ...round, after: 1 })]
++    : [first]
++}
+diff --git a/src/main/bots/natural-replay/replay-data.ts b/src/main/bots/natural-replay/replay-data.ts
+new file mode 100644
+index 00000000..466dbf2b
+--- /dev/null
++++ b/src/main/bots/natural-replay/replay-data.ts
+@@ -0,0 +1,220 @@
++import * as z from 'zod'
++import { lazyZodSchema } from '../../../shared/schema/lazy-zod-schema'
++import type { NaturalRecentMessage } from '../bot-group-natural-contract'
++import {
++  PARTICIPATION_INTENTS,
++  type ParticipationRecentMessage
++} from '../bot-group-participation-contract'
++
++const OWNER = 'owner'
++const AUTOMATION = 'automation'
++
++const PostsSchema = lazyZodSchema(() =>
++  z.object({
++    members: z.array(z.string().min(1)).min(1),
++    posts: z.array(
++      z.object({
++        seq: z.number().int(),
++        id: z.string(),
++        author: z.string(),
++        createdAt: z.number(),
++        text: z.string(),
++        mentions: z.array(z.string()).nullish(),
++        usedForTuningIn1667: z.boolean().nullish(),
++        replies: z
++          .array(
++            z.object({
++              bot: z.string(),
++              text: z.string().nullish(),
++              outcome: z.string().nullish(),
++              durationMs: z.number().nullish()
++            })
++          )
++          .nullish(),
++        savedBids: z
++          .record(z.string(), z.object({ decisions: z.array(z.unknown()).nullish() }).nullish())
++          .nullish()
++      })
++    )
++  })
++)
++
++const LabelsSchema = lazyZodSchema(() =>
++  z.object({
++    version: z.literal(1),
++    labels: z.record(
++      z.string().regex(/^\d+$/),
++      z.object({
++        recipient: z.string(),
++        explicit: z.boolean().optional(),
++        arguable: z.boolean().optional(),
++        quietIsRight: z.boolean().optional(),
++        superseded: z.boolean().optional(),
++        wrongFirstSpeaker: z.boolean().optional(),
++        pairs: z
++          .array(
++            z.object({
++              a: z.string(),
++              b: z.string(),
++              verdict: z.enum(['duplicate', 'distinct', 'disagrees'])
++            })
++          )
++          .optional(),
++        held: z
++          .array(
++            z.object({
++              from: z.number().int(),
++              bot: z.string(),
++              verdict: z.enum(['timely', 'stale'])
++            })
++          )
++          .optional()
++      })
++    )
++  })
++)
++
++const RoundSchema = lazyZodSchema(() =>
++  z.object({
++    seq: z.number().int(),
++    rep: z.number().int().min(0),
++    /** Whether the bidders' transcript said who answered whom. */
++    links: z.boolean(),
++    /** Visible replies the bidders were shown. */
++    after: z.union([z.literal(0), z.literal(1)]),
++    ms: z.number(),
++    bids: z.array(
++      z.object({
++        bot: z.string(),
++        harness: z.string(),
++        model: z.string().nullish(),
++        status: z.string(),
++        reason: z.string().nullish(),
++        ms: z.number(),
++        decision: z.object({
++          intent: z.enum(PARTICIPATION_INTENTS),
++          interest: z.number(),
++          canWait: z.boolean(),
++          contribution: z.string().optional(),
++          duplicate: z.boolean().optional(),
++          recipient: z.string().optional(),
++          confidence: z.number().optional()
++        })
++      })
++    )
++  })
++)
++
++export type ReplayMember = { readonly id: string; readonly name: string }
++export type ReplayReply = { readonly botId: string; readonly text: string; readonly ms: number }
++export type ReplayPost = {
++  readonly seq: number
++  readonly id: string
++  /** Null for the owner. */
++  readonly author: string | null
++  readonly createdAt: number
++  readonly text: string
++  readonly mentions: readonly string[]
++  readonly tuned: boolean
++  /** The replies people saw, in order. */
++  readonly replies: readonly ReplayReply[]
++  readonly savedDecisionCalls: number
++}
++export type ReplayRoom = {
++  readonly members: readonly ReplayMember[]
++  readonly posts: readonly ReplayPost[]
++}
++export type ReplayLabel = z.infer<typeof LabelsSchema>['labels'][string]
++export type ReplayLabels = ReadonlyMap<number, ReplayLabel>
++export type ReplayRound = z.infer<typeof RoundSchema>
++
++export const memberIdOf = (name: string): string => name.trim().toLowerCase()
++
++export function readReplayRoom(data: unknown): ReplayRoom {
++  const { members, posts } = PostsSchema.parse(data)
++  return {
++    members: members.map((name) => ({ id: memberIdOf(name), name })),
++    posts: posts
++      .map((post) => ({
++        seq: post.seq,
++        id: post.id,
++        author: post.author === OWNER ? null : post.author,
++        createdAt: post.createdAt,
++        text: post.text,
++        mentions: (post.mentions ?? []).map(memberIdOf),
++        tuned: post.usedForTuningIn1667 === true,
++        replies: (post.replies ?? []).flatMap(({ bot, text, outcome, durationMs }) =>
++          outcome === 'success' && text?.trim()
++            ? [{ botId: memberIdOf(bot), text, ms: durationMs ?? 0 }]
++            : []
++        ),
++        savedDecisionCalls: Object.values(post.savedBids ?? {}).reduce(
++          (calls, bid) => calls + (bid?.decisions?.length ?? 0),
++          0
++        )
++      }))
++      .toSorted((left, right) => left.seq - right.seq)
++  }
++}
++
++export function readReplayLabels(data: unknown, room: ReplayRoom): ReplayLabels {
++  const recipients = new Set([...room.members.map(({ id }) => id), 'open', 'ambiguous'])
++  const ownerPosts = new Set(room.posts.flatMap(({ seq, author }) => (author ? [] : [seq])))
++  return new Map(
++    Object.entries(LabelsSchema.parse(data).labels).map(([key, label]) => {
++      const seq = Number(key)
++      if (!ownerPosts.has(seq)) {
++        throw new Error(`Label ${key} fits no post by the owner.`)
++      }
++      if (!recipients.has(label.recipient)) {
++        throw new Error(`Label ${key} names a recipient that isn't in the room.`)
++      }
++      return [seq, label]
++    })
++  )
++}
++
++export function readReplayRounds(jsonLines: string): ReplayRound[] {
++  return jsonLines
++    .split('\n')
++    .filter((line) => line.trim())
++    .map((line) => RoundSchema.parse(JSON.parse(line)))
++}
++
++/** What the bidders on `post` are shown, oldest first and ending with the post itself: the owner's
++ *  posts and every reply, as in the room. */
++export function transcriptAt(
++  { members, posts }: ReplayRoom,
++  post: ReplayPost
++): NaturalRecentMessage[] {
++  const nameOf = (botId: string) => members.find(({ id }) => id === botId)?.name ?? botId
++  return posts
++    .filter(({ seq }) => seq <= post.seq)
++    .flatMap(({ seq, id, author, text, createdAt, mentions, replies }): NaturalRecentMessage[] => [
++      ...(author === null
++        ? [
++            {
++              id,
++              author: { kind: 'owner' } as const,
++              text,
++              createdAt,
++              ...(mentions.length > 0 ? { mentions: mentions.map(nameOf) } : {})
++            }
++          ]
++        : []),
++      ...(seq === post.seq ? [] : replies).map(({ botId, text: reply }, index) => ({
++        id: `${id}:${index}`,
++        author: { kind: 'bot', id: botId, name: nameOf(botId) } as const,
++        text: reply,
++        createdAt,
++        ...(author === AUTOMATION ? {} : { replyTo: author ?? 'Owner' })
++      }))
++    ])
++}
++
++export const withoutLinks = ({
++  id,
++  author,
++  text,
++  createdAt
++}: NaturalRecentMessage): ParticipationRecentMessage => ({ id, author, text, createdAt })
+diff --git a/src/main/bots/natural-replay/replay-report.ts b/src/main/bots/natural-replay/replay-report.ts
+new file mode 100644
+index 00000000..06f407c0
+--- /dev/null
++++ b/src/main/bots/natural-replay/replay-report.ts
+@@ -0,0 +1,42 @@
++import { reportCost, reportDeferral, reportOverlap } from './replay-bidding'
++import type { ReplayLabels, ReplayRoom, ReplayRound } from './replay-data'
++import { reportRouting, reportSaved } from './replay-routing'
++import { reportSimilarity, type SimilarityJudge } from './replay-similarity'
++
++/** Everything the replay can say without room text: counts, times and `post/repeat` keys. Posts an
++ *  earlier change was tuned on are scored apart, since they say little about new ones. */
++export async function reportReplay(
++  room: ReplayRoom,
++  labels: ReplayLabels,
++  rounds: readonly ReplayRound[],
++  judges: readonly SimilarityJudge[]
++) {
++  const tuned = new Set(room.posts.flatMap((post) => (post.tuned ? [post.seq] : [])))
++  const labelsWhere = (wanted: boolean): ReplayLabels =>
++    new Map([...labels].filter(([seq]) => tuned.has(seq) === wanted))
++  const arm = (links: boolean) => {
++    const own = rounds.filter((round) => round.links === links)
++    const first = own.filter(({ after }) => after === 0)
++    return first.length === 0
++      ? null
++      : {
++          rounds: first.length,
++          routing: {
++            fresh: reportRouting(room, labelsWhere(false), first),
++            tuned: reportRouting(room, labelsWhere(true), first)
++          },
++          overlap: reportOverlap(room, own),
++          deferral: reportDeferral(room, labels, own),
++          cost: reportCost(room, own)
++        }
++  }
++  return {
++    saved: {
++      fresh: reportSaved(room, labelsWhere(false)),
++      tuned: reportSaved(room, labelsWhere(true))
++    },
++    similarity: await reportSimilarity(room, labels, rounds, judges),
++    withoutLinks: arm(false),
++    withLinks: arm(true)
++  }
++}
+diff --git a/src/main/bots/natural-replay/replay-routing.ts b/src/main/bots/natural-replay/replay-routing.ts
+new file mode 100644
+index 00000000..4848770c
+--- /dev/null
++++ b/src/main/bots/natural-replay/replay-routing.ts
+@@ -0,0 +1,233 @@
++import type { NaturalParticipationDecision } from '../bot-group-natural-contract'
++import { rankAnswerCandidates } from '../bot-group-natural-policy'
++import { resolveBidRecipient } from '../bot-group-natural-recipient'
++import { agreedRecipient } from '../bot-group-natural-recipient-agreement'
++import { findReplyTarget } from '../bot-group-natural-reply-target'
++import { readPostRequest } from '../bot-group-natural-reply-request'
++import { screenVoluntaryBid, type VoluntaryScreen } from '../bot-group-natural-voluntary'
++import {
++  transcriptAt,
++  type ReplayLabel,
++  type ReplayLabels,
++  type ReplayPost,
++  type ReplayRoom,
++  type ReplayRound
++} from './replay-data'
++
++type ReplayBid = ReplayRound['bids'][number]
++
++/** How a post finds its first speaker: named outright, asking for several, or by bids. */
++export type ReplayRoute = 'mention' | 'target' | 'several' | 'bids'
++
++export function routeOf(room: ReplayRoom, post: ReplayPost): ReplayRoute {
++  if (post.mentions.length > 0) {
++    return 'mention'
++  }
++  const { roundtable, requestedReplies } = readPostRequest(post.text, false)
++  if (roundtable || requestedReplies !== null) {
++    return 'several'
++  }
++  return targetOf(room, post) ? 'target' : 'bids'
++}
++
++export function opensBidding(room: ReplayRoom, post: ReplayPost): boolean {
++  const route = routeOf(room, post)
++  return route === 'bids' || route === 'several'
++}
++
++export const targetOf = (room: ReplayRoom, post: ReplayPost): string | null =>
++  findReplyTarget(post.text, room.members, transcriptAt(room, post).slice(0, -1))?.botIds[0] ?? null
++
++export function decisionOf(
++  { members }: ReplayRoom,
++  { decision: { recipient, ...decision } }: ReplayBid
++): NaturalParticipationDecision {
++  const named = resolveBidRecipient(recipient, members)
++  return { ...decision, ...(named ? { recipient: named } : {}) }
++}
++
++/** One bid through the checks the room applies, without the bar's random offset. */
++export function screenBid(
++  room: ReplayRoom,
++  post: ReplayPost,
++  bid: ReplayBid,
++  answers: readonly string[] = []
++): VoluntaryScreen {
++  const { roundtable, requestedReplies, checkIn } = readPostRequest(
++    post.text,
++    post.mentions.length > 0
++  )
++  return screenVoluntaryBid({
++    decision: decisionOf(room, bid),
++    humanMessage: post.text,
++    priorAnswers: answers.map((text) => ({ text })),
++    visibleReplyCount: answers.length,
++    roundtable,
++    requested: requestedReplies !== null,
++    checkIn
++  })
++}
++
++/** Who wants to answer, strongest first, as the standing bids rank them. */
++export function rankedBidders(
++  room: ReplayRoom,
++  post: ReplayPost,
++  bids: readonly ReplayBid[]
++): string[] {
++  const spoke = transcriptAt(room, post).map(({ author }) =>
++    author.kind === 'bot' ? author.id : null
++  )
++  return rankAnswerCandidates(
++    bids.map((bid) => ({
++      botId: bid.bot,
++      decision: screenBid(room, post, bid).decision,
++      lastSpokeOrder: spoke.lastIndexOf(bid.bot) + 1,
++      cycleSpokeCount: 0
++    }))
++  ).map(({ botId }) => botId)
++}
++
++type RoutedRound = {
++  readonly key: string
++  readonly label: ReplayLabel
++  /** First speaker by the standing bids, or null when nobody bids. */
++  readonly standing: string | null
++  readonly agreed: string | null
++  /** First speaker once the agreed member gets first refusal. */
++  readonly routed: string | null
++  /** The same without the labelled recipient in the room, when the label is a member. */
++  readonly withoutRecipient: { readonly agreed: string | null; readonly routed: string | null }
++}
++
++function routeBids(room: ReplayRoom, post: ReplayPost, bids: readonly ReplayBid[]) {
++  const ranked = rankedBidders(room, post, bids)
++  const votes = bids.map((bid) => ({ botId: bid.bot, decision: decisionOf(room, bid) }))
++  const agreed = agreedRecipient(votes)?.botId ?? null
++  const standing = ranked[0] ?? null
++  return { standing, agreed, routed: agreed && ranked.includes(agreed) ? agreed : standing }
++}
++
++function routeRound(
++  room: ReplayRoom,
++  post: ReplayPost,
++  label: ReplayLabel,
++  round: ReplayRound
++): RoutedRound {
++  const { agreed, routed } = routeBids(
++    room,
++    post,
++    round.bids.filter(({ bot }) => bot !== label.recipient)
++  )
++  return {
++    key: `${round.seq}/${round.rep}`,
++    label,
++    ...routeBids(room, post, round.bids),
++    withoutRecipient: { agreed, routed }
++  }
++}
++
++const isDirected = ({ recipient }: ReplayLabel) => recipient !== 'open' && recipient !== 'ambiguous'
++
++/** Scores who would have spoken first. Lists hold `post/repeat` keys, never text. */
++export function reportRouting(
++  room: ReplayRoom,
++  labels: ReplayLabels,
++  rounds: readonly ReplayRound[]
++) {
++  const routed = rounds.flatMap((round) => {
++    const post = room.posts.find(({ seq }) => seq === round.seq)
++    const label = labels.get(round.seq)
++    return post && label && !label.superseded && routeOf(room, post) === 'bids'
++      ? [routeRound(room, post, label, round)]
++      : []
++  })
++  const sure = routed.filter(({ label }) => !label.arguable)
++  const directed = sure.filter(({ label }) => isDirected(label))
++  const undirected = sure.filter(({ label }) => !isDirected(label))
++  const keys = (kept: readonly RoutedRound[]) => kept.map(({ key }) => key)
++  return {
++    arguable: routed.length - sure.length,
++    directed: {
++      rounds: directed.length,
++      standingRight: directed.filter(({ label, standing }) => standing === label.recipient).length,
++      firstRefusalRight: directed.filter(({ label, routed: first }) => first === label.recipient)
++        .length,
++      fixed: keys(
++        directed.filter(
++          ({ label, standing, routed: first }) =>
++            standing !== label.recipient && first === label.recipient
++        )
++      ),
++      stillWrong: keys(
++        directed.filter(({ label, routed: first }) => first !== label.recipient && first !== null)
++      ),
++      quiet: keys(directed.filter(({ routed: first }) => first === null)),
++      agreedOnAnother: keys(
++        directed.filter(({ label, agreed }) => agreed !== null && agreed !== label.recipient)
++      ),
++      recipientDeclined: keys(
++        directed.filter(
++          ({ label, agreed, routed: first }) =>
++            agreed === label.recipient && first !== label.recipient
++        )
++      )
++    },
++    openOrAmbiguous: {
++      rounds: undirected.length,
++      falseRedirects: keys(undirected.filter(({ standing, routed: first }) => first !== standing)),
++      agreedAnyway: keys(undirected.filter(({ agreed }) => agreed !== null)),
++      quietAsWanted: undirected.filter(
++        ({ label, routed: first }) => label.quietIsRight && first === null
++      ).length,
++      spokeWhenQuietWasRight: keys(
++        undirected.filter(({ label, routed: first }) => label.quietIsRight && first !== null)
++      ),
++      quietThoughAnswerWanted: keys(
++        undirected.filter(({ label, routed: first }) => !label.quietIsRight && first === null)
++      )
++    },
++    withoutTheRecipient: {
++      rounds: directed.length,
++      someoneElseAnswers: directed.filter(({ withoutRecipient }) => withoutRecipient.routed)
++        .length,
++      quiet: keys(directed.filter(({ withoutRecipient }) => withoutRecipient.routed === null)),
++      agreedOnAnother: keys(
++        directed.filter(
++          ({ label, withoutRecipient: { agreed } }) =>
++            agreed !== null && agreed !== label.recipient
++        )
++      )
++    }
++  }
++}
++
++/** What the room did at the time, and what the rules that need no bids get right today. */
++export function reportSaved(room: ReplayRoom, labels: ReplayLabels) {
++  const labelled = room.posts.flatMap((post) => {
++    const label = labels.get(post.seq)
++    return label && !label.superseded
++      ? [{ post, label, route: routeOf(room, post), first: post.replies[0]?.botId ?? null }]
++      : []
++  })
++  const byRoute = (route: ReplayRoute) => labelled.filter((entry) => entry.route === route)
++  const directed = byRoute('bids').filter(({ label }) => isDirected(label) && !label.arguable)
++  const targeted = byRoute('target')
++  return {
++    posts: labelled.length,
++    mention: byRoute('mention').length,
++    several: byRoute('several').length,
++    target: {
++      posts: targeted.length,
++      right: targeted.filter(({ post, label }) => targetOf(room, post) === label.recipient).length
++    },
++    bids: byRoute('bids').length,
++    directedByBids: {
++      posts: directed.length,
++      firstSpeakerRight: directed.filter(({ label, first }) => first === label.recipient).length,
++      wrong: directed.flatMap(({ post, label, first }) =>
++        first !== null && first !== label.recipient ? [post.seq] : []
++      ),
++      quiet: directed.flatMap(({ post, first }) => (first === null ? [post.seq] : []))
++    }
++  }
++}
+diff --git a/src/main/bots/natural-replay/replay-similarity.ts b/src/main/bots/natural-replay/replay-similarity.ts
+new file mode 100644
+index 00000000..e146c1bd
+--- /dev/null
++++ b/src/main/bots/natural-replay/replay-similarity.ts
+@@ -0,0 +1,227 @@
++import * as z from 'zod'
++import { lazyZodSchema } from '../../../shared/schema/lazy-zod-schema'
++import { alreadySaid, wordCoverage } from '../bot-group-natural-similarity'
++import { screenVoluntaryBid } from '../bot-group-natural-voluntary'
++import {
++  memberIdOf,
++  type ReplayLabels,
++  type ReplayPost,
++  type ReplayRoom,
++  type ReplayRound
++} from './replay-data'
++
++/** Does `reply` already make the point of `statement`? */
++export type SimilarityPair = { readonly reply: string; readonly statement: string }
++
++export type SimilarityJudge = {
++  readonly name: string
++  /** One score from 0 to 1 per pair. */
++  readonly score: (pairs: readonly SimilarityPair[]) => Promise<readonly number[]>
++  /** Scores from which a pair counts as repeated. */
++  readonly cutoffs: readonly number[]
++}
++
++const EmbeddingsSchema = lazyZodSchema(() =>
++  z.object({
++    data: z.array(z.object({ index: z.number().int(), embedding: z.array(z.number()) }))
++  })
++)
++const LOOPBACK = new Set(['127.0.0.1', 'localhost', '[::1]'])
++const EMBEDDING_BATCH = 64
++const PASSAGE_SENTENCES = [1, 2, 3]
++
++const yesNo = (name: string, says: (pair: SimilarityPair) => boolean): SimilarityJudge => ({
++  name,
++  score: async (pairs) => pairs.map((pair) => (says(pair) ? 1 : 0)),
++  cutoffs: [1]
++})
++
++export const LOCAL_JUDGES: readonly SimilarityJudge[] = [
++  yesNo(
++    'near-verbatim',
++    ({ reply, statement }) =>
++      screenVoluntaryBid({
++        decision: { intent: 'answer', interest: 100, canWait: false, contribution: statement },
++        humanMessage: '',
++        priorAnswers: [{ text: reply }],
++        visibleReplyCount: 1,
++        roundtable: false
++      }).rejection === 'duplicate_contribution'
++  ),
++  yesNo('already-said', ({ reply, statement }) => alreadySaid(reply, statement)),
++  {
++    name: 'word-coverage',
++    score: async (pairs) => pairs.map(({ reply, statement }) => wordCoverage(reply, statement)),
++    cutoffs: [1, 0.85, 0.7, 0.55]
++  }
++]
++
++function passagesOf(text: string): string[] {
++  const sentences = text.split(/(?<=[.!?])\s+|\n+/).filter((sentence) => sentence.trim())
++  return sentences.flatMap((_, start) =>
++    PASSAGE_SENTENCES.filter((count) => start + count <= sentences.length).map((count) =>
++      sentences.slice(start, start + count).join(' ')
++    )
++  )
++}
++
++function cosine(left: readonly number[], right: readonly number[]): number {
++  const dot = left.reduce((sum, value, index) => sum + value * (right[index] ?? 0), 0)
++  const size = Math.hypot(...left) * Math.hypot(...right)
++  return size === 0 ? 0 : dot / size
++}
++
++/** Compares meaning with a model this computer already serves over the OpenAI embeddings API. */
++export function embeddingJudge(
++  endpoint: string,
++  model: string | undefined,
++  request: (url: URL, init: RequestInit) => Promise<Response> = fetch
++): SimilarityJudge {
++  const url = new URL(endpoint)
++  if (!LOOPBACK.has(url.hostname)) {
++    throw new Error('The embeddings address must be on this computer: room text stays here.')
++  }
++  const embed = async (input: readonly string[]): Promise<readonly number[][]> => {
++    const response = await request(url, {
++      method: 'POST',
++      redirect: 'error',
++      headers: { 'content-type': 'application/json' },
++      body: JSON.stringify({ input, ...(model ? { model } : {}) })
++    })
++    if (!response.ok) {
++      throw new Error(`The embeddings server answered ${response.status}.`)
++    }
++    return EmbeddingsSchema.parse(await response.json())
++      .data.toSorted((left, right) => left.index - right.index)
++      .map(({ embedding }) => embedding)
++  }
++  return {
++    name: 'embeddings',
++    score: async (pairs) => {
++      const passages = pairs.map(({ reply }) => passagesOf(reply))
++      const texts = [
++        ...new Set([...passages.flat(), ...pairs.map(({ statement }) => statement)])
++      ].filter((text) => text.trim())
++      const vectors = new Map<string, readonly number[]>()
++      for (let start = 0; start < texts.length; start += EMBEDDING_BATCH) {
++        const batch = texts.slice(start, start + EMBEDDING_BATCH)
++        const embedded = await embed(batch)
++        batch.forEach((text, index) => vectors.set(text, embedded[index] ?? []))
++      }
++      return pairs.map(({ statement }, index) =>
++        Math.max(
++          0,
++          ...(passages[index] ?? []).map((passage) =>
++            cosine(vectors.get(passage) ?? [], vectors.get(statement) ?? [])
++          )
++        )
++      )
++    },
++    cutoffs: [0.95, 0.9, 0.85, 0.8, 0.75]
++  }
++}
++
++/** The text a label's reference means: `reply:<n>`, or `bid:<bot>` and `later:<bot>` for what that
++ *  bot offered before and after the first reply, with `:<repeat>` when not the first repeat. */
++function textOf(post: ReplayPost, rounds: readonly ReplayRound[], ref: string): string | undefined {
++  const [kind, name = '', rep = '0'] = ref.split(':')
++  if (kind === 'reply') {
++    return post.replies[Number(name)]?.text
++  }
++  const after = kind === 'bid' ? 0 : kind === 'later' ? 1 : null
++  return rounds
++    .find(
++      (round) =>
++        round.seq === post.seq &&
++        !round.links &&
++        round.after === after &&
++        round.rep === Number(rep)
++    )
++    ?.bids.find(({ bot }) => bot === memberIdOf(name))?.decision.contribution
++}
++
++type JudgedPair = SimilarityPair & {
++  readonly key: string
++  readonly kind: 'duplicate' | 'distinct' | 'unrelated'
++}
++
++function labelledPairs(
++  room: ReplayRoom,
++  labels: ReplayLabels,
++  rounds: readonly ReplayRound[]
++): { readonly pairs: JudgedPair[]; readonly unresolved: string[] } {
++  const pairs: JudgedPair[] = []
++  const unresolved: string[] = []
++  for (const post of room.posts) {
++    for (const { a, b, verdict } of labels.get(post.seq)?.pairs ?? []) {
++      const [reply, statement] = [textOf(post, rounds, a), textOf(post, rounds, b)]
++      const key = `${post.seq} ${a} ${b}`
++      if (reply && statement) {
++        const kind = verdict === 'duplicate' ? 'duplicate' : 'distinct'
++        pairs.push({ key, reply, statement, kind })
++      } else {
++        unresolved.push(key)
++      }
++    }
++  }
++  return { pairs, unresolved }
++}
++
++/** Each bid against the first reply to every other post, which it can hardly repeat. */
++function unrelatedPairs(room: ReplayRoom, rounds: readonly ReplayRound[]): JudgedPair[] {
++  return rounds
++    .filter(({ after, links, rep }) => after === 0 && !links && rep === 0)
++    .flatMap(({ seq, bids }) =>
++      bids.flatMap(({ bot, decision: { contribution } }) =>
++        contribution
++          ? room.posts.flatMap(({ seq: other, replies: [reply] }) =>
++              other !== seq && reply
++                ? [
++                    {
++                      key: `${seq} bid:${bot} ${other}`,
++                      reply: reply.text,
++                      statement: contribution,
++                      kind: 'unrelated' as const
++                    }
++                  ]
++                : []
++            )
++          : []
++      )
++    )
++}
++
++/** How many labelled repeats each judge catches, and how many points of their own it would lose. */
++export async function reportSimilarity(
++  room: ReplayRoom,
++  labels: ReplayLabels,
++  rounds: readonly ReplayRound[],
++  judges: readonly SimilarityJudge[]
++) {
++  const { pairs: labelled, unresolved } = labelledPairs(room, labels, rounds)
++  const pairs = [...labelled, ...unrelatedPairs(room, rounds)]
++  const count = (kind: JudgedPair['kind']) => pairs.filter((pair) => pair.kind === kind).length
++  const scored = await Promise.all(
++    judges.map(async (judge) => ({ judge, scores: await judge.score(pairs) }))
++  )
++  return {
++    duplicates: count('duplicate'),
++    distinct: count('distinct'),
++    unrelated: count('unrelated'),
++    unresolved,
++    judges: scored.flatMap(({ judge: { name, cutoffs }, scores }) =>
++      cutoffs.map((cutoff) => {
++        const repeated = pairs.filter((_, index) => (scores[index] ?? 0) >= cutoff)
++        const keysOf = (kind: JudgedPair['kind']) =>
++          repeated.flatMap((pair) => (pair.kind === kind ? [pair.key] : []))
++        return {
++          name,
++          cutoff,
++          caught: keysOf('duplicate'),
++          lost: keysOf('distinct'),
++          unrelatedHits: keysOf('unrelated').length
++        }
++      })
++    )
++  }
++}

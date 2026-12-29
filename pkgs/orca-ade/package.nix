@@ -307,6 +307,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-group-natural-overlap.patch
     ./bot-group-natural-deferral.patch
     ./bot-group-natural-transcript-links.patch
+    ./bot-group-natural-replay.patch
   ];
 
   postPatch = ''
@@ -705,6 +706,7 @@ stdenv.mkDerivation (finalAttrs: {
         src/main/bots/nix-bot-group-natural-overlap.test.ts \
         src/main/bots/nix-bot-group-natural-deferral.test.ts \
         src/main/bots/nix-bot-group-natural-transcript-links.test.ts \
+        src/main/bots/natural-replay/nix-natural-replay.test.ts \
         src/main/bots/nix-bot-group-first-reply.test.ts \
         src/main/bots/nix-bot-group-first-reply-session.test.ts \
         src/main/bots/groups/nix-bot-group-first-reply-worker.test.ts \
@@ -717,6 +719,22 @@ stdenv.mkDerivation (finalAttrs: {
     '';
     installPhase = "touch $out";
     dontFixup = true;
+  });
+  passthru.naturalReplay = finalAttrs.finalPackage.overrideAttrs (old: {
+    buildPhase = ''
+      runHook preBuild
+      pnpm exec esbuild src/main/bots/natural-replay/natural-replay.ts \
+        --bundle --platform=node --format=cjs --main-fields=module,main --outfile=natural-replay.cjs
+    '';
+    installPhase = ''
+      install -Dm444 natural-replay.cjs $out/libexec/natural-replay.cjs
+      makeWrapper ${lib.getExe nodejs_24} $out/bin/natural-replay \
+        --add-flags $out/libexec/natural-replay.cjs
+    '';
+    dontFixup = true;
+    meta = old.meta // {
+      mainProgram = "natural-replay";
+    };
   });
   passthru.tests.launcher = finalAttrs.finalPackage.overrideAttrs {
     doInstallCheck = true;

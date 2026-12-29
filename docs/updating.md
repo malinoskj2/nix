@@ -1084,7 +1084,7 @@ Treat a bump as a hardware change and test it on the device.
   (`answered`, `unanswered`, `declined` or `unavailable`) and `firstRefusalChangedSpeaker`. Rebase
   [`bot-group-natural-similarity.patch`](../pkgs/orca-ade/bot-group-natural-similarity.patch)
   after `bot-group-natural-first-refusal.patch`. It does nothing by itself: it is the word comparison
-  the overlap and deferral patches use, so drop those first. A point counts as already made
+  the overlap, deferral and replay patches use, so drop those first. A point counts as already made
   only when one to three sentences in a row have all its words, in any order and inflection, and no
   negation, contrast or reversed comparison sets the two apart. A paraphrase still depends on the
   bidder's own `duplicate`. Rebase
@@ -1106,6 +1106,12 @@ Treat a bump as a hardware change and test it on the device.
   [`bot-group-natural-transcript-links.patch`](../pkgs/orca-ade/bot-group-natural-transcript-links.patch)
   after `bot-group-natural-waiting-mentions.patch`. With `transcriptLinks`, the recent messages a
   bidder reads also say whose message each one answered and whom it @mentioned. Rebase
+  [`bot-group-natural-replay.patch`](../pkgs/orca-ade/bot-group-natural-replay.patch)
+  after all of these, and drop it before any of them. It is a benchmark the app never loads. After
+  changing a rule, a bar or the bidding prompt, build it with `nix build '.#orca-ade.naturalReplay'` and
+  compare `natural-replay report` on labelled posts from before and after. `natural-replay collect`
+  first makes real, billed bids on those posts. The report holds counts, times and post numbers, never
+  room text; keep the posts and the collected bids out of the repository. Rebase
   [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) after
   `bot-group-natural-reply-request.patch`.
   Source Control AI tokenizes `agentCmdOverrides` without shell expansion, so
