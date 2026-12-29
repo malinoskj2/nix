@@ -69,7 +69,19 @@ let
     nodejs_24
     pnpmConfigHook
     ;
-  electron = electron_45;
+  # Use the upstream binary and matching headers until unstable has the M156 FileAPI fix.
+  electronFloor = "45.8.2";
+  electron =
+    if lib.versionAtLeast electron_45.version electronFloor then
+      electron_45
+    else
+      (unstable.callPackage (unstable.path + "/pkgs/development/tools/electron/binary/generic.nix") { })
+        electronFloor
+        {
+          x86_64-linux = "sha256-+sTkEsg8cdT+eMCYq6RkhtuE5251Ebzijf6RTuLHN6M=";
+          aarch64-linux = "sha256-lUlTg0cvrQ3QrTadtG7FO1nsdLR85E78P2cBG4sx7sw=";
+          headers = "sha256-uGrQhA7ASU4BbjNyYmqvYSz015vJM1whOxeH+OOyfPs=";
+        };
   # The release's packageManager. mobile/'s lockfile records addMissingPeerTypes peers, which
   # nixpkgs' pnpm 12.9 doesn't add, so it refuses that lockfile as outdated.
   pnpmVersion = "12.18.0";
@@ -563,6 +575,7 @@ stdenv.mkDerivation (finalAttrs: {
 
     mkdir -p $out/libexec $out/bin
     cp -r dist/linux-unpacked $out/libexec/orca-ade
+    test "$(cat $out/libexec/orca-ade/version)" = "${electron.version}"
     find $out/libexec/orca-ade/resources -type d -path '*/node-pty/prebuilds' -prune -exec rm -r {} +
     # Koffi ships both libc variants; this package runs on glibc.
     find $out/libexec/orca-ade/resources -type d -path '*/@koromix/koffi-linux-*/musl_*' \

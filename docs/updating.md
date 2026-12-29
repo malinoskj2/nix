@@ -573,7 +573,7 @@ Treat a bump as a hardware change and test it on the device.
   best-effort priority zero. Check boost/restore across threads and preservation
   of custom priorities when updating the 1.8.2 version assertion.
 - **Orca.** [`pkgs/orca-ade/`](../pkgs/orca-ade) builds one stablyai/orca
-  release tag from source against `pkgs.unstable`'s Electron 45 and Node 24,
+  release tag from source against Electron 45 and `pkgs.unstable`'s Node 24,
   with the exact pnpm release the tag's `packageManager` names. It builds the
   desktop app and the mobile web bundle, but not the paired browser client,
   whose packaging check `postPatch` removes from `electron-builder.config.cjs`,
@@ -596,7 +596,15 @@ Treat a bump as a hardware change and test it on the device.
   release pipeline builds, so `passthru.orcadTemplate` extracts it from the
   release's amd64 `.deb`; refresh that hash too. Keep `electron_45` and
   `nodejs_24` on the majors the release's `package.json` names in `electron` and
-  `engines.node`. pnpm is the `packageManager` release, which a nixpkgs pnpm
+  `engines.node`. Nix supplies Electron's distribution and headers to the
+  build. While `pkgs.unstable.electron_45` is older than 45.8.2, Orca uses
+  [Electron's 45.8.2 binaries](https://releases.electronjs.org/release/v45.8.2)
+  and matching headers. This release includes Chromium's
+  [FileAPI fix for CVE-2026-155242](https://chromium.googlesource.com/chromium/src/+/6b3324ecd7f315b404bf5f08a662db85942cdc9c).
+  The build switches back to `electron_45` automatically
+  once it reaches 45.8.2. You can then remove the fallback.
+  Check `libexec/orca-ade/version` in the built output after an update.
+  pnpm is the `packageManager` release, which a nixpkgs pnpm
   can't stand in for: `mobile/`'s lockfile records the `addMissingPeerTypes`
   peers that nixpkgs' older pnpm 12 doesn't add, so that pnpm refuses it as
   outdated. The build fails when either `package.json` names another pnpm. On
