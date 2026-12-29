@@ -1067,16 +1067,25 @@ Treat a bump as a hardware change and test it on the device.
   `chron0.discord-presence` identity. In 1.4.268 local-folder installs preserve
   declared publishers; Git installs derive the publisher from the owner, which
   would change Discord's identity. Keep checking this compatibility on upgrades.
-  The Home Manager `orca-declarative-setup` timer installs the folder through
-  the native CLI after a runtime becomes available, including the exact returned
-  consent fingerprint for only this pinned plugin and the theme. It skips an
+  The Home Manager `orca-declarative-setup` service installs the folder through
+  the native CLI, including the exact returned
+  consent fingerprint for only this pinned plugin and the theme. It runs at
+  login, on each switch that activates a new Home Manager generation, and when
+  Orca starts: its path unit watches `~/.config/orca/orca-runtime.json`, which
+  Orca replaces once its CLI socket listens
+  (`src/main/runtime/rpc/server/runtime-rpc-lifecycle.ts`) and removes when it
+  quits. Follow that file if a release moves it or writes it earlier. With Orca
+  stopped, or only a crashed Orca's file left, the service does nothing. While
+  Orca runs it retries a failure five times over about two minutes, then fails
+  until the next Orca start or switch. A repository added while Orca runs gets
+  its declared base branch then too. It skips an
   already installed source, disabled plugins and development overrides. It also
   uninstalls the plugins in `retiredPlugins`
   ([`features/desktop.nix`](../users/jesse/features/desktop.nix)) that Nix
   installed into a profile, with their data: installs are copies, so dropping a
   plugin from the package alone would leave it running. Each plugin has an inert
   `nix-installation.json` naming its store folder: native same-byte installs
-  otherwise retain their previous provenance, causing the timer to repeatedly
+  otherwise retain their previous provenance, causing each run to
   reinstall a changed source path. Native updates from a local folder keep that
   pinned source rather than following a catalog. Builds and activation do not
   contact Orca or start its UI. Inspect failures with `journalctl --user -u

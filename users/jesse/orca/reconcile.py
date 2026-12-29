@@ -3,9 +3,13 @@
 import json
 import os
 from pathlib import Path
+import socket
 import stat
 import subprocess
 import sys
+import time
+
+RETRY_DELAYS = (2, 5, 15, 30, 60)
 
 
 class OrcaError(Exception):
@@ -59,9 +63,29 @@ def reconcile_plugins(cli, desired):
             )
 
 
-def plugins_folder():
+def user_data():
     config = os.environ.get("XDG_CONFIG_HOME") or Path.home() / ".config"
-    return Path(os.environ.get("ORCA_USER_DATA_PATH") or Path(config) / "orca") / "plugins"
+    return Path(os.environ.get("ORCA_USER_DATA_PATH") or Path(config) / "orca")
+
+
+def running_runtime():
+    """The ID of the Orca runtime serving this profile, or None when none is."""
+    try:
+        metadata = json.loads((user_data() / "orca-runtime.json").read_text())
+        runtime = metadata["runtimeId"]
+        endpoint = next(t["endpoint"] for t in metadata["transports"] if t["kind"] == "unix")
+    except (FileNotFoundError, ValueError, LookupError, TypeError, StopIteration):
+        return None
+    # A crash leaves the file behind and its pid may be reused, so only the socket proves Orca runs.
+    with socket.socket(socket.AF_UNIX) as probe:
+        probe.settimeout(5)
+        try:
+            probe.connect(endpoint)
+        except (FileNotFoundError, ConnectionRefusedError):
+            return None
+        except OSError:
+            pass
+    return runtime
 
 
 def make_removable(key):
@@ -69,7 +93,7 @@ def make_removable(key):
     if Path(key).name != key or key in ("", ".."):
         raise ValueError(f"not a plugin key: {key}")
     try:
-        root = os.open(plugins_folder(), os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        root = os.open(user_data() / "plugins", os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
         try:
             # fwalk hands over descriptors it checked aren't symlinks, so a swapped path can't redirect fchmod.
             for _, _, _, folder in os.fwalk(key, dir_fd=root, follow_symlinks=False):
@@ -124,11 +148,8 @@ def reconcile_bases(cli, desired, initialized):
         initialized.add(repo["id"])
 
 
-def main():
-    config = json.loads(Path(sys.argv[1]).read_text())
-    state = Path(sys.argv[2])
+def reconcile(config, state):
     initialized = set(json.loads(state.read_text())) if state.exists() else set()
-    # No startup, UI launch or host discovery: a stopped runtime simply retries on the next timer.
     reconcile_plugins(config["cli"], config["plugins"])
     uninstall_retired(config["cli"], config["retiredPlugins"])
     reconcile_bases(config["cli"], config["baseRefs"], initialized)
@@ -138,9 +159,35 @@ def main():
     os.replace(temporary, state)
 
 
+def apply_to_running(apply):
+    """Apply to the running Orca, with a few retries. A stopped one is left to its next start."""
+    runtime, delays = None, iter(())
+    while (current := running_runtime()) is not None:
+        if current != runtime:
+            runtime, delays = current, iter(RETRY_DELAYS)
+        try:
+            apply()
+        except (OrcaError, RuntimeError, subprocess.TimeoutExpired) as error:
+            delay = next(delays, None)
+            if delay is not None:
+                print(f"Orca declarative setup retries in {delay}s: {error}", file=sys.stderr)
+                time.sleep(delay)
+            elif running_runtime() == runtime:
+                raise
+        else:
+            # systemd's path unit doesn't watch while this runs, so an Orca that started meanwhile is ours to apply to.
+            if running_runtime() == runtime:
+                return
+
+
+def main():
+    config = json.loads(Path(sys.argv[1]).read_text())
+    apply_to_running(lambda: reconcile(config, Path(sys.argv[2])))
+
+
 if __name__ == "__main__":
     try:
         main()
     except (OrcaError, RuntimeError, subprocess.TimeoutExpired) as error:
-        print(f"Orca declarative setup deferred: {error}", file=sys.stderr)
+        print(f"Orca declarative setup failed: {error}", file=sys.stderr)
         sys.exit(1)

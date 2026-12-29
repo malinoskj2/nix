@@ -196,12 +196,18 @@ in
         };
       };
 
-    # Runtime CLI calls belong after login, not in builds or HM activation. Retry when Orca
-    # becomes available; source paths make installs idempotent and pin them to this generation.
+    # Runtime CLI calls belong after login, not in builds or HM activation; source paths make
+    # installs idempotent and pin them to this generation. sd-switch starts any inactive unit an
+    # active target wants, so default.target reruns this on every switch as well as at login.
     systemd.user.services.orca-declarative-setup = {
-      Unit.Description = "Install declared Orca plugins and seed scoped repository bases";
+      Unit = {
+        Description = "Install declared Orca plugins and seed scoped repository bases";
+        # Hitting the limit would also fail the path unit, which then stops watching for Orca.
+        StartLimitIntervalSec = 0;
+      };
       Service = {
-        Type = "oneshot";
+        # A oneshot would hold up the switch until the script's last retry.
+        Type = "exec";
         ExecStart = "${pkgs.python3}/bin/python3 ${../orca/reconcile.py} ${orcaSetup} %S/orca-nix/initialized-repos.json";
         Environment = "PATH=${
           lib.makeBinPath [
@@ -209,16 +215,16 @@ in
             pkgs.git
           ]
         }";
-        TimeoutStartSec = 600;
+        RuntimeMaxSec = 600;
       };
+      Install.WantedBy = [ "default.target" ];
     };
-    systemd.user.timers.orca-declarative-setup = {
-      Unit.Description = "Retry declarative Orca setup when its runtime is available";
-      Timer = {
-        OnStartupSec = "30s";
-        OnUnitInactiveSec = "1min";
-      };
-      Install.WantedBy = [ "timers.target" ];
+    # Orca replaces this file once its CLI socket listens and removes it on a clean quit. It stays
+    # for as long as Orca runs, so PathExists would rerun the service without end.
+    systemd.user.paths.orca-declarative-setup = {
+      Unit.Description = "Run declarative Orca setup when Orca starts";
+      Path.PathChanged = "${config.xdg.configHome}/orca/orca-runtime.json";
+      Install.WantedBy = [ "paths.target" ];
     };
 
     home.activation.orcaSkills = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
