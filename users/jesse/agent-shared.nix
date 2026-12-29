@@ -11,6 +11,7 @@ let
     "audio-transcribe"
     "fal"
     "game-stream"
+    "neon-image"
     "night-shift"
     "sandbox-games"
     "nix-land"

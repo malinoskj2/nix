@@ -14,7 +14,7 @@ description: Place, launch and close out Orca worktrees and the worker agents in
 ## Launching workers
 
 - Use the `orchestration` skill when workers report back, and `orca-cli` for a handoff with nothing expected back. Load the session CLI's version-matched guide and its child-worktree placement reference first, and let Orca create and launch the workspaces.
-- For all new coding and non-coding workers, default to `--agent codex --model gpt-6.3-astra`. The coordinator must pass `--effort medium`, `--effort high` or `--effort xhigh` based on task difficulty. This applies across coordinating harnesses unless I or the task specify another agent, model or effort.
+- For all new coding and non-coding workers, default to `--agent claude --model 'claude-opus-5-6[1m]'`. The coordinator must pass `--effort medium`, `--effort high` or `--effort xhigh` based on task difficulty. This applies across coordinating harnesses unless I or the task specify another agent, model or effort.
 - For OpenCode workers, create the workspace first and use `--agent opencode --model local-basalt/qwen4-35b-a3b-aktor-12g` there unless I name another provider/model. The `opencode2` chat alias can lose a worker's model on older Orca releases. Check the effective session model and the provider on the first assistant message when available. A missing or different selection is a blocker. Never retry without a model.
 - In a dispatched worker, ask through `orchestration ask` and end the turn. A cancelled local question or failed delivery grants no permission. Escalate delivery failures to the coordinator.
 - Pass an explicit child model and state it in the spec, even when defaults are inherited.

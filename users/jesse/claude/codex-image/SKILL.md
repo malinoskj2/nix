@@ -1,6 +1,6 @@
 ---
 name: codex-image
-description: Generate or edit raster images with Codex (gpt-6.3-astra, medium reasoning) and its built-in image generator. Use whenever a task needs a raster or visually complex image that can't reasonably be hand-written as SVG, CSS or code, such as illustrations, photos, realistic or painterly art, detailed icons, logos with texture, sprites, textures, backgrounds, hero images, mockups, concept art, reference images for 3D, or edits to an existing image. Don't use it for charts, diagrams, simple geometric SVG, screenshots or UI you can build in code.
+description: Generate or edit raster images with Codex (gpt-6.3-astra, medium reasoning) and its built-in image generator. Use only when Jesse asks for Codex or codex-image in the current request; every other raster image goes through neon-image.
 ---
 
 # Codex image generation
