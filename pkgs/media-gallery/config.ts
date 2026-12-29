@@ -28,6 +28,7 @@ export const config = {
   workerOrca: nonEmpty(process.env['ORCA_CLI_COMMAND']),
   reviewTicket: nonEmpty(process.env['MEDIA_GALLERY_REVIEW_TICKET']),
   reviewOrigin: nonEmpty(process.env['MEDIA_GALLERY_REVIEW_ORIGIN']),
+  chatScratch: nonEmpty(process.env['ORCA_CHAT_SCRATCH_DIR']),
   directory: nonEmpty(process.env['MEDIA_GALLERY_DIR']),
   template: process.env['MEDIA_GALLERY_TEMPLATE'] ?? join(import.meta.dirname, 'gallery.html'),
   fonts: process.env['MEDIA_GALLERY_FONTS'] ?? join(import.meta.dirname, 'fonts'),

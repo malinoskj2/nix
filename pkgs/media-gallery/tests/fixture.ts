@@ -47,6 +47,7 @@ export async function fixture(test: TestContext): Promise<Fixture> {
     MEDIA_GALLERY_REGISTRY: registry,
     MEDIA_GALLERY_THUMBS: join(root, 'thumbs'),
     MEDIA_GALLERY_REVIEW_STATE: join(root, 'review-state'),
+    ORCA_CHAT_SCRATCH_DIR: undefined,
     ORCA_CLI_COMMAND: undefined,
     ORCA_AGENT_SESSION_ID: undefined,
     ORCA_TERMINAL_HANDLE: undefined,

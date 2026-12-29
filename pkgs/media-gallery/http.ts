@@ -29,7 +29,7 @@ export function parseRange(header: string | undefined, size: number): [number, n
   return [start, end];
 }
 
-function escapeHtml(text: string): string {
+export function escapeHtml(text: string): string {
   return text.replaceAll('&', '&amp;').replaceAll('<', '&lt;').replaceAll('>', '&gt;')
     .replaceAll('"', '&quot;').replaceAll("'", '&#x27;');
 }
@@ -215,8 +215,10 @@ async function sendItem(gallery: Gallery, target: { id: string; kind: 'media' | 
 async function galleryPage(name: string | undefined, response: Response): Promise<boolean> {
   if (name === undefined || name === 'index.html') response.bytes(await readFile(config.template), html, { cache: 'no-cache' });
   else if (name === 'favicon.ico') response.bytes('', 'image/x-icon');
-  else if (name === 'annotate.js' || name === 'draft-key.js') {
+  else if (name === 'annotate.js' || name === 'draft-key.js' || name === 'carousel.js') {
     response.bytes(await readFile(join(import.meta.dirname, name)), 'text/javascript; charset=utf-8', { cache: 'no-cache' });
+  } else if (name === 'carousel.css') {
+    response.bytes(await readFile(join(import.meta.dirname, name)), 'text/css; charset=utf-8', { cache: 'no-cache' });
   } else return false;
   return true;
 }

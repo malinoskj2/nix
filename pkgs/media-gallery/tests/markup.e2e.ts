@@ -93,6 +93,10 @@ async function sample(f: Fixture): Promise<void> {
   }
   const added = await cli(f, ['add', ...images, '--review', '--caption', 'Warm grade']);
   assert.equal(added.code, 0, added.stderr);
+  const video = join(f.root, 'turntable.mp4');
+  await runTool('ffmpeg', ['-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=320x180:rate=24:duration=1', '-pix_fmt', 'yuv420p', video]);
+  const mixed = await cli(f, ['add', video, '--done']);
+  assert.equal(mixed.code, 0, mixed.stderr);
   const generation = JSON.stringify({ model: 'flux-dev', prompt: 'a lighthouse at dusk, volumetric fog', seed,
     width: 1600, height: 900, duration: 42.5, parameters: { steps: 30, cfg: 3.5, sampler: 'euler' } });
   assert.equal((await cli(f, ['edit', '1', '--generation', generation])).code, 0);

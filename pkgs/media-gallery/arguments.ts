@@ -3,13 +3,13 @@ import type { HelpPage } from './help.ts';
 import { statuses } from './manifest.ts';
 import type { Status } from './manifest.ts';
 
-const commands = ['init', 'batch', 'add', 'mark', 'edit', 'remove', 'section', 'list', 'serve', 'url', 'stop', 'hub',
+const commands = ['init', 'batch', 'inline', 'add', 'mark', 'edit', 'remove', 'section', 'list', 'serve', 'url', 'stop', 'hub',
   'review-submit', 'review-result', 'review-access', '_run', 'review-ticket', 'review-notify', 'link', 'feedback-result',
   'feedback-notify', 'audit', '_orca'] as const;
 type Command = typeof commands[number];
 type Scope = 'main' | Command;
 type Option = 'caption' | 'note' | 'ask' | 'section' | Status | 'dir' | 'title' | 'section-note' | 'all' | 'local' | 'port' | 'bind' | 'url' | 'discover'
-  | 'generation' | 'model' | 'prompt' | 'seed' | 'gallery' | 'archive';
+  | 'generation' | 'model' | 'prompt' | 'seed' | 'gallery' | 'archive' | 'first';
 
 interface OptionSpec {
   name: Option;
@@ -42,6 +42,12 @@ const specs: Record<Scope, Spec> = {
   batch: {
     summary: 'start a new batch from a JSON spec, marking earlier review and new items done',
     description: 'Spec: {"title": str, "keep": bool, "sections": {name: note}, "items": [{"path", "status" (review|new|done), "section", "caption", "note", "ask", "generation"}]}. Paths are relative to the working directory.',
+    positional: { name: 'file', min: 0, max: 1, text: 'spec file (default: stdin)' },
+  },
+  inline: {
+    summary: 'write image carousel pages for an Orca chat',
+    description: 'Takes the same spec as batch, for images only, where an item may also have an "id" to keep its number. Writes the pages and copies of the images to ORCA_CHAT_SCRATCH_DIR, and prints the lines that show them in a reply.',
+    options: [value('first', 'number for the first item without an id (default: 1)')],
     positional: { name: 'file', min: 0, max: 1, text: 'spec file (default: stdin)' },
   },
   add: {
@@ -262,6 +268,9 @@ function validate(scope: Scope, parsed: Collected): void {
     throw new UsageError(scope, `the following arguments are required: ${positional.name}`);
   }
   if (scope === 'mark' && !parsed.status) throw new UsageError(scope, 'one of the arguments --review --new --done is required');
+  if (parsed.values.first !== undefined && !/^[1-9]\d{0,5}$/u.test(parsed.values.first)) {
+    throw new UsageError(scope, `argument --first: expected a positive number: ${repr(parsed.values.first)}`);
+  }
   if (scope === '_run' && parsed.port === undefined) throw new UsageError(scope, 'the following arguments are required: --port');
 }
 

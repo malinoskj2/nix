@@ -318,6 +318,24 @@ svg.marks.preview .ink { stroke-dasharray: calc(var(--u, 1) * 7) calc(var(--u, 1
 }
 @media (prefers-reduced-motion: reduce) { *, *::before, *::after { transition: none !important; animation: none !important; } }
 </style>
+<link rel="stylesheet" href="carousel.css">
+<style>
+.mast-row { flex-wrap: wrap; }
+.mast-row h1 { flex: 1 1 14rem; }
+.mast-keys { display: flex; flex-wrap: wrap; gap: 0.45rem; margin-bottom: 0.3rem; }
+.mast-keys .key { height: 2.1rem; }
+.mast-keys #fit { margin-bottom: 0; }
+.mast-keys .key[aria-pressed="true"]:not(#fit) { background: var(--ink); color: var(--paper-bright); }
+.views { display: flex; gap: 0.45rem; }
+body.carousel-view { background: #fff; }
+body.carousel-view .wrap { width: min(100% - 2rem, 52rem); }
+body.carousel-view .chipbar { background: rgb(255 255 255 / 0.92); }
+body.carousel-view .grid-help { display: none; }
+#carousel { padding-block: 1.25rem 1.5rem; }
+.carousel { --accent: initial; }
+.group .carousel { margin-top: 1.5rem; }
+.grid:empty { display: none; }
+</style>
 <style id="mark-styles"></style>
 </head>
 <body>
@@ -325,11 +343,18 @@ svg.marks.preview .ink { stroke-dasharray: calc(var(--u, 1) * 7) calc(var(--u, 1
   <div class="kicker"><span class="live" id="live"></span><span id="meta">Loading</span></div>
   <div class="mast-row">
     <h1 id="title">Gallery</h1>
-    <button class="key" id="fit" type="button" aria-pressed="false">Fit</button>
+    <div class="mast-keys">
+      <button class="key" id="fit" type="button" aria-pressed="false">Fit</button>
+      <div class="views" id="views" role="group" aria-label="View">
+        <button class="key" type="button" data-view="carousel" aria-pressed="false">Carousel</button>
+        <button class="key" type="button" data-view="gallery" aria-pressed="false">Gallery</button>
+      </div>
+    </div>
   </div>
   <div class="offline" id="offline">Can't reach the gallery server. It may have stopped; showing the last copy.</div>
 </header>
 <div class="chipbar" id="chipbar"><nav class="chips wrap" id="chips" aria-label="Sections"></nav></div>
+<div id="carousel" class="wrap" hidden></div>
 <main id="main" class="wrap"></main>
 <footer class="colophon wrap">
   <div class="drafts" id="drafts" hidden>
@@ -339,7 +364,7 @@ svg.marks.preview .ink { stroke-dasharray: calc(var(--u, 1) * 7) calc(var(--u, 1
     <button class="key" id="drafts-clear" type="button">Clear marks</button>
     <span class="recipient" id="drafts-recipient" hidden></span>
   </div>
-  <p>Tap an item for the full view. Swipe to move, swipe down to close, pinch or double-tap to zoom.</p>
+  <p class="grid-help">Tap an item for the full view. Swipe to move, swipe down to close, pinch or double-tap to zoom.</p>
   <p>Mark up an image with circles, arrows and notes, then copy the feedback into chat or send it to the agent; refer to items by their #number.</p>
 </footer>
 
@@ -404,6 +429,7 @@ svg.marks.preview .ink { stroke-dasharray: calc(var(--u, 1) * 7) calc(var(--u, 1
 
 <script type="module">
 import { Annotator, composite, copyText, describe, markStyles } from "./annotate.js";
+import { altText, captionLines, defaultView, generationText, headline, nearbySteps, slideRuns } from "./carousel.js";
 import { draftKey } from "./draft-key.js";
 const $ = (id) => document.getElementById(id);
 $("mark-styles").textContent = markStyles;
@@ -470,8 +496,14 @@ let openBatches = new Set();
 let openKey = null;
 let marksKey = null;
 let drafts = {};
+let viewKey = null;
+let chosenView = null;
+let startView;
+let view = "gallery";
+let frontDeck = null;
 const cards = new Map();
 const sections = new Map();
+const decks = new Map();
 
 function bySection(items) {
   const parts = new Map(data.sections.map((sec) => [sec.name, []]));
@@ -555,11 +587,17 @@ function render() {
   $("title").textContent = heading;
   updateMeta();
   const groups = groupItems();
+  const carousel = carouselOn();
+  document.body.classList.toggle("carousel-view", carousel);
+  $("fit").hidden = carousel;
+  for (const button of $("views").querySelectorAll("[data-view]")) button.setAttribute("aria-pressed", String(button.dataset.view === view));
+  renderCurrentDeck(carousel ? groups.filter((g) => g.kind !== "past") : []);
   const main = $("main");
   const keep = new Set();
   const keepCards = new Set();
   let anchor = null;
   groups.forEach((g, index) => {
+    if (carousel && g.kind !== "past") return;
     keep.add(g.key);
     let sec = sections.get(g.key);
     if (!sec) {
@@ -573,7 +611,9 @@ function render() {
     sec.label.replaceChildren(h("span", { class: "index", text: String(index + 1).padStart(2, "0") }), g.label);
     sec.head.replaceChildren(...sectionHead(g));
     sec.el.classList.toggle("collapsed", g.kind === "past" && !openBatches.has(g.batch.id));
-    (g.rows || g.items.map((it) => ({ it }))).forEach((row, i) => {
+    renderPastDeck(g, sec, carousel);
+    const rows = carousel ? g.moved.map((it) => ({ moved: it })) : g.rows || g.items.map((it) => ({ it }));
+    rows.forEach((row, i) => {
       const { key, sig, build } = rowSpec(row, g);
       let entry = cards.get(key);
       if (!entry || entry.sig !== sig) {
@@ -654,21 +694,30 @@ function updateMeta() {
   $("meta").textContent = ["Media gallery", b && data.batches.length > 1 ? `Batch ${b.id}` : "", counted(n, "item"), `updated ${ago(data.updated)}`].filter(Boolean).join(" · ");
 }
 
+function markChip(key) {
+  if (!key || key === currentChip) return;
+  currentChip = key;
+  document.querySelectorAll(".chip").forEach((c) => c.classList.toggle("current", c.dataset.chip === key));
+}
+
 const sectionObserver = new IntersectionObserver((entries) => {
   for (const e of entries) if (e.isIntersecting) {
-    const key = [...sections].find(([, s]) => s.el === e.target)?.[0];
-    if (key && key !== currentChip) {
-      currentChip = key;
-      document.querySelectorAll(".chip").forEach((c) => c.classList.toggle("current", c.dataset.chip === key));
-    }
+    const deck = e.target === $("carousel") ? decks.get("current") : null;
+    markChip(deck ? deck.groups.get(deck.active) : [...sections].find(([, s]) => s.el === e.target)?.[0]);
   }
 }, { rootMargin: "-30% 0px -60% 0px" });
+sectionObserver.observe($("carousel"));
 const observed = new WeakSet();
 function observeSections() { for (const s of sections.values()) if (!observed.has(s.el)) { observed.add(s.el); sectionObserver.observe(s.el); } }
 
 $("chips").addEventListener("click", (e) => {
   const chip = e.target.closest(".chip");
   if (!chip) return;
+  if (carouselOn() && !chip.dataset.chip.startsWith("b:")) {
+    const first = [...(decks.get("current")?.groups || [])].find(([, key]) => key === chip.dataset.chip);
+    if (first) goTo(first[0]);
+    return;
+  }
   const g = chip.dataset.chip.startsWith("b:") ? Number(chip.dataset.chip.slice(2)) : null;
   if (g !== null && !openBatches.has(g)) toggleBatch(g, true);
   sections.get(chip.dataset.chip)?.el.scrollIntoView({ behavior: "smooth", block: "start" });
@@ -681,7 +730,233 @@ $("main").addEventListener("click", (e) => {
   if (!t) return;
   if (t.href && (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey)) return;
   e.preventDefault();
-  openViewer(t.dataset.open, t.dataset.group);
+  if (carouselOn()) goTo(t.dataset.open);
+  else openViewer(t.dataset.open, t.dataset.group);
+});
+
+const carouselOn = () => view === "carousel";
+
+function slideMedia(it, title) {
+  if (it.missing) return h("div", { class: "missing", text: "File missing" });
+  if (it.kind === "video") return h("video", { src: mediaUrl(it), poster: thumbUrl(it), controls: true, playsinline: true, preload: "metadata", "aria-label": title });
+  const img = h("img", { src: thumbUrl(it), "data-full": mediaUrl(it), loading: "lazy", decoding: "async" });
+  img.addEventListener("error", () => { if (img.getAttribute("src") !== img.dataset.full) img.src = img.dataset.full; });
+  return h("label", { for: `z${it.id}` }, img);
+}
+
+const slideLink = (id, attrs) => h("a", { href: `#${encodeURIComponent(id)}`, "data-slide": id, ...attrs });
+
+function newSlide(id) {
+  const slide = {
+    keys: {}, header: h("header"), zoom: h("input", { class: "zoom", id: `z${id}`, type: "checkbox" }), media: h("div"),
+    caption: h("figcaption"), tools: h("div", { class: "tools" }), summary: h("summary"), more: h("div", { class: "more" }),
+  };
+  slide.el = h("article", {}, slide.header, slide.zoom, h("figure", {}, slide.media, slide.caption), slide.tools,
+    h("details", {}, slide.summary, slide.more));
+  return slide;
+}
+
+// Each part is replaced only when it changes, so a poll leaves a playing video, the zoom and open details alone.
+function fillSlide(slide, it, { run, index, ids }) {
+  const title = headline(it);
+  const changed = (part, ...inputs) => {
+    const key = JSON.stringify(inputs);
+    if (slide.keys[part] === key) return false;
+    slide.keys[part] = key;
+    return true;
+  };
+  slide.el.setAttribute("aria-label", title);
+  slide.zoom.setAttribute("aria-label", `Zoom ${title}`);
+  const steps = nearbySteps(run.items, it);
+  if (changed("header", run.label, index, ids.length, steps)) {
+    slide.header.replaceChildren(h("span", { class: "course", text: run.label }), h("span", { class: "counter", text: `${index + 1} / ${ids.length}` }),
+      h("div", { class: "steps" }, steps.map((id) => slideLink(id, { class: id === it.id ? "current" : null, "aria-label": `Item ${id}`, text: id }))));
+  }
+  if (changed("media", it.v, it.kind, it.missing)) {
+    const media = slideMedia(it, title);
+    slide.media.replaceWith(media);
+    slide.media = media;
+    slide.zoom.checked = false;
+    slide.zoom.disabled = it.missing || it.kind !== "image";
+    slide.tools.replaceChildren(...(it.missing ? [] : [
+      it.kind === "image" ? h("button", { type: "button", "data-mark": it.id, text: "Mark up" }) : null,
+      h("a", { href: mediaUrl(it), target: "_blank", rel: "noopener", "data-full-view": it.id, text: "Full size" }),
+      h("a", { href: downloadUrl(it), download: it.name, "aria-label": `Download #${it.id}: ${title}`, text: "Download" }),
+    ].filter(Boolean)));
+  }
+  slide.media.querySelector("img")?.setAttribute("alt", altText(it));
+  const lines = captionLines(it);
+  const note = run.group.startsWith("s:") ? sectionNote(run.label) : "";
+  if (note) lines.push({ label: "", text: note });
+  const before = ids.at(index - 1);
+  const after = ids[(index + 1) % ids.length];
+  if (changed("caption", title, lines, before, after)) {
+    const arrow = (id, label, text) => ids.length > 1 ? slideLink(id, { class: "arrow", "aria-label": label, text }) : null;
+    slide.caption.replaceChildren(
+      h("div", { class: "line" }, arrow(before, "Previous image", "←"), h("h2", {}, h("span", { class: "id", text: `#${it.id}` }), ` ${title}`), arrow(after, "Next image", "→")),
+      ...lines.map(({ label, text }) => h("p", {}, label ? h("b", { text: label }) : null, label && text ? " · " : null, text || null)));
+  }
+  slide.summary.textContent = it.generation || it.generation_error ? "Generation" : "Details";
+  const facts = [`Original · ${it.name}`, it.width && it.height ? `${it.width}×${it.height}` : "", it.duration ? fmtDur(it.duration) : "",
+    fmtSize(it.size), it.added == null ? "" : `added ${fmtWhen(it.added)}`].filter(Boolean).join(" · ");
+  const more = [it.generation ? generationText(it.generation) : "", it.generation_error || "", facts].filter(Boolean).join("\n\n");
+  if (changed("more", more)) slide.more.textContent = more;
+}
+
+function newDeck(key) {
+  const d = {
+    key, ids: [], slides: new Map(), groups: new Map(), active: null, moving: false, timer: null, width: 0,
+    deck: h("div", { class: "deck", role: "region", "aria-roledescription": "carousel", tabindex: "0" }),
+    nav: h("nav", { "aria-label": "Jump to section" }),
+  };
+  d.el = h("div", { class: "carousel" }, d.deck, d.nav, h("footer", { text: "Swipe or use ← → · Tap art to zoom" }));
+  d.deck.addEventListener("scroll", () => {
+    clearTimeout(d.timer);
+    d.timer = setTimeout(() => settle(d), 140);
+  }, { passive: true });
+  d.el.addEventListener("click", (e) => {
+    if (e.button !== 0 || e.ctrlKey || e.metaKey || e.shiftKey || e.altKey) return;
+    const jump = e.target.closest("[data-slide]");
+    const open = e.target.closest("[data-full-view]");
+    const mark = e.target.closest("[data-mark]");
+    if (!jump && !open && !mark) return;
+    e.preventDefault();
+    if (jump) return goTo(jump.dataset.slide);
+    const id = open ? open.dataset.fullView : mark.dataset.mark;
+    openViewer(id, d.groups.get(id));
+    if (mark) setMarking(true);
+  });
+  new ResizeObserver(() => {
+    if (!d.deck.clientWidth || d.deck.clientWidth === d.width) return;
+    d.width = d.deck.clientWidth;
+    pin(d);
+  }).observe(d.deck);
+  return d;
+}
+
+function deckFor(key) {
+  if (!decks.has(key)) decks.set(key, newDeck(key));
+  return decks.get(key);
+}
+
+const slideLeft = (d, id) => d.slides.get(id).el.offsetLeft - d.deck.offsetLeft;
+
+function pin(d) {
+  if (d.slides.has(d.active)) d.deck.scrollTo({ left: slideLeft(d, d.active), behavior: "instant" });
+}
+
+function shownSlide(d) {
+  if (d.ids.length < 2 || !d.deck.clientWidth) return d.active;
+  const pitch = slideLeft(d, d.ids[1]) - slideLeft(d, d.ids[0]);
+  return d.ids[Math.min(d.ids.length - 1, Math.max(0, Math.round(d.deck.scrollLeft / pitch)))];
+}
+
+function settle(d) {
+  d.moving = false;
+  if (!d.el.isConnected) return;
+  const id = shownSlide(d);
+  if (id !== d.active) activate(d, id);
+}
+
+function sharpen(slide) {
+  const img = slide?.media.querySelector("img");
+  const full = img?.dataset.full;
+  if (!full || img.dataset.sharp || img.getAttribute("src") === full) return;
+  img.dataset.sharp = "1";
+  const loaded = new Image();
+  loaded.src = full;
+  loaded.decode().then(() => { img.src = full; }, () => { delete img.dataset.sharp; });
+}
+
+function focusSlide(d) {
+  const at = d.ids.indexOf(d.active);
+  for (const id of [d.active, d.ids[at + 1], d.ids[at - 1]]) sharpen(d.slides.get(id));
+  for (const [id, slide] of d.slides) if (id !== d.active && slide.media.tagName === "VIDEO") slide.media.pause();
+  const it = itemById(d.active);
+  if (it) markSeen(it);
+}
+
+function activate(d, id) {
+  d.active = id;
+  frontDeck = d;
+  focusSlide(d);
+  markChip(d.groups.get(id));
+  if (!viewer.open) history.replaceState(null, "", `#${encodeURIComponent(id)}`);
+}
+
+function syncDeck(d, groups, label, attach) {
+  const attached = d.el.isConnected;
+  if (!attached) attach(d.el);
+  const runs = slideRuns(groups, data.sections.map((sec) => sec.name));
+  const order = runs.flatMap((run) => run.items.map((it) => ({ it, run })));
+  const before = d.ids;
+  const ids = order.map(({ it }) => it.id);
+  const reordered = ids.join() !== before.join();
+  if (attached && reordered && !d.moving) d.active = shownSlide(d);
+  if (!ids.includes(d.active)) d.active = ids[Math.min(Math.max(0, before.indexOf(d.active)), ids.length - 1)];
+  d.ids = ids;
+  d.groups = new Map(order.map(({ it, run }) => [it.id, run.group]));
+  d.deck.setAttribute("aria-label", label);
+  for (const [id, slide] of d.slides) if (!d.groups.has(id)) { slide.el.remove(); d.slides.delete(id); }
+  order.forEach(({ it, run }, index) => {
+    if (!d.slides.has(it.id)) d.slides.set(it.id, newSlide(it.id));
+    const slide = d.slides.get(it.id);
+    fillSlide(slide, it, { run, index, ids });
+    const at = d.deck.children[index];
+    if (at !== slide.el) d.deck.insertBefore(slide.el, at || null);
+  });
+  const jumps = runs.map((run) => [run.items[0].id, run.label]);
+  const navKey = JSON.stringify(jumps);
+  if (d.navKey !== navKey) d.nav.replaceChildren(...jumps.map(([id, text]) => slideLink(id, { text })));
+  d.navKey = navKey;
+  d.nav.hidden = runs.length < 2;
+  if (!attached || reordered) pin(d);
+  if (!frontDeck?.el.isConnected) frontDeck = d;
+  focusSlide(d);
+}
+
+function renderCurrentDeck(groups) {
+  $("carousel").hidden = !groups.length;
+  if (!groups.length) decks.get("current")?.el.remove();
+  else syncDeck(deckFor("current"), groups, currentBatch()?.title || data.title, (el) => $("carousel").append(el));
+}
+
+function renderPastDeck(g, sec, carousel) {
+  if (carousel && g.items.length && openBatches.has(g.batch.id)) syncDeck(deckFor(g.key), [g], g.batch.title || g.label, (el) => sec.grid.before(el));
+  else decks.get(g.key)?.el.remove();
+}
+
+const deckWith = (id) => [...decks.values()].find((d) => d.el.isConnected && d.ids.includes(id));
+
+function goTo(id, smooth = true) {
+  const it = itemById(id);
+  if (!it) return;
+  if (!deckWith(id)) toggleBatch(it.batch, true);
+  const d = deckWith(id);
+  if (!d) return;
+  clearTimeout(d.timer);
+  d.moving = true;
+  d.timer = setTimeout(() => settle(d), 600);
+  activate(d, id);
+  d.deck.scrollTo({ left: slideLeft(d, id), behavior: smooth ? "auto" : "instant" });
+  const { top } = d.el.getBoundingClientRect();
+  if (top < 0 || top > innerHeight / 2) d.el.scrollIntoView({ block: "start" });
+}
+
+function setView(next) {
+  if (next === view) return;
+  const place = carouselOn() && frontDeck ? frontDeck.active : null;
+  view = chosenView = next;
+  viewer.from = viewer.last = null;
+  if (viewKey) store.set(viewKey, next);
+  history.replaceState(null, "", location.pathname + location.search);
+  render();
+  observeSections();
+  if (place && place !== data.items[0]?.id) [...cards].find(([k]) => k.endsWith(`|${place}`))?.[1].el.scrollIntoView({ block: "center" });
+}
+$("views").addEventListener("click", (e) => {
+  const button = e.target.closest("[data-view]");
+  if (button && data) setView(button.dataset.view);
 });
 
 const fitPref = store.get("mg:fit", false);
@@ -734,7 +1009,14 @@ function apply(next) {
     openBatches = new Set(store.get(openKey, []));
     marksKey = `mg:marks:${location.host}${location.pathname}:${data.created}`;
     drafts = store.get(marksKey, {});
+    viewKey = `mg:view:${location.host}${location.pathname}:${data.created}`;
+    chosenView = store.get(viewKey, null);
+    startView = undefined;
+    for (const d of decks.values()) d.el.remove();
+    decks.clear();
   }
+  startView ??= defaultView(data.items);
+  view = chosenView || startView || "gallery";
   reconcileDrafts();
   render();
   if (viewer.open && viewer.item) {
@@ -748,6 +1030,7 @@ function apply(next) {
       for (const it of added) for (const [k, entry] of cards) if (k.endsWith(`|${it.id}`)) entry.el.classList.add("fresh");
       const first = added[0];
       toast(`${added.length} new or updated item${added.length === 1 ? "" : "s"}`, "Show", () => {
+        if (carouselOn()) return goTo(first.id);
         const entry = [...cards].find(([k]) => k.endsWith(`|${first.id}`));
         entry && entry[1].el.scrollIntoView({ behavior: "smooth", block: "center" });
       });
@@ -756,7 +1039,10 @@ function apply(next) {
   if (firstLoad) {
     firstLoad = false;
     const id = decodeURIComponent(location.hash.slice(1));
-    if (id && data.items.some((it) => it.id === id)) openViewer(id, null, true);
+    if (id && data.items.some((it) => it.id === id)) {
+      if (carouselOn() && !history.state?.viewer) goTo(id, false);
+      else openViewer(id, null, true);
+    }
   }
 }
 
@@ -785,7 +1071,7 @@ const chromeSize = new ResizeObserver(() => {
 chromeSize.observe(document.querySelector(".vbar"));
 chromeSize.observe($("sheet"));
 
-const viewer = { open: false, ids: [], index: 0, group: null, item: null, pushed: false };
+const viewer = { open: false, ids: [], index: 0, group: null, item: null, pushed: false, from: null, last: null };
 const gesture = { scale: 1, x: 0, y: 0 };
 
 function groupIds(groupKey) {
@@ -804,6 +1090,7 @@ function openViewer(id, groupKey, fromHash) {
   $("viewer").classList.remove("bare");
   document.body.classList.add("locked");
   viewer.pushed = !fromHash;
+  viewer.from = location.hash;
   if (fromHash) history.replaceState({ viewer: true }, "", `#${encodeURIComponent(id)}`);
   else history.pushState({ viewer: true }, "", `#${encodeURIComponent(id)}`);
   show();
@@ -816,18 +1103,35 @@ function closeViewer(fromPop) {
   viewer.annotator?.destroy();
   viewer.annotator = null;
   viewer.open = false;
+  viewer.last = viewer.item?.id ?? null;
   viewer.item = null;
   $("viewer").classList.remove("open");
   document.body.classList.remove("locked");
   $("slot").replaceChildren();
   if (!fromPop && viewer.pushed) history.back();
   else if (!fromPop) history.replaceState(null, "", location.pathname + location.search);
+  const returning = !fromPop && !viewer.pushed;
   viewer.pushed = false;
   render();
+  if (returning && carouselOn() && viewer.last) goTo(viewer.last, false);
+  if (returning) viewer.last = null;
 }
+
+// Closing the viewer returns the carousel to the item last shown in it, whatever slide it was opened from.
+function popCarousel(id) {
+  const fromViewer = location.hash === viewer.from;
+  closeViewer(true);
+  const target = fromViewer && viewer.last && itemById(viewer.last) ? viewer.last : id;
+  viewer.from = viewer.last = null;
+  if (!target || !itemById(target)) return;
+  if (history.state?.viewer) openViewer(target, null, true);
+  else goTo(target, false);
+}
+
 window.addEventListener("popstate", () => {
   const id = decodeURIComponent(location.hash.slice(1));
-  if (!id) closeViewer(true);
+  if (data && carouselOn()) popCarousel(id);
+  else if (!id) closeViewer(true);
   else if (data && data.items.some((it) => it.id === id)) {
     if (viewer.open) { viewer.index = Math.max(0, viewer.ids.indexOf(id)); show(); }
     else openViewer(id, null, true);
@@ -936,7 +1240,15 @@ $("prev").addEventListener("click", () => go(-1));
 $("next").addEventListener("click", () => go(1));
 
 document.addEventListener("keydown", (e) => {
-  if (!viewer.open) return;
+  if (!viewer.open) {
+    const step = { ArrowLeft: -1, ArrowRight: 1 }[e.key];
+    if (!step || !carouselOn() || !frontDeck?.el.isConnected || e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+    if (e.target.closest?.("video, textarea, select, input:not([type=checkbox])")) return;
+    e.preventDefault();
+    const { ids, active } = frontDeck;
+    goTo(ids.at((ids.indexOf(active) + step) % ids.length));
+    return;
+  }
   if (e.target.closest && e.target.closest("input, textarea, select")) return;
   if (e.key === "Escape" && viewer.marking) { setMarking(false); return; }
   if (e.key === "Escape") closeViewer();

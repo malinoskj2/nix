@@ -1,27 +1,33 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { readFileSync } from 'node:fs';
 import { mkdir, open, readdir, rename, rm, stat } from 'node:fs/promises';
+import type { FileHandle } from 'node:fs/promises';
 import { basename, dirname, extname, join } from 'node:path';
 import type { OpenedFile } from './approval.ts';
 import { config, GalleryError } from './config.ts';
 import { expandUser, isFile, isRecord, isSystemError, resolvedPath, sha1 } from './manifest.ts';
 import type { Kind, MediaInfo } from './manifest.ts';
 
-// ffmpeg gets the checked file as its descriptor 3 and may open nothing else, so neither a changed path nor a
+// ffmpeg gets the open file as its descriptor 3 and may open nothing else, so neither a changed path nor a
 // reference inside the file can lead it to another one.
+export async function convertFrame(source: FileHandle, { input, output, signal }: { input: string[]; output: string[]; signal?: AbortSignal }): Promise<void> {
+  await new Promise<void>((done, fail) => {
+    const child = spawn('ffmpeg', [
+      '-nostdin', '-v', 'error', ...input, '-protocol_whitelist', 'fd', '-fd', '3', '-i', 'fd:', '-frames:v', '1', ...output,
+    ], { ...(signal && { signal }), timeout: 60_000, killSignal: 'SIGKILL', stdio: ['ignore', 'ignore', 'ignore', source.fd] });
+    child.once('error', error => { fail(new Error('ffmpeg could not run', { cause: error })); });
+    child.once('close', code => {
+      if (code === 0) done();
+      else fail(new Error('ffmpeg could not convert the file'));
+    });
+  });
+}
+
 async function runThumbnail({ handle }: OpenedFile, { seek, target }: { seek: string[]; target: string }, signal: AbortSignal): Promise<void> {
   const source = await open(`/proc/self/fd/${handle.fd}`);
   try {
-    await new Promise<void>((done, fail) => {
-      const child = spawn('ffmpeg', [
-        '-nostdin', '-v', 'error', '-y', '-threads', '2', ...seek, '-protocol_whitelist', 'fd', '-fd', '3', '-i', 'fd:',
-        '-frames:v', '1', '-vf', "scale='min(640,iw)':-2", '-q:v', '5', target,
-      ], { signal, timeout: 60_000, killSignal: 'SIGKILL', stdio: ['ignore', 'ignore', 'ignore', source.fd] });
-      child.once('error', error => { fail(new Error('ffmpeg thumbnail generation failed', { cause: error })); });
-      child.once('close', code => {
-        if (code === 0) done();
-        else fail(new Error('ffmpeg thumbnail generation failed'));
-      });
+    await convertFrame(source, {
+      input: ['-y', '-threads', '2', ...seek], output: ['-vf', "scale='min(640,iw)':-2", '-q:v', '5', target], signal,
     });
   } finally {
     await source.close();

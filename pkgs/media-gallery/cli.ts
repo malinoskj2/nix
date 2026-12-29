@@ -4,6 +4,7 @@ import type { Parsed } from './arguments.ts';
 import { add, batch, edit, generationOption, init, list, mark, remove, section } from './commands.ts';
 import { audit } from './audit.ts';
 import { config, GalleryError } from './config.ts';
+import { inline } from './inline.ts';
 import { Gallery, repoRoot } from './manifest.ts';
 import { answerLookup } from './orca-lookup.ts';
 import { hintUrl, printUrl, runHub, runLocal, serve, stop } from './publishing.ts';
@@ -47,6 +48,10 @@ async function run({ command, directory, values, flags, positionals, port, statu
   if (command === 'review-ticket') {
     const [scope = '', dispatch = ''] = positionals;
     await printPublisherTicket(scope, dispatch, values.gallery);
+    return;
+  }
+  if (command === 'inline') {
+    await inline(positionals[0], Number(values.first ?? 1));
     return;
   }
   const gallery = new Gallery(directory ?? config.directory ?? join(repoRoot(), '.tmp', 'gallery'));

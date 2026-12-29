@@ -1,0 +1,50 @@
+.carousel, .carousel * { box-sizing: border-box; }
+.carousel { background: var(--background, #fff); color: var(--foreground, #17202a); font: 14px/1.45 var(--font-sans, system-ui, sans-serif); }
+.carousel .deck {
+  display: flex; overflow-x: auto; align-items: flex-start; gap: 12px; scroll-snap-type: x mandatory;
+  overscroll-behavior-x: contain; scrollbar-width: thin; scroll-behavior: smooth; outline-offset: -3px;
+}
+.carousel article { flex: 0 0 100%; scroll-snap-align: start; min-width: 0; position: relative; }
+.carousel figure { margin: 0; }
+.carousel header, .carousel .line, .carousel .steps, .carousel nav { display: flex; align-items: center; }
+.carousel header { justify-content: space-between; gap: 6px; margin-bottom: 8px; }
+.carousel .course { font-weight: 660; letter-spacing: .01em; }
+.carousel .counter { color: var(--muted-foreground, #585f6a); font-size: 12px; }
+.carousel .steps { flex: none; gap: 4px; }
+.carousel .steps a { height: 30px; min-width: 32px; display: grid; place-items: center; font-variant-numeric: tabular-nums; }
+.carousel a { text-decoration: none; color: inherit; cursor: pointer; border-radius: var(--radius, 8px); }
+.carousel :focus-visible, .carousel .zoom:focus-visible + figure label { outline: 2px solid var(--ring, #269bb5); outline-offset: -3px; }
+.carousel a:hover, .carousel button:hover { background: var(--accent, #e1e9f0); color: var(--accent-foreground, #17202a); }
+.carousel .steps a.current { background: var(--primary, #164758); color: var(--primary-foreground, #fff); font-weight: 700; }
+.carousel .zoom { position: absolute; opacity: 0; pointer-events: none; }
+.carousel label { display: block; cursor: zoom-in; border-radius: var(--radius, 8px); overflow: hidden; position: relative; }
+.carousel img, .carousel video { display: block; width: 100%; height: auto; aspect-ratio: 16/9; object-fit: contain; }
+.carousel video { border-radius: var(--radius, 8px); background: #000; }
+.carousel .zoom:checked + figure label { cursor: zoom-out; overflow: auto; max-height: 580px; aspect-ratio: 16/10; }
+.carousel .zoom:checked + figure img { width: 165%; max-width: none; }
+.carousel .missing { display: grid; place-items: center; aspect-ratio: 16/9; border: 1px solid var(--border, #d8dce4); border-radius: var(--radius, 8px); color: var(--muted-foreground, #585f6a); }
+.carousel .line { gap: 10px; margin: 11px 0 8px; }
+.carousel h2 { font-size: clamp(16px, 2.8vw, 21px); margin: 0; line-height: 1.16; text-wrap: balance; flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.carousel .id { color: var(--muted-foreground, #555d66); font-size: .75em; vertical-align: middle; font-weight: 550; white-space: nowrap; }
+.carousel .arrow { display: grid; place-items: center; border: 1px solid var(--border, #d8dce4); height: 38px; min-width: 40px; font-size: 22px; line-height: 1; }
+.carousel p { margin: 0 0 6px; overflow-wrap: anywhere; }
+.carousel b { font-weight: 650; }
+.carousel details { margin: 4px 0 8px; color: var(--muted-foreground, #565e69); font-size: 12px; }
+.carousel summary { cursor: pointer; width: fit-content; }
+.carousel .more { max-height: 160px; overflow: auto; overflow-wrap: anywhere; user-select: text; white-space: pre-wrap; }
+.carousel nav, .carousel .tools { margin-top: 8px; gap: 4px 6px; flex-wrap: wrap; }
+.carousel nav a, .carousel .tools > * {
+  border: 1px solid var(--border, #ddd); border-radius: var(--radius, 8px); background: none; color: inherit;
+  font: inherit; font-size: 12px; line-height: 1.3; padding: 7px 9px; cursor: pointer;
+}
+.carousel .tools { display: flex; }
+.carousel .tools:empty { display: none; }
+.carousel footer { color: var(--muted-foreground, #585f6a); font-size: 12px; margin-top: 8px; }
+@media (max-width: 430px) {
+  .carousel .counter { display: none; }
+  .carousel .course { font-size: 13px; }
+  .carousel .line { gap: 6px; }
+  .carousel .arrow { min-width: 35px; }
+  .carousel nav a, .carousel .tools > * { font-size: 11px; padding: 6px; }
+}
+@media (prefers-reduced-motion: reduce) { .carousel .deck { scroll-behavior: auto; } }

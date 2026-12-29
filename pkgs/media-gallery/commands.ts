@@ -87,7 +87,8 @@ const batchKeys = ['title', 'keep', 'sections', 'items'];
 const itemKeys = ['path', 'status', 'section', 'generation', ...annotations];
 const fields = ['section', ...annotations] as const;
 
-interface BatchEntry {
+export interface BatchEntry {
+  id?: string;
   media: Media;
   options: { status: Status; section: string; generation: Generation | undefined } & Required<Annotations>;
 }
@@ -96,10 +97,14 @@ function unknownKeys(record: Record<string, unknown>, allowed: readonly string[]
   return Object.keys(record).filter(key => !allowed.includes(key)).sort().join(', ');
 }
 
-function batchEntry(entry: unknown, index: number): BatchEntry {
+interface SpecOptions {
+  ids: 'allow' | 'refuse';
+}
+
+function batchEntry(entry: unknown, index: number, { ids }: SpecOptions): BatchEntry {
   const item = `item ${index + 1}`;
   if (!isRecord(entry) || typeof entry['path'] !== 'string') throw new GalleryError(`${item} needs a "path"`);
-  const unknown = unknownKeys(entry, itemKeys);
+  const unknown = unknownKeys(entry, ids === 'allow' ? ['id', ...itemKeys] : itemKeys);
   if (unknown) throw new GalleryError(`${item}: unknown keys: ${unknown}`);
   const status = 'status' in entry ? entry['status'] : 'new';
   if (!isStatus(status)) throw new GalleryError(`${item}: status must be one of ${statuses.join(', ')}`);
@@ -113,8 +118,11 @@ function batchEntry(entry: unknown, index: number): BatchEntry {
   const absolute = isAbsolute(path) ? path : `${process.cwd()}/${path}`;
   const root = absolute.startsWith('//') && !absolute.startsWith('///') ? '//' : '/';
   const spelledPath = root + absolute.split('/').filter(part => part !== '' && part !== '.').join('/');
+  const given = entry['id'];
+  const id = given === undefined ? undefined : typeof given === 'string' || typeof given === 'number' ? String(given).replace(/^#/u, '') : '';
+  if (id !== undefined && !/^[1-9]\d{0,5}$/u.test(id)) throw new GalleryError(`${item}: id must be a positive number`);
   const media = mediaFile(spelledPath);
-  return { media, options };
+  return { ...(id === undefined ? {} : { id }), media, options };
 }
 
 function pythonTruthy(value: unknown): boolean {
@@ -124,7 +132,7 @@ function pythonTruthy(value: unknown): boolean {
   return Boolean(value);
 }
 
-function parseSpec(text: string): { title: string; keep: boolean; sections: [string, string][]; entries: BatchEntry[] } {
+export function parseSpec(text: string, options: SpecOptions = { ids: 'refuse' }): { title: string; keep: boolean; sections: [string, string][]; entries: BatchEntry[] } {
   let spec: unknown;
   try {
     spec = parseJson(text);
@@ -147,7 +155,7 @@ function parseSpec(text: string): { title: string; keep: boolean; sections: [str
   if (!Array.isArray(items) || !items.length) throw new GalleryError('"items" must be a non-empty list');
   const seen = new Set<string>();
   const entries = items.map((item: unknown, index) => {
-    const entry = batchEntry(item, index);
+    const entry = batchEntry(item, index, options);
     if (seen.has(entry.media.path) && isRecord(item)) {
       throw new GalleryError(`item ${index + 1}: ${String(item['path'])} is listed twice`);
     }
