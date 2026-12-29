@@ -3196,7 +3196,7 @@ index 00000000000..065c4e811ef
 +    const secondArgs = spawnMock.calls[1]!.input.args
 +    expect(secondArgs).not.toContain('--strict-mcp-config')
 +    expect(secondArgs).toContain('--disallowedTools')
-+    expect(secondArgs[secondArgs.indexOf('--disallowedTools') + 1]).toBe('mcp__*')
++    expect(secondArgs[secondArgs.indexOf('--disallowedTools') + 1]).toBe('mcp__*,ListMcpResourcesTool,ReadMcpResourceTool,ReadMcpResourceDirTool')
 +  })
 +
 +  it('runs Codex with MCP probe, per-server MCP disable flags, ephemeral read-only reply-only flags, gpt-6-luna, low effort, and output schema', async () => {
