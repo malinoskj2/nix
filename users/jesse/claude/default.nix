@@ -92,6 +92,7 @@ in
       audio-transcribe = ./skills/audio-transcribe;
       fal = ./skills/fal;
       game-stream = ./skills/game-stream;
+      night-shift = ./skills/night-shift;
       nix-land = ./skills/nix-land;
       qwen-prompt = ./skills/qwen-prompt;
       qwen-uncensored-prompt = ./skills/qwen-uncensored-prompt;

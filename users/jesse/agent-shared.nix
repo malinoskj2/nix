@@ -11,6 +11,7 @@ let
     "audio-transcribe"
     "fal"
     "game-stream"
+    "night-shift"
     "sandbox-games"
     "nix-land"
     "qwen-prompt"
