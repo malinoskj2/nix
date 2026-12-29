@@ -22,6 +22,7 @@ in
     model = "sonnet";
     effort = "low";
   };
+  orca.naturalBehaviors."ec7cb800-ea48-430a-b2c8-106d1451cea7".firstRefusal = true;
 
   home.shellAliases = {
     ata-devs = ''find /sys/block -name 'sd*' | sort | xargs -r readlink | awk 'match($0, /^\.\.\/devices(\/.+)\/host[0-9]+\/target([0-9]+):([0-9]+):([0-9]+)\/[0-9:]+\/block\/([^\/]+)$/, m) { if (m[1] ~ /\/usb[0-9]*\//) { print "(Device " m[5] " is not an ATA device, but a USB device [e. g. a pen drive])"; next } id = ""; f = "/sys/devices" m[1] "/host" m[2] "/scsi_host/host" m[2] "/unique_id"; getline id < f; close(f); print m[5] ": ata" id "." m[3] m[4] }' '';

@@ -331,6 +331,9 @@
                           claudeFirstReplies = lib.mkOption {
                             type = lib.types.attrsOf (lib.types.attrsOf lib.types.str);
                           };
+                          naturalBehaviors = lib.mkOption {
+                            type = lib.types.attrsOf (lib.types.attrsOf lib.types.bool);
+                          };
                         };
                       }
                     ]
