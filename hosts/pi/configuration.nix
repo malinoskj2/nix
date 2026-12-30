@@ -1,4 +1,9 @@
-{ inputs, pkgs, ... }:
+{
+  inputs,
+  lib,
+  pkgs,
+  ...
+}:
 {
   imports = [
     inputs.nixos-hardware.nixosModules.raspberry-pi-4
@@ -7,6 +12,7 @@
     ../common/optional/docker.nix
     # Only nh's store cleanup applies here, since pi has no checkout at nh's flake path.
     ../common/optional/nh.nix
+    ../common/optional/openssh-hardening.nix
     ../common/optional/server-tools.nix
 
     ./hardware.nix
@@ -27,13 +33,12 @@
 
   users.users.pi = {
     isNormalUser = true;
+    openssh.authorizedKeys.keys = lib.splitString "\n" (lib.fileContents ../common/users/jesse/ssh.pub);
     extraGroups = [
       "docker"
       "wheel"
     ];
   };
-
-  services.openssh.enable = true;
 
   environment.systemPackages = with pkgs; [
     hdparm

@@ -2,22 +2,28 @@
   # Samba passwords are not declarative; set them with `smbpasswd -a <user>` on the host.
   services.samba = {
     enable = true;
-    openFirewall = true;
+    nmbd.enable = false;
     settings = {
       global = {
+        "disable netbios" = "yes";
         "hosts allow" = "192.168.1. 127.0.0.1 localhost";
-        "hosts deny" = "0.0.0.0/0";
-        "map to guest" = "bad user";
-        "netbios name" = "smbnix";
-        "server string" = "smbnix";
+        "hosts deny" = "ALL";
+        "load printers" = "no";
+        "map to guest" = "never";
+        "restrict anonymous" = "2";
+        "server min protocol" = "SMB3";
+        "server string" = "pi";
+        "smb ports" = "445";
       };
       public = {
         "create mask" = "0644";
-        "force user" = "pi";
-        "guest ok" = "yes";
+        "directory mask" = "0755";
         path = "/media";
         "read only" = "no";
+        "valid users" = "pi";
       };
     };
   };
+
+  networking.firewall.interfaces.eth0.allowedTCPPorts = [ 445 ];
 }

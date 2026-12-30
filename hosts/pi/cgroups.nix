@@ -5,8 +5,6 @@
   ];
 
   systemd.settings.Manager = {
-    DefaultBlockIOAccounting = true;
-    DefaultCPUAccounting = true;
     DefaultMemoryAccounting = true;
     DefaultTasksAccounting = true;
   };

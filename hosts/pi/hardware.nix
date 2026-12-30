@@ -8,8 +8,6 @@ in
 {
   nixpkgs.hostPlatform = "aarch64-linux";
 
-  boot.kernelModules = [ "iwlwifi" ];
-
   fileSystems = {
     "/" = mkDisk "pi-root" "ext4";
     "/boot" = mkDisk "pi-boot" "vfat";
