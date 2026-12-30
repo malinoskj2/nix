@@ -180,6 +180,7 @@
           "git-repo-guard"
           "safe-git"
           "goose"
+          "google-flow-usage"
           "h1-reports"
           "host-switch"
           "htop-vim-navigation"

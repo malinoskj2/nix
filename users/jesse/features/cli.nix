@@ -10,6 +10,7 @@
   home.packages = with pkgs; [
     ai-usage
     git-open-branch
+    google-flow-usage
     markdown-to-pdf
     pubip
 
