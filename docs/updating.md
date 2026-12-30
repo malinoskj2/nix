@@ -478,6 +478,20 @@ Treat a bump as a hardware change and test it on the device.
   a deployment. A requested model alone cannot establish which provider ran.
   Local ACP question cards cancel for workers so they can ask the
   coordinator through Orca. Approval cards still require their normal decision.
+
+  Before upgrading to [OpenCode 2.7](https://github.com/anomalyco/opencode/releases/tag/v2.7.0),
+  check custom agents and prompts for standalone `webfetch` calls. Move them
+  to `fetch()` inside `execute` and keep URL rules under `webfetch`. Explore
+  now allows `execute` by default. Leave it denied for agents restricted to
+  file reads.
+
+  Code Mode can now control other sessions through `opencode://`. Neither
+  `shell` rules nor `experimental.opencode_api = false` block this path.
+  The host and sandbox deny `opencode_api` by default. Keep the sandbox
+  denial after its wildcard allow, which otherwise overrides Plan's denial.
+  Review any agent-specific exceptions by method and path, such as
+  `POST /api/session`. Requests targeting another directory also check
+  `external_directory`.
 - **Antigravity CLI.** [`pkgs/antigravity-cli/`](../pkgs/antigravity-cli)
   builds the `agy` release it names on `pkgs.unstable`'s derivation, with its
   self-updater off. To move it, read the version from

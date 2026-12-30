@@ -59,6 +59,14 @@ in
     # The package starts llama-swap per session and adds the local provider; qwen-opencode's own config hides Venice.
     settings = {
       update = "disable";
+      # Code Mode can control other sessions independently of shell permissions.
+      permissions = [
+        {
+          action = "opencode_api";
+          resource = "*";
+          effect = "deny";
+        }
+      ];
       mcp.servers = web.opencode;
       providers.venice-e2ee = veniceE2ee.opencode "{file:${veniceKey}}";
       providers.venice = {

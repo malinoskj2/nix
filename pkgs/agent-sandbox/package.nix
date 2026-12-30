@@ -383,6 +383,12 @@ let
           resource = "*";
           effect = "allow";
         }
+        # The wildcard would override the host's denial and Plan's built-in rule.
+        {
+          action = "opencode_api";
+          resource = "*";
+          effect = "deny";
+        }
       ];
       # Never the real key: the egress proxy replaces this header for api.venice.ai.
       providers = {
