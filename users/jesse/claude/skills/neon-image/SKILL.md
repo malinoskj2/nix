@@ -1,6 +1,6 @@
 ---
 name: neon-image
-description: Generate or edit raster images with Gemini 4 Neon through Antigravity (agy) and its built-in image tool. The default whenever a task needs a raster or visually complex image that can't reasonably be hand-written as SVG, CSS or code, such as illustrations, photos, realistic or painterly art, detailed icons, logos with texture, sprites, textures, backgrounds, hero images, mockups, concept art, reference images for 3D, or edits to an existing image. Don't use it for charts, diagrams, simple geometric SVG, screenshots or UI you can build in code.
+description: Generate or edit raster images with Gemini 4 Neon through Antigravity (agy) only when Jesse explicitly requests Neon or this image tool in the current request.
 ---
 
 # Neon image generation

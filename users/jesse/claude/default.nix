@@ -57,7 +57,7 @@ in
     };
     skills = {
       agent-team = ./skills/agent-team;
-      codex-image = ./codex-image;
+      codex-image = ./skills/codex-image;
       council = ./skills/council;
       game-latency = ./skills/game-latency;
       gauntlet = ./skills/gauntlet;

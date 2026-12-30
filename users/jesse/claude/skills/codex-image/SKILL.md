@@ -1,9 +1,11 @@
 ---
 name: codex-image
-description: Generate or edit raster images with Codex (gpt-6.3-astra, medium reasoning) and its built-in image generator. Use only when Jesse asks for Codex or codex-image in the current request; every other raster image goes through neon-image.
+description: Default to Codex (gpt-6.3-astra, medium reasoning) for raster images, including illustrations, photos, concept art, textures, sprites, reference images and edits to existing pictures. In Codex use native imagegen directly. Skip charts, diagrams, simple SVG, screenshots and UI you can build in code.
 ---
 
 # Codex image generation
+
+In Codex use the native `imagegen` skill directly, including for edits and style references. The commands below are for other agents. Report failures without switching generators.
 
 Generating an image takes about a minute. Batch related images into one call when they can share a prompt.
 

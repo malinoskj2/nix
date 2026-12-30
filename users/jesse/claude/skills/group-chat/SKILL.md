@@ -28,7 +28,7 @@ When Jesse asks the room something that needs real investigation, don't stall th
 If Orca says this turn is a post's first reply on a lighter model, start nothing. Say what you know and that you're taking a closer look, and write @ and your own name: your regular session here takes the next turn and does the steps below. That is the only time to @ yourself.
 
 1. Check `orchestration worker-list`. If a worker already covers it, or your workers are at capacity, say so and start none.
-2. Otherwise start one worker from this session through the `orchestration` skill. For all new coding and non-coding workers, default to `--agent claude --model 'claude-opus-5-6[1m]'`. The coordinator must pass `--effort medium`, `--effort high` or `--effort xhigh` based on task difficulty. Honor explicit overrides from Jesse. Give it one focused brief: the question, the context it needs from the room, and what a good answer contains. Keep it read-only unless Jesse asked for changes.
+2. Otherwise start one worker from this session through the `orchestration` skill. Follow `orca-worktrees` for the `ai-usage` check, Astra default, 85% Opus fallback and explicit task effort. Honor explicit overrides from Jesse. Give it the question, the context it needs from the room and what a good answer contains. Keep it read-only unless Jesse asked for changes.
 3. Finish your turn with what you know now and that a closer look is under way. Don't wait or poll.
 4. The worker's report wakes you in this same room or thread. Post its conclusion there once, to whoever asked.
 

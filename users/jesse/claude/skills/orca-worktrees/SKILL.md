@@ -14,12 +14,18 @@ description: Place, launch and close out Orca worktrees and the worker agents in
 ## Launching workers
 
 - Use the `orchestration` skill when workers report back, and `orca-cli` for a handoff with nothing expected back. Load the session CLI's version-matched guide and its child-worktree placement reference first, and let Orca create and launch the workspaces.
-- For all new coding and non-coding workers, default to `--agent claude --model 'claude-opus-5-6[1m]'`. The coordinator must pass `--effort medium`, `--effort high` or `--effort xhigh` based on task difficulty. This applies across coordinating harnesses unless I or the task specify another agent, model or effort.
+- Follow the shared Worktrees rule across harnesses. Unless Jesse overrides it, check `ai-usage` before launches, on work wakes and at checkpoints. Use `--agent codex --model gpt-6.3-astra` by default and `--agent claude --model 'claude-opus-5-6[1m]'` when any Codex window shows 85% used or more. If Codex usage is unavailable, report it and retain the last known routing decision. Never infer a reset from missing data.
 - For OpenCode workers, create the workspace first and use `--agent opencode --model local-basalt/qwen4-35b-a3b-aktor-12g` there unless I name another provider/model. The `opencode2` chat alias can lose a worker's model on older Orca releases. Check the effective session model and the provider on the first assistant message when available. A missing or different selection is a blocker. Never retry without a model.
 - In a dispatched worker, ask through `orchestration ask` and end the turn. A cancelled local question or failed delivery grants no permission. Escalate delivery failures to the coordinator.
-- Pass an explicit child model and state it in the spec, even when defaults are inherited.
-- Independent top-level cards use the same defaults, with agent, model and effort passed explicitly. For other harnesses a task names, inherit the active model and effort when the harness matches, otherwise use its configured defaults.
+- Pass the agent, model and task effort explicitly for each worker, including workers on independent top-level cards. State the model in the spec. Choose `--effort medium` for routine tasks, `--effort high` for complex tasks and `--effort xhigh` for difficult tasks.
+- For other harnesses a task names, inherit the active model and effort when the harness matches, otherwise use its configured defaults.
 - Check every worker has an Orca-managed agent session attached to its card, so I can follow it. If Orca can't launch a worker, report it; never substitute an internal subagent silently.
+
+## Handing active Astra work to Opus
+
+1. Ask each affected worker to finish its current safe step, save progress and record the branch, changes, checks, running jobs, remaining work and outstanding approvals. Keep explicit worker choices, pauses and approval boundaries intact.
+2. Follow the session's `orchestration` recovery guide. Confirm the worker for that exact Dispatch has stopped before starting a replacement. A stop request, silence or abandonment alone cannot confirm exit. If the stop is uncertain, report that handoff as blocked and continue unrelated work.
+3. Continue unfinished work in the original Run and Task on the same existing worktree. Pass the checkpoint, Opus model and task effort explicitly. Verify the new session before continuing.
 
 ## Placement
 
