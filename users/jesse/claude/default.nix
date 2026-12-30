@@ -103,9 +103,9 @@ in
     rules = shared.claudeRules;
 
     settings = {
-      model = "claude-opus-5-5[1m]";
+      model = "claude-opus-5-6[1m]";
       effortLevel = "high";
-      modelSettings.claude-opus-5-5.effortLevel = "high";
+      modelSettings.claude-opus-5-6.effortLevel = "high";
       theme = "dark";
       skipDangerousModePermissionPrompt = true;
       inputNeededNotifEnabled = true;
