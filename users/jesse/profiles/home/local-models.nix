@@ -19,7 +19,7 @@ in
         "nfs"
         "nfs4"
       ];
-      source = "192.168.1.200:/media/models";
+      source = osConfig.fileSystems."/mnt/media-models".device;
     };
     # The media host's drive also takes its media downloads.
     storeReserves.media = 1024;

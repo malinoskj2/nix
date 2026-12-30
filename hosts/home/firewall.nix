@@ -1,6 +1,6 @@
 { config, lib, ... }:
 let
-  lan = "192.168.1.0/24";
+  lan = (import ../common/lan.nix).subnet;
   linkLocal = "fe80::/10";
   # Both sandbox launchers allocate fallback ports from 18080. Stable slots
   # occupy 19000–20999 by default.

@@ -76,7 +76,7 @@ in
         "certificates.trustedservices.intel.com:443"
         "nras.attestation.nvidia.com:443"
       ];
-      allowPrivate = [ "192.168.1.200:18765" ]; # Media host HTTP
+      allowPrivate = [ "${(import ../common/lan.nix).media.address}:18765" ]; # Media host HTTP
       # The media-gallery hub, and services the host runs in the LAN preview range, such as test fixtures.
       hostPorts = [
         8070

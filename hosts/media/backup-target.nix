@@ -16,11 +16,12 @@ let
   tlsCert = "${stateDir}/tls.crt";
   tlsKey = "${stateDir}/tls.key";
   pruneKeyFile = "/secret/restic-home-prune.password";
-  address = "192.168.1.200";
+  lan = import ../common/lan.nix;
+  inherit (lan.media) address;
   port = 8470;
   maxSize = 300 * 1000 * 1000 * 1000;
-  lanInterface = "enp4s0";
-  client = "192.168.1.131";
+  lanInterface = lan.media.interface;
+  client = lan.home.address;
   rule = "-i ${lanInterface} -s ${client} -d ${address} -p tcp --dport ${toString port} -j nixos-fw-accept";
   systemctl = lib.getExe' config.systemd.package "systemctl";
 

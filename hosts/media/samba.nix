@@ -1,8 +1,9 @@
 { pkgs, ... }:
 let
-  lanInterface = "enp4s0";
-  lanAddress = "192.168.1.200";
-  lanSubnet = "192.168.1.0/24";
+  lan = import ../common/lan.nix;
+  lanInterface = lan.media.interface;
+  lanAddress = lan.media.address;
+  lanSubnet = lan.subnet;
   smbRule = "-i ${lanInterface} -s ${lanSubnet} -p tcp --dport 445 -j nixos-fw-accept";
 in
 {

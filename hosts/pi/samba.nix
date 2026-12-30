@@ -6,7 +6,7 @@
     settings = {
       global = {
         "disable netbios" = "yes";
-        "hosts allow" = "192.168.1. 127.0.0.1 localhost";
+        "hosts allow" = "${(import ../common/lan.nix).subnet} 127.0.0.1 localhost";
         "hosts deny" = "ALL";
         "load printers" = "no";
         "map to guest" = "never";

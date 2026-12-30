@@ -1,9 +1,10 @@
 { lib, ... }:
 let
+  lan = import ../common/lan.nix;
   # Mounted on first access, so boot never waits for the media host.
   # The shares accept writes, so mounted clients retry through server outages.
   share = export: {
-    device = "192.168.1.200:${export}";
+    device = "${lan.media.address}:${export}";
     fsType = "nfs";
     options = [
       "nfsvers=4.2"

@@ -6,7 +6,7 @@
 }:
 let
   home = "/home/jesse";
-  repository = "rest:https://192.168.1.200:8470/home/";
+  repository = "rest:https://${(import ../common/lan.nix).media.address}:8470/home/";
   passwordFile = config.secrets.host.restic-home-password.path;
   restEnvFile = config.secrets.host.restic-home-rest.path;
   # media's self-signed rest-server certificate, pinned as the only trusted root.

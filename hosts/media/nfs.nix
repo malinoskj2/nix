@@ -1,7 +1,8 @@
 { config, ... }:
 let
-  lanInterface = "enp4s0";
-  client = "192.168.1.131";
+  lan = import ../common/lan.nix;
+  lanInterface = lan.media.interface;
+  client = lan.home.address;
   nfsRule = "-i ${lanInterface} -s ${client} -p tcp --dport 2049 -j nixos-fw-accept";
   options = "rw,sync,no_subtree_check,root_squash,sec=sys";
   # Map all client users to jesse so server-side permissions apply regardless of client UID.

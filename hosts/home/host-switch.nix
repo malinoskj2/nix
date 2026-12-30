@@ -6,7 +6,7 @@
 }:
 let
   cfg = config.services.hostSwitch;
-  repo = "/home/jesse/nix";
+  repo = config.programs.nh.flake;
   dir = "/run/host-switch";
   stateDir = "/var/lib/host-switch";
   # No sandbox mounts anything under /var/lib, so only the host can write this copy.
