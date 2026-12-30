@@ -58,23 +58,15 @@ in
       Install.WantedBy = [ "default.target" ];
     };
 
-    programs.claude-code.mcpServers.discord-context = {
-      type = "http";
+    agentTools.mcpServers.discord-context = {
       inherit url;
-    };
-    programs.codex.settings.mcp_servers.discord-context = {
-      inherit url;
-      startup_timeout_sec = 10;
-      tool_timeout_sec = 180;
-    };
-    programs.opencode.settings.mcp.servers.discord-context = {
-      type = "remote";
-      inherit url;
-      oauth = false;
-      timeout = {
-        startup = 10000;
-        execution = 180000;
-      };
+      startupTimeout = 10;
+      toolTimeout = 180;
+      programs = [
+        "claude"
+        "codex"
+        "opencode"
+      ];
     };
   };
 }

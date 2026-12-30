@@ -1,16 +1,12 @@
 {
+  agentMcpClients,
+  agentShared,
   config,
   lib,
-  osConfig,
   pkgs,
   ...
 }:
 let
-  shared = import ../agent-shared.nix {
-    inherit lib;
-    isHome = (osConfig.networking.hostName or null) == "home";
-    extraRules = config.agentInstructions.extraRules or { };
-  };
   tomlFormat = pkgs.formats.toml { };
   claudeAgents = ../claude/agents;
   agents = {
@@ -125,7 +121,7 @@ in
         codex
       ];
     };
-    skills = shared.skillSet;
+    skills = agentShared.skillSet // config.agentTools.skills;
     settings =
       modelSettings
       // {
@@ -135,9 +131,10 @@ in
         tui.alternate_screen = "never";
         sandbox_mode = "danger-full-access";
         approval_policy = "never";
+        mcp_servers = agentMcpClients.codex config.agentTools.mcpServers;
       }
       // pstackSettings;
-    context = shared.context + ''
+    context = agentShared.context + ''
 
       # Codex
 

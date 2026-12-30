@@ -7,14 +7,7 @@
   writeShellScriptBin,
 }:
 let
-  inherit (callPackage ./settings.nix { }) stdio codex opencode;
-  configured = lib.unique (
-    [
-      stdio.nixos.command
-      codex.nixos.command
-    ]
-    ++ opencode.nixos.command
-  );
+  inherit ((callPackage ./settings.nix { }).mcpServers.nixos) command;
 in
 runCommand "nixos-mcp-test"
   {
@@ -28,6 +21,6 @@ runCommand "nixos-mcp-test"
   }
   ''
     export HOME=$TMPDIR FASTMCP_CHECK_FOR_UPDATES=off
-    node ${./test.mjs} ${lib.getExe mcp-nixos} ${lib.escapeShellArgs configured}
+    node ${./test.mjs} ${lib.getExe mcp-nixos} ${lib.escapeShellArg command}
     touch $out
   ''

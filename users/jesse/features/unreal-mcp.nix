@@ -3,30 +3,22 @@ let
   unrealMcp = import ../../../pkgs/agent-sandbox/unreal-mcp.nix;
 in
 {
-  programs.claude-code.mcpServers.unreal-mcp = {
-    type = "http";
+  # The editor's server is usually not running, so only Claude Code, which connects quietly, has
+  # it on by default.
+  agentTools.mcpServers.unreal-mcp = {
     inherit (unrealMcp) url;
-  };
-  programs.codex.settings.mcp_servers.unreal-mcp = {
-    enabled = false;
-    inherit (unrealMcp) url;
-    startup_timeout_sec = 30;
-    tool_timeout_sec = 120;
+    toolTimeout = 120;
+    overrides = {
+      codex = {
+        enabled = false;
+        startup_timeout_sec = 30;
+      };
+      opencode.disabled = true;
+      antigravity.disabled = true;
+    };
   };
   home.file.".codex/unreal.config.toml".text = ''
     [mcp_servers.unreal-mcp]
     enabled = true
   '';
-  programs.opencode.settings.mcp.servers.unreal-mcp = {
-    type = "remote";
-    disabled = true;
-    inherit (unrealMcp) url;
-    oauth = false;
-    timeout.execution = 120000;
-  };
-  programs.antigravity.mcpServers.unreal-mcp = {
-    disabled = true;
-    serverUrl = unrealMcp.url;
-    timeoutSeconds = 120;
-  };
 }

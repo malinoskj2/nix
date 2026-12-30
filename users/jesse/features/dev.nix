@@ -46,18 +46,17 @@ in
     PLAYWRIGHT_SKIP_VALIDATE_HOST_REQUIREMENTS = "true";
   };
 
-  programs.claude-code.mcpServers.playwright = {
-    command = playwrightMcp;
-  };
-  programs.claude-code.mcpServers.signup = {
-    command = signupMcp;
-  };
-  programs.opencode.settings.mcp.servers.signup = {
-    type = "local";
-    command = [ signupMcp ];
-  };
-  programs.opencode.settings.mcp.servers.playwright = {
-    type = "local";
-    command = [ playwrightMcp ];
-  };
+  agentTools.mcpServers =
+    lib.mapAttrs
+      (_: command: {
+        inherit command;
+        programs = [
+          "claude"
+          "opencode"
+        ];
+      })
+      {
+        playwright = playwrightMcp;
+        signup = signupMcp;
+      };
 }

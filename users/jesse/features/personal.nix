@@ -1,7 +1,4 @@
 { pkgs, ... }:
-let
-  reMcp = pkgs.callPackage ../../../pkgs/re-toolkit/mcp.nix { };
-in
 {
   # jesse's own machine (home) only, never the work Mac's VM: the Discord bridge and
   # sentiment shield, Antigravity and Unreal MCP, 3D, research, reverse-engineering
@@ -43,14 +40,13 @@ in
     smartmontools
   ];
 
-  programs.antigravity.mcpServers = reMcp.antigravity;
-  programs.claude-code.mcpServers = reMcp.claude;
-  programs.codex.settings.mcp_servers = reMcp.codex;
-  programs.opencode.settings.mcp.servers = reMcp.opencode;
+  agentTools = {
+    inherit (pkgs.callPackage ../../../pkgs/re-toolkit/mcp.nix { }) mcpServers;
+    skills.reverse-engineer-anything = pkgs.rea.skill;
+  };
 
-  programs.claude-code.skills.reverse-engineer-anything = pkgs.rea.skill;
-  programs.codex.skills.reverse-engineer-anything = pkgs.rea.skill;
-  programs.opencode.skills.reverse-engineer-anything = pkgs.rea.skill;
-
-  agentInstructions.extraRules.reverse-engineering = ../claude/rules/reverse-engineering.md;
+  agentInstructions = {
+    personal = true;
+    extraRules.reverse-engineering = ../claude/rules/reverse-engineering.md;
+  };
 }

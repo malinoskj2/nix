@@ -96,8 +96,5 @@ in
 {
   home.packages = artcraft.packages;
 
-  programs.claude-code.mcpServers = servers;
-  programs.codex.settings.mcp_servers = servers;
-  programs.opencode.settings.mcp.servers = artcraft.toOpenCode servers;
-  programs.antigravity.mcpServers = servers;
+  agentTools.mcpServers = servers;
 }

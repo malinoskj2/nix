@@ -1,4 +1,6 @@
 {
+  agentMcpClients,
+  agentShared,
   config,
   lib,
   osConfig,
@@ -6,20 +8,16 @@
   ...
 }:
 let
-  shared = import ./agent-shared.nix {
-    inherit lib;
-    isHome = (osConfig.networking.hostName or null) == "home";
-    extraRules = config.agentInstructions.extraRules or { };
-  };
   veniceKey = osConfig.secrets.host.venice-api-key.path;
   veniceE2ee = import ../../pkgs/venice-e2ee/settings.nix;
-  web = pkgs.callPackage ../../pkgs/web-mcp/settings.nix { };
   model = name: context: output: {
     name = "Venice · ${name}";
     limit = { inherit context output; };
   };
 in
 {
+  agentTools = { inherit (pkgs.callPackage ../../pkgs/web-mcp/settings.nix { }) mcpServers; };
+
   # Orca's opencode2 agent and its OpenCode 2 session rows run this name.
   home.packages = [
     (pkgs.runCommand "opencode2" { } ''
@@ -53,8 +51,8 @@ in
   programs.opencode = {
     enable = true;
     package = pkgs.qwen-prompt.opencode;
-    inherit (shared) context;
-    skills = shared.skillSet;
+    inherit (agentShared) context;
+    skills = agentShared.skillSet // config.agentTools.skills;
 
     # The package starts llama-swap per session and adds the local provider; qwen-opencode's own config hides Venice.
     settings = {
@@ -67,7 +65,7 @@ in
           effect = "deny";
         }
       ];
-      mcp.servers = web.opencode;
+      mcp.servers = agentMcpClients.opencode config.agentTools.mcpServers;
       providers.venice-e2ee = veniceE2ee.opencode "{file:${veniceKey}}";
       providers.venice = {
         # A missing file reads as an empty key: OpenCode still starts, and Venice requests fail as unauthenticated.

@@ -204,7 +204,6 @@ assert lib.assertOneOf "agent-sandbox variant" variant [
 
 let
   full = variant == "home";
-  arxiv = callPackage ../arxiv-mcp-server/settings.nix { };
   artcraft = callPackage ./artcraft.nix { };
   dory = import ../dory2/settings.nix;
   inherit (stdenv.hostPlatform) isx86_64;
@@ -214,11 +213,31 @@ let
   nodeTools = callPackage ./node/package.nix { };
   unreal = callPackage ./unreal.nix { inherit nodeTools; };
   unrealMcp = import ./unreal-mcp.nix;
-  nixosMcp = callPackage ../mcp-nixos/settings.nix { };
-  webMcp = callPackage ../web-mcp/settings.nix { };
-  boostMcp = callPackage ../laravel-boost-mcp/settings.nix { };
-  reMcp = callPackage ../re-toolkit/mcp.nix { codexEnvVars = [ "REA_BROWSER_NO_SANDBOX" ]; };
-  scultaMcp = callPackage ../sculta-engines/mcp.nix { };
+  mcpClients = import ../agent-mcp-clients.nix { inherit lib; };
+  mcpServers =
+    lib.mapAttrs
+      (_: command: {
+        inherit command;
+        programs = [
+          "claude"
+          "opencode"
+        ];
+      })
+      {
+        signup = lazySignupMcp;
+        playwright = lazyPlaywrightMcp;
+      }
+    // (callPackage ../web-mcp/settings.nix { }).mcpServers
+    // lib.optionalAttrs full (
+      lib.mergeAttrsList [
+        artcraft.stdio
+        (callPackage ../arxiv-mcp-server/settings.nix { }).mcpServers
+        (callPackage ../laravel-boost-mcp/settings.nix { }).mcpServers
+        (callPackage ../mcp-nixos/settings.nix { }).mcpServers
+        (callPackage ../re-toolkit/mcp.nix { codexEnvVars = [ "REA_BROWSER_NO_SANDBOX" ]; }).mcpServers
+        (callPackage ../sculta-engines/mcp.nix { }).mcpServers
+      ]
+    );
   # CUDA builds enable Cycles' CUDA and OptiX devices.
   blender' = pkgsWithCuda.blender;
 
@@ -325,18 +344,9 @@ let
       manifest = writeText "plugin.json" (builtins.toJSON { name = "agent-sandbox"; });
       mcp = writeText "mcp.json" (
         builtins.toJSON {
-          mcpServers = {
-            signup.command = lazySignupMcp;
-            playwright.command = lazyPlaywrightMcp;
-          }
-          // lib.optionalAttrs full (
-            arxiv.stdio
-            // artcraft.stdio
-            // nixosMcp.stdio
-            // reMcp.claude
-            // scultaMcp.claude
-            // boostMcp.stdio
-            // {
+          mcpServers =
+            mcpClients.claude mcpServers
+            // lib.optionalAttrs full {
               # Quiet and lazy: the editor's server is usually not running.
               unreal-mcp = {
                 command = lib.getExe mcpLazyHttp;
@@ -347,8 +357,7 @@ let
                   unrealMcp.url
                 ];
               };
-            }
-          );
+            };
         }
       );
     in
@@ -401,14 +410,6 @@ let
         inherit (dory.opencode.providers) local-dory;
       };
       mcp.servers = {
-        signup = {
-          type = "local";
-          command = [ lazySignupMcp ];
-        };
-        playwright = {
-          type = "local";
-          command = [ lazyPlaywrightMcp ];
-        };
         unreal-mcp = {
           type = "remote";
           disabled = true;
@@ -417,17 +418,7 @@ let
           timeout.execution = 120000;
         };
       }
-      // webMcp.opencode
-      // lib.optionalAttrs full (
-        lib.mergeAttrsList [
-          arxiv.opencode
-          nixosMcp.opencode
-          reMcp.opencode
-          scultaMcp.opencode
-          boostMcp.opencode
-        ]
-      )
-      // artcraft.toOpenCode artcraft.stdio;
+      // mcpClients.opencode (mcpServers // artcraft.stdio);
     }
   );
 
@@ -435,26 +426,15 @@ let
   # changes never reach it. MCP servers go in as -c overrides, which apply on every launch.
   codexMcpOverrides = lib.optionals full (
     lib.concatLists (
-      lib.mapAttrsToList
-        (
-          server: settings:
-          lib.concatLists (
-            lib.mapAttrsToList (name: value: [
-              "-c"
-              "mcp_servers.${server}.${name}=${builtins.toJSON value}"
-            ]) settings
-          )
+      lib.mapAttrsToList (
+        server: settings:
+        lib.concatLists (
+          lib.mapAttrsToList (name: value: [
+            "-c"
+            "mcp_servers.${server}.${name}=${builtins.toJSON value}"
+          ]) settings
         )
-        (
-          lib.mergeAttrsList [
-            arxiv.codex
-            artcraft.stdio
-            nixosMcp.codex
-            reMcp.codex
-            scultaMcp.codex
-            boostMcp.codex
-          ]
-        )
+      ) (mcpClients.codex mcpServers)
     )
   );
 
@@ -920,12 +900,7 @@ let
     runtimeEnv = lib.optionalAttrs full {
       AGENT_SANDBOX_ANTIGRAVITY_MCP = writeText "antigravity-mcp.json" (
         builtins.toJSON {
-          mcpServers = lib.mergeAttrsList [
-            artcraft.stdio
-            nixosMcp.stdio
-            reMcp.antigravity
-            boostMcp.stdio
-          ];
+          mcpServers = mcpClients.antigravity mcpServers;
         }
       );
       AGENT_SANDBOX_VENICE_E2EE = lib.getExe venice-e2ee;

@@ -60,30 +60,27 @@ let
     '';
   });
 
-  # Claude Code and Codex defer MCP tool definitions behind tool search, so they get REA's full
-  # catalog of about 290 tools and 460 KB.
-  reaFull = reaServer "full";
-  # OpenCode sends every definition with each request; hot-cold advertises five tools and loads
-  # the rest through discover_tools.
-  reaHotCold = reaServer "hot-cold";
+  # Antigravity has no tool search, so it gets only the one compact server.
+  programs = [
+    "claude"
+    "codex"
+    "opencode"
+  ];
 in
 {
-  antigravity.zword.command = zwordServer;
-
-  claude = {
-    rea.command = reaFull;
-    ghidra.command = ghidra;
-    radare2.command = radare2;
-    zword.command = zwordServer;
-  };
-
-  # REA asks for its 330-second cold Ghidra start plus 120 seconds of headroom per call.
-  codex = {
+  mcpServers = {
     rea = {
-      command = reaFull;
-      startup_timeout_sec = 30;
-      tool_timeout_sec = 450;
-      env_vars = [
+      # Claude Code and Codex defer MCP tool definitions behind tool search, so they get REA's full
+      # catalog of about 290 tools and 460 KB.
+      command = reaServer "full";
+      # OpenCode sends every definition with each request; hot-cold advertises five tools and loads
+      # the rest through discover_tools.
+      overrides.opencode.command = [ (reaServer "hot-cold") ];
+      inherit programs;
+      startupTimeout = 30;
+      # REA asks for its 330-second cold Ghidra start plus 120 seconds of headroom per call.
+      toolTimeout = 450;
+      envVars = [
         "HTTP_PROXY"
         "HTTPS_PROXY"
         "ALL_PROXY"
@@ -96,37 +93,14 @@ in
     };
     ghidra = {
       command = ghidra;
-      startup_timeout_sec = 30;
-      tool_timeout_sec = 300;
-    };
-    radare2.command = radare2;
-    zword.command = zwordServer;
-  };
-
-  opencode = {
-    rea = {
-      type = "local";
-      command = [ reaHotCold ];
-      timeout = {
-        startup = 30000;
-        execution = 450000;
-      };
-    };
-    ghidra = {
-      type = "local";
-      command = [ ghidra ];
-      timeout = {
-        startup = 30000;
-        execution = 300000;
-      };
+      inherit programs;
+      startupTimeout = 30;
+      toolTimeout = 300;
     };
     radare2 = {
-      type = "local";
-      command = [ radare2 ];
+      command = radare2;
+      inherit programs;
     };
-    zword = {
-      type = "local";
-      command = [ zwordServer ];
-    };
+    zword.command = zwordServer;
   };
 }

@@ -3,19 +3,20 @@
   lib,
   mcp-lazy,
 }:
-let
-  command = lib.getExe (
-    mcp-lazy.wrap {
-      name = "arxiv-mcp";
-      command = lib.getExe arxiv-mcp-server;
-    }
-  );
-in
 {
-  stdio.arxiv = { inherit command; };
-  codex.arxiv = {
-    inherit command;
-    env_vars = [
+  mcpServers.arxiv = {
+    command = lib.getExe (
+      mcp-lazy.wrap {
+        name = "arxiv-mcp";
+        command = lib.getExe arxiv-mcp-server;
+      }
+    );
+    programs = [
+      "claude"
+      "codex"
+      "opencode"
+    ];
+    envVars = [
       "XDG_DATA_HOME"
       "HTTP_PROXY"
       "HTTPS_PROXY"
@@ -23,9 +24,5 @@ in
       "SSL_CERT_FILE"
       "REQUESTS_CA_BUNDLE"
     ];
-  };
-  opencode.arxiv = {
-    type = "local";
-    command = [ command ];
   };
 }

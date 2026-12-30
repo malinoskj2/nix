@@ -1,20 +1,17 @@
 {
+  agentMcpClients,
+  agentShared,
   config,
   lib,
-  osConfig,
   pkgs,
   ...
 }:
 let
-  shared = import ../agent-shared.nix {
-    inherit lib;
-    isHome = (osConfig.networking.hostName or null) == "home";
-    extraRules = config.agentInstructions.extraRules or { };
-  };
   home = config.home.homeDirectory;
   json = pkgs.formats.json { };
+  mcpServers = agentMcpClients.antigravity config.agentTools.mcpServers;
   mcpConfig = json.generate "antigravity-mcp-config.json" {
-    mcpServers = config.programs.antigravity.mcpServers;
+    inherit mcpServers;
   };
   settings = json.generate "antigravity-settings.json" {
     toolPermission = "always-proceed";
@@ -36,29 +33,26 @@ let
   mergeJson = pkgs.callPackage ./merge-json.nix { };
 in
 {
-  options.programs.antigravity.mcpServers = lib.mkOption {
-    inherit (json) type;
-    default = { };
-    description = "MCP servers merged into Antigravity's global mcp_config.json.";
-  };
+  home.packages = [ pkgs.antigravity-cli ];
 
-  config.home.packages = [ pkgs.antigravity-cli ];
-
-  config.home.file = {
-    ".gemini/GEMINI.md".text = shared.baseContext;
+  home.file = {
+    ".gemini/GEMINI.md".text = agentShared.baseContext;
     ".gemini/config/skills" = {
-      source = shared.skills;
+      source = agentShared.skills;
       recursive = true;
     };
   }
+  // lib.mapAttrs' (
+    name: source: lib.nameValuePair ".gemini/config/skills/${name}" { inherit source; }
+  ) config.agentTools.skills
   // lib.mapAttrs' (
     name: text:
     lib.nameValuePair ".gemini/config/rules/${name}.md" {
       inherit text;
     }
-  ) shared.antigravityRules;
+  ) agentShared.antigravityRules;
 
-  config.home.activation.antigravitySettings = lib.hm.dag.entryAfter [ "linkGeneration" ] (
+  home.activation.antigravitySettings = lib.hm.dag.entryAfter [ "linkGeneration" ] (
     ''
       run ${lib.getExe mergeJson} ${settings} "$HOME/.gemini/antigravity-cli/settings.json"
       # The agent sandbox seeds its settings.json from this one only once.
@@ -67,7 +61,7 @@ in
         run ${lib.getExe mergeJson} ${settings} "$sandboxSettings"
       fi
     ''
-    + lib.optionalString (config.programs.antigravity.mcpServers != { }) ''
+    + lib.optionalString (mcpServers != { }) ''
       run ${lib.getExe mergeJson} ${mcpConfig} "$HOME/.gemini/config/mcp_config.json"
     ''
   );

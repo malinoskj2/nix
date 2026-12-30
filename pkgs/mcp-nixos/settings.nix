@@ -11,20 +11,18 @@ let
   server = writeShellScript "mcp-nixos-without-nix" ''
     PATH=/var/empty exec ${lib.getExe mcp-nixos} "$@"
   '';
-  command = lib.getExe (
-    mcp-lazy.wrap {
-      name = "nixos-mcp";
-      command = toString server;
-      # FastMCP otherwise asks PyPI for a newer release each time the server starts.
-      env.FASTMCP_CHECK_FOR_UPDATES = "off";
-    }
-  );
 in
 {
-  stdio.nixos = { inherit command; };
-  codex.nixos = {
-    inherit command;
-    env_vars = [
+  mcpServers.nixos = {
+    command = lib.getExe (
+      mcp-lazy.wrap {
+        name = "nixos-mcp";
+        command = toString server;
+        # FastMCP otherwise asks PyPI for a newer release each time the server starts.
+        env.FASTMCP_CHECK_FOR_UPDATES = "off";
+      }
+    );
+    envVars = [
       "HTTP_PROXY"
       "HTTPS_PROXY"
       "NO_PROXY"
@@ -32,9 +30,5 @@ in
       "NIX_SSL_CERT_FILE"
       "REQUESTS_CA_BUNDLE"
     ];
-  };
-  opencode.nixos = {
-    type = "local";
-    command = [ command ];
   };
 }

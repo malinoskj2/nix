@@ -1,17 +1,13 @@
 {
+  agentMcpClients,
+  agentShared,
   config,
   lib,
-  osConfig,
   pkgs,
   ...
 }:
 let
   cfg = config.programs.claude-code;
-  isHome = (osConfig.networking.hostName or null) == "home";
-  shared = import ../agent-shared.nix {
-    inherit lib isHome;
-    extraRules = config.agentInstructions.extraRules or { };
-  };
   settingsFile = "${cfg.configDir}/settings.json";
   settingsSource = config.home.file.${settingsFile}.source;
   merge-settings = pkgs.writeShellApplication {
@@ -30,7 +26,9 @@ in
   home.file.${settingsFile}.enable = false;
 
   # Prefer the wrapper that loads the declared MCP plugin over a native install in ~/.local/bin.
-  home.sessionPath = lib.mkIf isHome (lib.mkBefore [ "${cfg.finalPackage}/bin" ]);
+  home.sessionPath = lib.mkIf config.agentInstructions.personal (
+    lib.mkBefore [ "${cfg.finalPackage}/bin" ]
+  );
 
   home.activation.claudeSettings = lib.hm.dag.entryAfter [ "linkGeneration" ] ''
     run mkdir -p ${lib.escapeShellArg cfg.configDir}
@@ -47,7 +45,7 @@ in
   programs.claude-code = {
     enable = true;
     package = pkgs.unstable.claude-code;
-    context = shared.baseContext + "\n" + builtins.readFile ./CLAUDE.md;
+    context = agentShared.baseContext + "\n" + builtins.readFile ./CLAUDE.md;
     agents = {
       laravel-builder = ./agents/laravel-builder.md;
       laravel-orchestrator = ./agents/laravel-orchestrator.md;
@@ -55,52 +53,9 @@ in
       rust-builder = ./agents/rust-builder.md;
       rust-reviewer = ./agents/rust-reviewer.md;
     };
-    skills = {
-      agent-team = ./skills/agent-team;
-      codex-image = ./skills/codex-image;
-      council = ./skills/council;
-      game-latency = ./skills/game-latency;
-      gauntlet = ./skills/gauntlet;
-      group-chat = ./skills/group-chat;
-      h1-reports = ./skills/h1-reports;
-      laravel-build-jesse = ./skills/laravel-build-jesse;
-      laravel-orchestrator = ./skills/laravel-orchestrator;
-      laravel-review-jesse = ./skills/laravel-review-jesse;
-      local-models = ./skills/local-models;
-      media-gallery = ./skills/media-gallery;
-      orca-worktrees = ./skills/orca-worktrees;
-      recommit = ./skills/recommit;
-      reddit-answers = ./skills/reddit-answers;
-      rust-build-jesse = ./skills/rust-build-jesse;
-      rust-design-jesse = ./skills/rust-design-jesse;
-      rust-review-jesse = ./skills/rust-review-jesse;
-      sandbox-tools = ./skills/sandbox-tools;
-      sandbox-wayland-display = ./skills/sandbox-wayland-display;
-      tiktok-search = ./skills/tiktok-search;
-      true-random = ./skills/true-random;
-      ts-build-jesse = ./skills/ts-build-jesse;
-      ts-review-jesse = ./skills/ts-review-jesse;
-      video-download = ./skills/video-download;
-      vue-build-jesse = ./skills/vue-build-jesse;
-      vue-review-jesse = ./skills/vue-review-jesse;
-      youtube-search = ./skills/youtube-search;
-    }
-    // lib.optionalAttrs isHome {
-      agent-github = ./skills/agent-github;
-      agent-mail = ./skills/agent-mail;
-      agent-vault = ./skills/agent-vault;
-      audio-transcribe = ./skills/audio-transcribe;
-      fal = ./skills/fal;
-      game-stream = ./skills/game-stream;
-      neon-image = ./skills/neon-image;
-      night-shift = ./skills/night-shift;
-      nix-land = ./skills/nix-land;
-      qwen-prompt = ./skills/qwen-prompt;
-      qwen-uncensored-prompt = ./skills/qwen-uncensored-prompt;
-      sandbox-games = ./skills/sandbox-games;
-      youtube-video-summary = ./skills/youtube-video-summary;
-    };
-    rules = shared.claudeRules;
+    skills = agentShared.skillSet // config.agentTools.skills;
+    mcpServers = agentMcpClients.claude config.agentTools.mcpServers;
+    rules = agentShared.claudeRules;
 
     settings = {
       model = "claude-opus-5-6[1m]";

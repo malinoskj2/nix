@@ -350,15 +350,11 @@
               let
                 evalProfile =
                   {
-                    hostName,
                     personal ? false,
                     withOpencode ? false,
                   }:
                   evalHomeModules {
-                    extraSpecialArgs.osConfig = {
-                      networking.hostName = hostName;
-                      secrets.host.venice-api-key.path = "/dev/null";
-                    };
+                    extraSpecialArgs.osConfig.secrets.host.venice-api-key.path = "/dev/null";
                     modules = [
                       ../users/jesse/agent-instructions.nix
                       ../users/jesse/claude
@@ -383,15 +379,10 @@
                     ++ lib.optional withOpencode ../users/jesse/opencode.nix;
                   };
                 homeCfg = evalProfile {
-                  hostName = "home";
                   personal = true;
                   withOpencode = true;
                 };
-                workCfg = evalProfile {
-                  hostName = "mac-vm";
-                  personal = false;
-                  withOpencode = false;
-                };
+                workCfg = evalProfile { };
                 claudeFiles =
                   cfg:
                   let

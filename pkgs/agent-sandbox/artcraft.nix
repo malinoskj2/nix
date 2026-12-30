@@ -58,10 +58,4 @@ in
   rootedStdio = toStdio rooted;
   unrootedStdio = toStdio unrooted;
   stdio = lib.mapAttrs lazy servers;
-  toOpenCode = lib.mapAttrs (
-    _: server: {
-      type = "local";
-      command = [ server.command ] ++ (server.args or [ ]);
-    }
-  );
 }
