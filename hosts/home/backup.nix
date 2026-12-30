@@ -259,35 +259,12 @@ let
       pkgs.libnotify
       pkgs.systemd
     ];
-    text = ''
-      notify() {
-        notify-send --urgency="$1" --app-name=Backup "$2" "$3"
-      }
-      for name in home home-reports; do
-        unit=restic-backups-$name.service
-        result=${stateDir}/$name.result
-        stamp=${stateDir}/$name.last-success
-        if [[ ! -e $result ]]; then
-          notify critical "No backup yet" "$unit hasn't finished a run on this machine."
-          continue
-        fi
-        read -r _ service_result exit_status <"$result"
-        if [[ $service_result != success ]]; then
-          notify critical "Backup failed" "$unit: $service_result, status $exit_status. See journalctl -u $unit."
-        elif [[ $exit_status == 3 ]]; then
-          notify normal "Backup incomplete" "$unit saved a snapshot, but some files couldn't be read. See journalctl -u $unit."
-        fi
-        if [[ -e $stamp ]]; then
-          age=$(($(date +%s) - $(stat -c %Y "$stamp")))
-          if ((age > ${toString staleHours} * 3600)); then
-            notify critical "Backup is $((age / 3600)) hours old" "$unit hasn't succeeded since $(date -d @"$(stat -c %Y "$stamp")" '+%a %d %b %H:%M')."
-          fi
-        fi
-      done
-      if [[ -s ${reportsWarnings} ]]; then
-        notify normal "Backup warning" "restic-backups-home-reports: $(<${reportsWarnings})"
-      fi
-    '';
+    runtimeEnv = {
+      REPORTS_WARNINGS = reportsWarnings;
+      STALE_HOURS = staleHours;
+      STATE_DIR = stateDir;
+    };
+    text = builtins.readFile ./restic-home-watch.sh;
   };
 in
 {
