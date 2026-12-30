@@ -86,6 +86,30 @@ class Harness(unittest.TestCase):
         )
 
 
+class ContainerReportTest(Harness):
+    CLEAR = "\x1b]777;orca-container;clear\x1b\\"
+
+    def launch(self, code, **extra):
+        self.launcher = self.script("launcher", f"exit {code}")
+        return self.run_script(EXEC, git_init(self.home / "project"), "claude", **extra)
+
+    def test_success_clears_only_this_terminal(self):
+        result = self.launch(0, ORCA_PANE_KEY="test-pane")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertTrue(result.stderr.endswith(self.CLEAR))
+        self.assertNotIn("orca-container;name=", result.stdout + result.stderr)
+
+    def test_failed_container_launch_preserves_failure_and_clears(self):
+        result = self.launch(42, ORCA_PANE_KEY="test-pane")
+        self.assertEqual(result.returncode, 42)
+        self.assertTrue(result.stderr.endswith(self.CLEAR))
+
+    def test_non_orca_launch_does_not_emit_reports(self):
+        result = self.launch(0)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertNotIn(self.CLEAR, result.stderr)
+
+
 class LaunchHooksTest(Harness):
     def test_hook_setup_rejects_a_link_to_another_sandbox_home(self):
         repo = git_init(self.home / "project")

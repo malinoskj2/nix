@@ -212,6 +212,24 @@
                 '';
             orca-restart = self'.packages.orca-restart.tests.unit;
             zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
+            youtube-skills =
+              pkgs.runCommand "youtube-skills-tests"
+                {
+                  nativeBuildInputs = [
+                    pkgs.nodejs-slim
+                    pkgs.python3
+                  ];
+                }
+                ''
+                  mkdir -p claude/skills/youtube-video-summary
+                  cp ${../users/jesse/claude/skills/youtube-video-summary/captions.mjs} claude/skills/youtube-video-summary/captions.mjs
+                  cp ${../users/jesse/test-youtube-captions.mjs} test-youtube-captions.mjs
+                  node --test test-youtube-captions.mjs
+                  cp ${../users/jesse/claude/skills/youtube-search/scripts/search_shorts.py} search_shorts.py
+                  cp ${../users/jesse/test_search_shorts.py} test_search_shorts.py
+                  python3 -B -m unittest -v test_search_shorts
+                  touch "$out"
+                '';
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
             basalt-a3b = self'.packages.basalt-a3b.tests.profile;
@@ -227,6 +245,18 @@
                   cp ${../hosts/common/optional/memory-notifications.ts} memory-notifications.ts
                   cp ${../hosts/common/optional/memory-notifications.test.ts} memory-notifications.test.ts
                   node --test memory-notifications.test.ts
+                  touch "$out"
+                '';
+            steam-library =
+              pkgs.runCommand "steam-library-tests"
+                {
+                  nativeBuildInputs = [ pkgs.nodejs-slim ];
+                  TEST_BASH = pkgs.runtimeShell;
+                }
+                ''
+                  cp ${../hosts/home/steam-library.sh} steam-library.sh
+                  cp ${../hosts/home/steam-library.test.mjs} steam-library.test.mjs
+                  node --test steam-library.test.mjs
                   touch "$out"
                 '';
             local-models-activation =
@@ -246,13 +276,8 @@
                   SERVICE = pkgs.writeText "local-models-service.json" (
                     builtins.toJSON home.systemd.user.services.local-models-sync
                   );
-                  PATH_UNIT = pkgs.writeText "local-models-path.json" (
-                    builtins.toJSON home.systemd.user.paths.local-models-sync
-                  );
                   MODEL_ROOT = home.services.local-models.root;
-                  AUTO_SYNC = if home.services.local-models.autoSync then "yes" else "no";
                   INSTALL_STORE = home.services.local-models.stores.install;
-                  SYSTEMCTL = "${pkgs.systemd}/bin/systemctl";
                   TEST_BASH = "${pkgs.bash}/bin/bash";
                 }
                 ''
@@ -262,15 +287,14 @@
                   cp ${
                     home.xdg.configFile."systemd/user/local-models-sync.service".source
                   } units/local-models-sync.service
-                  cp ${home.xdg.configFile."systemd/user/local-models-sync.path".source} units/local-models-sync.path
-                  for unit in basic.target shutdown.target paths.target; do
+                  for unit in basic.target shutdown.target; do
                     cat > "units/$unit" <<EOF
                   [Unit]
                   Description=Verification fixture
                   DefaultDependencies=no
                   EOF
                   done
-                  SYSTEMD_LOG_TARGET=console SYSTEMD_UNIT_PATH="$PWD/units" systemd-analyze --user verify units/local-models-sync.service units/local-models-sync.path
+                  SYSTEMD_LOG_TARGET=console SYSTEMD_UNIT_PATH="$PWD/units" systemd-analyze --user verify units/local-models-sync.service
                   node ${../pkgs/local-models/test/activation.ts}
                   touch "$out"
                 '';
@@ -284,6 +308,7 @@
                         type = lib.types.attrsOf lib.types.anything;
                         default = { };
                       };
+                      config.agentSandbox.package = pkgs.agent-sandbox;
                     }
                   ];
                 };
