@@ -1,3 +1,7 @@
+let
+  lan = import ../common/lan.nix;
+  smbRule = "-s ${lan.subnet} -p tcp --dport 445 -j nixos-fw-accept";
+in
 {
   # Samba passwords are not declarative; set them with `smbpasswd -a <user>` on the host.
   services.samba = {
@@ -6,7 +10,7 @@
     settings = {
       global = {
         "disable netbios" = "yes";
-        "hosts allow" = "${(import ../common/lan.nix).subnet} 127.0.0.1 localhost";
+        "hosts allow" = "${lan.subnet} 127.0.0.1 localhost";
         "hosts deny" = "ALL";
         "load printers" = "no";
         "map to guest" = "never";
@@ -25,5 +29,8 @@
     };
   };
 
-  networking.firewall.interfaces.eth0.allowedTCPPorts = [ 445 ];
+  networking.firewall = {
+    extraCommands = "iptables -A nixos-fw ${smbRule}";
+    extraStopCommands = "iptables -D nixos-fw ${smbRule} || true";
+  };
 }
