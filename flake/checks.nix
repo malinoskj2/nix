@@ -218,6 +218,7 @@
                   nativeBuildInputs = [
                     pkgs.nodejs-slim
                     pkgs.python3
+                    pkgs.yt-dlp
                   ];
                 }
                 ''
