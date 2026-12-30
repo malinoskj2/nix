@@ -259,24 +259,6 @@ in
     }
   ];
 
-  security.sudo.extraRules = [
-    {
-      users = [ "jesse" ];
-      # nh refuses to run as root, and elevates each step itself through env.
-      commands =
-        map
-          (command: {
-            inherit command;
-            options = [ "NOPASSWD" ];
-          })
-          [
-            "/run/current-system/sw/bin/nixos-rebuild"
-            "/run/current-system/sw/bin/env * /nix/store/*-nixos-system-*/bin/switch-to-configuration *"
-            "/run/current-system/sw/bin/env * --profile /nix/var/nix/profiles/system *"
-          ];
-    }
-  ];
-
   systemd.services.nix-daemon.serviceConfig = {
     # Shares the sandboxes' CPUs, so host rebuilds also leave the desktop's cores free.
     Slice = "agent-nix.slice";
@@ -367,7 +349,6 @@ in
   };
 
   environment.systemPackages = with pkgs; [
-    agent-sandbox
     bot-sandbox-refresh
     main-checkout-report
     nix-health

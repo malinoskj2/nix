@@ -770,9 +770,9 @@ from an adversarial agent on the host that uses them:
 
 - **The `docker` group.** It is root-equivalent (`docker run -v /:/host`),
   and you chose to keep it. Any agent on the host as jesse can use it.
-- **jesse's passwordless sudo for `nixos-rebuild` and
-  `switch-to-configuration`.** Activating a configuration runs arbitrary code as
-  root.
+- **The `host-switch` service.** It activates the head of GitHub `main` as root
+  without a password, so whoever can land there runs code as root
+  ([host-switch.md](host-switch.md)).
 - **jesse's sudo password**, for anyone who has it. It is also the login
   password that unwraps the host key, so it guards both; anything that can
   capture it as you type it, such as a malicious program in your desktop
