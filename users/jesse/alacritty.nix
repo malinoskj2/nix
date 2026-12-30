@@ -1,7 +1,4 @@
-{ lib, pkgs, ... }:
 let
-  inherit (pkgs.stdenv.hostPlatform) isDarwin;
-
   # Nix strings have no escape for ESC, but JSON's \u escape does.
   esc = builtins.fromJSON ''"\u001B"'';
 
@@ -81,39 +78,6 @@ in
           key = "Enter";
           mods = "Shift";
           chars = "${esc}\r";
-        }
-      ]
-      # Alacritty's macOS defaults use Command for these.
-      ++ lib.optionals isDarwin [
-        {
-          key = "V";
-          mods = "Control|Shift";
-          action = "Paste";
-        }
-        {
-          key = "C";
-          mods = "Control|Shift";
-          action = "Copy";
-        }
-        {
-          key = "Insert";
-          mods = "Shift";
-          action = "PasteSelection";
-        }
-        {
-          key = "0";
-          mods = "Control";
-          action = "ResetFontSize";
-        }
-        {
-          key = "=";
-          mods = "Control";
-          action = "IncreaseFontSize";
-        }
-        {
-          key = "-";
-          mods = "Control";
-          action = "DecreaseFontSize";
         }
       ];
       window = {

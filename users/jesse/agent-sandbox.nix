@@ -11,12 +11,11 @@ in
 {
   options.agentSandbox.package = lib.mkOption {
     type = lib.types.package;
-    default = pkgs.agent-sandbox;
-    defaultText = lib.literalExpression "pkgs.agent-sandbox";
+    default = pkgs.agent-sandbox.override { orca-ade = config.orca.package; };
+    defaultText = lib.literalExpression "pkgs.agent-sandbox.override { orca-ade = config.orca.package; }";
     description = ''
-      The sandbox this host runs. The work Mac's VM sets
-      `pkgs.agent-sandbox.override { variant = "work"; }`, without the GPU, Steam, Unreal or
-      local models.
+      The sandbox this host runs. The work Mac's VM also sets `variant = "work"`, without the
+      GPU, Steam, Unreal or local models.
     '';
   };
 

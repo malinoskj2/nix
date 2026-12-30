@@ -5,7 +5,6 @@
   ...
 }:
 let
-  inherit (pkgs.stdenv.hostPlatform) isLinux;
   zcompdump = "${config.xdg.cacheHome}/zsh/zcompdump";
 in
 {
@@ -61,13 +60,11 @@ in
         ldate = ''date +"%I:%M %p"'';
         ll = "eza -llh";
         ls = "eza -1F";
+        lsblk = "lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINT";
         rgf = "rg --files --no-ignore --hidden -g";
         rgi = "rg -i";
-        tree = "eza --long --tree --level=4";
-      }
-      // lib.optionalAttrs isLinux {
-        lsblk = "lsblk -o NAME,SIZE,TYPE,FSTYPE,LABEL,MOUNTPOINT";
         sandbox = "agent-sandbox-exec";
+        tree = "eza --long --tree --level=4";
       };
 
       # Skip compinit's checks when a dump exists; activation deletes it on every switch.

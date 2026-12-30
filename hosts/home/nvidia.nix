@@ -64,8 +64,5 @@
 
     # Firefox's RDD sandbox blocks NVIDIA VA-API decoding.
     MOZ_DISABLE_RDD_SANDBOX = "1";
-
-    # nvidia-vaapi-driver's EGL backend doesn't work with current drivers.
-    NVD_BACKEND = "direct";
   };
 }

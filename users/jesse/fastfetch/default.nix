@@ -1,17 +1,14 @@
 {
   config,
   lib,
-  pkgs,
   ...
 }:
 let
   inherit (config.palette) mocha rgb;
-  inherit (pkgs.stdenv.hostPlatform) isLinux;
   mkModule = type: color: {
     inherit type;
     keyColor = "#${color}";
   };
-  onLinux = lib.optional isLinux;
   swatch = color: "{#48;2;${lib.concatMapStringsSep ";" toString (rgb color)}}   ";
 
   # The colors module only shows the 16 ANSI colors, which have no peach.
@@ -45,41 +42,34 @@ in
           separator = "#${mocha.overlay0}";
         };
       };
-      modules = lib.flatten [
+      modules = [
         "title"
         "separator"
         (mkModule "os" mocha.mauve)
         (mkModule "host" mocha.pink)
-        (onLinux (mkModule "kernel" mocha.peach))
+        (mkModule "kernel" mocha.peach)
         (mkModule "uptime" mocha.yellow)
-        (onLinux (mkModule "packages" mocha.teal))
+        (mkModule "packages" mocha.teal)
         (mkModule "shell" mocha.lavender)
         (mkModule "display" mocha.mauve)
-        (onLinux [
-          (mkModule "wm" mocha.pink)
-          (mkModule "theme" mocha.peach)
-          (mkModule "icons" mocha.yellow)
-          (mkModule "font" mocha.teal)
-          (mkModule "cursor" mocha.lavender)
-        ])
-        # Pink follows display's mauve on macOS, where the Linux-only modules between them are gone.
-        (mkModule "terminal" (if isLinux then mocha.mauve else mocha.pink))
-        (onLinux (mkModule "terminalfont" mocha.pink))
+        (mkModule "wm" mocha.pink)
+        (mkModule "theme" mocha.peach)
+        (mkModule "icons" mocha.yellow)
+        (mkModule "font" mocha.teal)
+        (mkModule "cursor" mocha.lavender)
+        (mkModule "terminal" mocha.mauve)
+        (mkModule "terminalfont" mocha.pink)
         (mkModule "cpu" mocha.peach)
         (mkModule "gpu" mocha.yellow)
         (mkModule "memory" mocha.teal)
-        (onLinux (mkModule "swap" mocha.lavender))
+        (mkModule "swap" mocha.lavender)
         (mkModule "disk" mocha.mauve)
         (mkModule "localip" mocha.pink)
         (mkModule "locale" mocha.peach)
-        (onLinux [
-          "break"
-          swatchRow
-          swatchRow
-        ])
+        "break"
+        swatchRow
+        swatchRow
       ];
-    }
-    // lib.optionalAttrs isLinux {
       logo = {
         type = "file";
         source = ./nixos.txt;

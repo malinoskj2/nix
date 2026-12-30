@@ -33,7 +33,6 @@ in
     betterleaks-push-gate.gh
     council
     gnumake
-    nil
     nixfmt
     nodejs
     pkg-config

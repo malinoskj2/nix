@@ -17,22 +17,20 @@ let
   orca-ade = pkgs.orca-ade.override {
     inherit (config.orca) nvidiaVideoDecode claudeFirstReplies naturalBehaviors;
     groupChatGuidance = stripFrontmatter (builtins.readFile ../claude/skills/group-chat/SKILL.md);
-    hostBotCommands = lib.optionalAttrs pkgs.stdenv.hostPlatform.isLinux (
-      lib.genAttrs (import ../../../pkgs/agent-sandbox/host-bots.nix) (
-        botId:
-        {
-          codex = lib.getExe config.programs.codex.package;
-          claude = lib.getExe config.programs.claude-code.finalPackage;
-        }
-        // lib.optionalAttrs (botId == "3001d2e5-f2ec-4efc-965d-7be4b9e99e02") {
-          opencode = lib.getExe config.programs.opencode.package;
-          opencode2 = lib.getExe config.programs.opencode.package;
-        }
-        # Keeps host bots' Antigravity chats off the sandbox override.
-        // lib.optionalAttrs (config.orca.agentResumeWrapper != null) {
-          antigravity = lib.getExe pkgs.antigravity-cli;
-        }
-      )
+    hostBotCommands = lib.genAttrs (import ../../../pkgs/agent-sandbox/host-bots.nix) (
+      botId:
+      {
+        codex = lib.getExe config.programs.codex.package;
+        claude = lib.getExe config.programs.claude-code.finalPackage;
+      }
+      // lib.optionalAttrs (botId == "3001d2e5-f2ec-4efc-965d-7be4b9e99e02") {
+        opencode = lib.getExe config.programs.opencode.package;
+        opencode2 = lib.getExe config.programs.opencode.package;
+      }
+      # Keeps host bots' Antigravity chats off the sandbox override.
+      // lib.optionalAttrs (config.orca.agentResumeWrapper != null) {
+        antigravity = lib.getExe pkgs.antigravity-cli;
+      }
     );
     sandboxRepos = lib.optional (
       config.orca.agentResumeWrapper != null
@@ -103,7 +101,7 @@ let
         lib.optional config.orca.discordPresence.enable "chron0.discord-presence"
         ++ [ "local.catppuccin-mocha" ]
       ) (key: "${orca-ade}/share/orca-ade/plugins/${key}");
-      retiredPlugins = [ "etherll.usage-insights" ];
+      retiredPlugins = [ ];
       baseRefs = config.orca.localBaseRefs;
     }
   );
@@ -140,6 +138,13 @@ in
     type = lib.types.nullOr lib.types.str;
     default = null;
     description = "Command that Orca's automatic Claude, Codex and Antigravity resumes in local workspaces run through.";
+  };
+
+  options.orca.package = lib.mkOption {
+    type = lib.types.package;
+    default = orca-ade;
+    readOnly = true;
+    description = "Orca with this profile's settings. The agent sandbox takes its CLI from it, so the host builds and stores one Orca.";
   };
 
   options.orca.localBaseRefs = lib.mkOption {

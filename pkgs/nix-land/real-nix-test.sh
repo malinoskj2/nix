@@ -67,7 +67,7 @@ listing=$(nix eval --json --pure-eval --no-update-lock-file \
   echo "the pure listing saw outside the flake or found problems: $listing" >&2
   exit 1
 }
-# The probes work: the impure form that nix-land used to run lists them.
+# An impure listing includes the probes, so their absence above comes from pure evaluation.
 impure=$(nix eval --json --no-update-lock-file -f "$structure" \
   --apply "f: f { flake = \"$flake\"; system = \"x86_64-linux\"; }")
 [[ $(jq -c .checks <<<"$impure") == '["betterleaks-allowlist","host-home","impure-current-system","impure-env","no-committed-secrets","optional-test","rust-lints-library","ts-lints"]' ]] || {

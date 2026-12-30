@@ -178,7 +178,7 @@ guarded commit --quiet -m change
 guarded checkout --quiet HEAD~1 -- f.txt
 guarded cat-file --textconv HEAD:f.txt >/dev/null
 guarded cat-file --textc HEAD:f.txt >/dev/null
-# These used to run on the host; reflog shows patches through the repository's textconv.
+# reflog shows patches through the repository's textconv, so it must not run on the host.
 guarded reflog -p -1 >/dev/null
 guarded rev-list --format=%s -1 HEAD >/dev/null
 guarded name-rev HEAD >/dev/null

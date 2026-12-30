@@ -16,7 +16,10 @@
     ../hyprland-desktop
   ];
 
-  agentSandbox.package = pkgs.agent-sandbox.override { variant = "work"; };
+  agentSandbox.package = pkgs.agent-sandbox.override {
+    orca-ade = config.orca.package;
+    variant = "work";
+  };
   home.packages = [ config.agentSandbox.package ];
 
   # Fusion names its displays Virtual-1 onwards, in the order View → Use All Displays brings them up.

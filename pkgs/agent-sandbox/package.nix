@@ -224,7 +224,9 @@ let
 
   # Chromium's setuid and user-namespace sandboxes can't start inside the container.
   chromium' = chromium.override { commandLineArgs = "--no-sandbox --test-type"; };
-  signupChrome = google-chrome.override { commandLineArgs = "--no-sandbox --disable-dev-shm-usage"; };
+  signupChrome = writeShellScriptBin "google-chrome-stable" ''
+    exec ${lib.getExe google-chrome} --no-sandbox --disable-dev-shm-usage "$@"
+  '';
 
   # Playwright's headless shell always renders with SwiftShader. Its "chromium" channel runs the
   # full browser in new headless mode, which renders on the GPU through ANGLE's Vulkan backend,
@@ -1417,7 +1419,6 @@ symlinkJoin {
           RENEW = "${nodeTools}/lib/agent-sandbox/dist/claude-login-renew.js";
           SYNC = "${./agent-sandbox-sync-credentials.sh}";
           AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB = "${./claude-credentials.sh}";
-          __darwinAllowLocalNetworking = true;
         }
         ''
           openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=test \
@@ -1481,7 +1482,9 @@ symlinkJoin {
           cp ${./steam-workspace.sh} steam-workspace.sh
           cp ${./prepare-orca-hooks.py} prepare-orca-hooks.py
           cp ${./test-agent-sandbox-exec.py} test-agent-sandbox-exec.py
+          cp ${./test-prepare-orca-hooks.py} test-prepare-orca-hooks.py
           SAFE_GIT_SCRIPT=${../safe-git/safe-git.sh} python3 -B test-agent-sandbox-exec.py -v
+          python3 -B test-prepare-orca-hooks.py -v
           touch $out
         '';
     launcherOpencodeTests =

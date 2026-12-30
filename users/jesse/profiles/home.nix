@@ -1,7 +1,4 @@
-{
-  pkgs,
-  ...
-}:
+{ config, pkgs, ... }:
 {
   imports = [
     ../global
@@ -35,6 +32,7 @@
   ];
 
   home.packages = [
+    config.agentSandbox.package
     pkgs.colab-cli
     pkgs.monitor-recorder
 

@@ -2,8 +2,6 @@
   git,
   gnused,
   jq,
-  lib,
-  stdenv,
   writeShellApplication,
   xdg-utils,
 }:
@@ -15,8 +13,8 @@ writeShellApplication {
     git
     gnused
     jq
-  ]
-  ++ lib.optionals stdenv.hostPlatform.isLinux [ xdg-utils ];
+    xdg-utils
+  ];
   text = builtins.readFile ./git-open-branch.sh;
   meta.description = "Open the origin remote's web page for the current branch";
 }
