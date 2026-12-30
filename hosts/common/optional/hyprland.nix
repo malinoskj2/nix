@@ -7,8 +7,6 @@ in
   services.speechd.enable = false;
 
   programs.hyprland.enable = true;
-  # The locker, with its PAM service; Home Manager configures it.
-  programs.hyprlock.enable = true;
   # Tohru's locker checks passwords against its own PAM service.
   security.pam.services.tohru-lock = { };
 

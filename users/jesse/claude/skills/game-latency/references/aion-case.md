@@ -51,11 +51,9 @@ The persistent implementation is:
   content. This covers those identifiers, not every Steam executable/class.
 - `look.lua`: `allow_tearing = true`, `direct_scanout = 2`. The temporary broader
   scanout setting was restored. Content tagging may require a recreated window.
-- `hosts/home/tearing-first-frame.patch`: ignore only `TC_NOT_TORN` for the
-  initial eligibility check; retain real blockers, including the hardware
-  cursor check. `gaming.nix` applies it only to the physical desktop's Hyprland
-  0.56.2 package with a version assertion. Hyprland 0.57 includes the fix
-  upstream (PR 16572), so the patch was dropped with the move to 0.57.2.
+- A local Hyprland 0.56.2 patch ignored only `TC_NOT_TORN` for the initial
+  eligibility check and kept real blockers, including the hardware cursor check.
+  Hyprland 0.57 includes that fix (PR 16572), so the repository no longer has the patch.
 
 The build passed and subsequent user restarts produced live tearing. Briefly
 forcing software cursors during the original false-tearing investigation did

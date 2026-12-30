@@ -70,7 +70,7 @@ hl.config({
     repeat_rate = 24,
   },
   misc = {
-    -- If hyprlock dies, the next one takes the lock over instead of the session staying on
+    -- If the locker dies, the next one takes the lock over instead of the session staying on
     -- Hyprland's dead-lock screen.
     allow_session_lock_restore = true,
   },
