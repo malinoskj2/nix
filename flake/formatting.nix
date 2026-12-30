@@ -44,16 +44,18 @@
           ++ lib.optional (shellScript path && lib.hasInfix "/" path) (scriptScope path);
         include = path: lib.any (matches "/${path}") globs || lib.any (matches path) globs;
         script = ''
+          cp -r --no-preserve=mode "$src" "$TMPDIR/tree"
+          cd "$TMPDIR/tree"
           ${lib.getExe config.treefmt.package} --config-file=${config.treefmt.build.configFile} \
             --tree-root="$PWD" --walk=filesystem --no-cache --on-unmatched=debug
           unformatted=0
-          while IFS= read -r file; do
+          for file in "''${list[@]}"; do
             if ! cmp -s "$src/$file" "$file"; then
               diff -u "$src/$file" "$file" || true
               echo "$file is not formatted; run nix fmt" >&2
               unformatted=1
             fi
-          done <<<"$files"
+          done
           [ "$unformatted" -eq 0 ]
         '';
       };

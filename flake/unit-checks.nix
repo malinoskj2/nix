@@ -4,6 +4,7 @@
 {
   name,
   include ? _: true,
+  context ? _: [ ],
   nativeBuildInputs ? [ ],
   script,
 }:
@@ -35,7 +36,9 @@ let
         inherit nativeBuildInputs;
         src = lib.fileset.toSource {
           inherit root;
-          fileset = lib.fileset.unions (map (path: root + "/${path}") paths);
+          fileset = lib.fileset.unions (
+            map (path: root + "/${path}") (lib.unique (paths ++ lib.concatMap context paths))
+          );
         };
       }
       ''
