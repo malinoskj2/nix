@@ -71,11 +71,11 @@ modules) plus opt-in `users/jesse/features/`: `admin`, `cli`, `desktop`, `dev`,
 `native`, `personal` and `rust`. `personal` holds what only jesse's own machine
 (`home`) gets, never the work VM: the Discord bridge and sentiment
 shield, Antigravity, Unreal MCP, 3D, research, reverse-engineering and
-home-LAN tools. Only the `home` profile adds `features/rust/mold.nix` (mold
+Soulseek tools. Only the `home` profile adds `features/rust/mold.nix` (mold
 linker). Single programs are flat modules at `users/jesse/<program>.nix` or
 `users/jesse/<program>/`, imported by `global/`, a feature or a profile.
 Identity comes from the NixOS account. `users/jesse/hyprland-desktop/` is the
-Hyprland and Tohru desktop, with hyprlock, hypridle, hyprpolkitagent and the video wallpapers, imported by the `home` profile, which
+Hyprland and Tohru desktop, with hypridle and the video wallpapers (Tohru locks the screen and is the polkit agent), imported by the `home` profile, which
 sets its outputs in `desktop.monitors`.
 
 ### Packages, overlays and patches

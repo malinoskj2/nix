@@ -89,10 +89,10 @@ the few packages that need something newer.
 ### Hyprland
 
 `nixpkgs-hyprland` pins the compositor, portal and screenshot freezer (`hyprpicker`)
-together. Hyprland 0.57 changed screencopy transforms; the release nixpkgs'
-hyprpicker 0.4.7 rotates frozen content incorrectly on portrait outputs. The
-coupled 0.4.8 uses ext-image-copy-capture instead. Grimblast's wrapped PATH must
-use that coupled picker, including for `--freeze` region selection. See
+together. Hyprland 0.57 changed screencopy transforms, and hyprpicker before 0.4.8
+rotates frozen content incorrectly on portrait outputs; 0.4.8 uses
+ext-image-copy-capture instead. Grimblast's wrapped PATH must
+use the coupled picker, including for `--freeze` region selection. See
 [the upstream regression](https://github.com/hyprwm/Hyprland/discussions/16707)
 and [the capture-protocol migration](https://github.com/hyprwm/hyprpicker/commit/7bb69515f2c4).
 
@@ -184,12 +184,12 @@ run, so `look.lua` sets them through `pcall` and again on `hyprland.start`.
 
 The rest of the desktop is standard Hyprland tooling:
 
-- hyprlock locks, through `session-lock` (`lock.nix`), which also sets logind's
-  `LockedHint` so `wallpaper-autopause` pauses behind it.
+- Tohru's locker locks the screen. It authenticates through the `tohru-lock` PAM service and sets
+  logind's `LockedHint`, so `wallpaper-autopause` pauses behind it.
 - hypridle keeps the old timeouts: lock after 30 minutes, screens off a minute
   into a lock, suspend after 2 hours or 90 minutes into a lock, and lock before
   sleep. There is no pre-action fade and no caffeine toggle.
-- hyprpolkitagent is the only polkit agent.
+- Tohru is the only polkit agent (`polkit.enable` in `tohru.nix`).
 - Super+P runs `grimblast --notify --freeze copysave area` into
   `~/Pictures/Screenshots`.
 - Video wallpapers are played by Tohru's wallpaper owner (`tohru-wallpaper.service`,
@@ -1290,7 +1290,6 @@ Treat a bump as a hardware change and test it on the device.
   - check that Settings → Plugins lists Discord Rich Presence as Bundled and
     enabled without a consent prompt, and that Discord Presence: Show Status
     reports `connected=true` against arRPC with `detail=generic`;
-  - check that Settings → Plugins no longer lists Usage Insights;
   - check that Getting started shows Enable Orca CLI as done. It only looks
     for the `orca-cli`, `orca-computer-use` and `orchestration` skills, which
     [`features/desktop.nix`](../users/jesse/features/desktop.nix) installs
