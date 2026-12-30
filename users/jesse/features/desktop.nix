@@ -189,6 +189,7 @@ in
   config = {
     home.packages = with pkgs; [
       chromium
+      unstable.discord-phoenix
       ffmpeg
       glib
       google-chrome

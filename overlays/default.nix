@@ -66,6 +66,8 @@ in
           # TODO: drop the manifest once nixpkgs-unstable reaches 2.1.354.
           manifest = final.lib.importJSON ./claude-code/manifest.zst.json;
         };
+        # Phoenix postdates the locked nixpkgs-unstable.
+        inherit (importNixpkgs inputs.nixpkgs-discord-phoenix final) discord-phoenix;
         # OpenAI's static release build, ahead of nixpkgs-unstable's 0.174.0, for gpt-6.3-astra.
         codex = final.callPackage ./codex/package.nix { };
       };

@@ -297,6 +297,22 @@
         "type": "github"
       }
     },
+    "nixpkgs-discord-phoenix": {
+      "locked": {
+        "lastModified": 1798465808,
+        "narHash": "sha256-5MIUMnEVzI7fB5zVYtp7fVQCyDzDlwexov826oEZs/E=",
+        "owner": "nixos",
+        "repo": "nixpkgs",
+        "rev": "c4761e97a7a1219b83355ea42658cecc5f6d9b40",
+        "type": "github"
+      },
+      "original": {
+        "owner": "nixos",
+        "repo": "nixpkgs",
+        "rev": "c4761e97a7a1219b83355ea42658cecc5f6d9b40",
+        "type": "github"
+      }
+    },
     "nixpkgs-firefox": {
       "locked": {
         "lastModified": 1797460341,
@@ -420,6 +436,7 @@
         "nix-index-database": "nix-index-database",
         "nixos-hardware": "nixos-hardware",
         "nixpkgs": "nixpkgs",
+        "nixpkgs-discord-phoenix": "nixpkgs-discord-phoenix",
         "nixpkgs-firefox": "nixpkgs-firefox",
         "nixpkgs-hyprland": "nixpkgs-hyprland",
         "nixpkgs-opencode": "nixpkgs-opencode",
