@@ -155,11 +155,14 @@ to the desktop, and update it when the language changes.
 
 ## Updating inputs
 
-@docs/updating.md
+Read [`docs/updating.md`](docs/updating.md) before you move an input, a version or a
+pin, or change a package or patch it covers. Before you change `pkgs/orca-ade`, read
+[`docs/updating-orca.md`](docs/updating-orca.md) instead: its first sections, then the
+heading of each patch you touch.
 
-That file is the single source for update rules (coupled and commit-pinned
-inputs, manual pins, stateVersion). Edit it rather than
-restating rules here. On top of it, for agents:
+These files are the single source for update rules (coupled and commit-pinned
+inputs, manual pins, stateVersion). Edit them rather than
+restating rules here. On top of them, for agents:
 
 - Build the affected host
   (`nix build '.#nixosConfigurations.<host>.config.system.build.toplevel'`) before
