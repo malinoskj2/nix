@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 
@@ -21,13 +21,8 @@ function readObject(path: string): Record<string, unknown> {
 
 const activation = readFileSync(value('ACTIVATION'), 'utf8')
 const service = readObject(value('SERVICE'))
-const path = readObject(value('PATH_UNIT'))
-const autoSync = value('AUTO_SYNC') === 'yes'
-for (const unit of [service, path]) {
-  const install = unit['Install']
-  if (install !== undefined) assert.equal(object(install)['WantedBy'], undefined)
-  assert.equal(object(unit['Unit'])['X-SwitchMethod'], 'keep-old')
-}
+assert.equal(service['Install'], undefined, 'Only a person starts a sync')
+assert.equal(object(service['Unit'])['X-SwitchMethod'], 'keep-old')
 const settings = object(service['Service'])
 assert.equal(settings['Type'], 'oneshot')
 assert.notEqual(settings['RemainAfterExit'], true)
@@ -38,23 +33,19 @@ assert.equal(settings['SetCredential'], 'hf-token:unconfigured')
 const home = mkdtempSync(join(tmpdir(), 'local-models-activation-'))
 try {
   const root = join(home, '.local/share/models')
-  const log = join(home, 'systemctl.log')
-  const spy = join(home, 'systemctl')
   const bash = value('TEST_BASH')
-  writeFileSync(spy, `#!${bash}\nprintf "%s\\n" "$*" >> "$SPY_LOG"\n`, { mode: 0o755 })
   const store = join(home, 'install-store')
   const scratch = join(home, 'unmounted-scratch', 'models')
   const script = `set -eu\nrun() { if [ -z "\${DRY_RUN_CMD:-}" ]; then "$@"; fi; }\n${activation
     .replaceAll(value('INSTALL_STORE'), store)
     .replaceAll(value('MODEL_ROOT'), root)
-    .replaceAll('/mnt/scratch/models', scratch)
-    .replaceAll(value('SYSTEMCTL'), spy)}`
-  const env = { PATH: process.env['PATH'], HOME: home, SPY_LOG: log }
+    .replaceAll('/mnt/scratch/models', scratch)}`
+  const env = { PATH: process.env['PATH'], HOME: home }
   execFileSync(bash, ['-c', script], { env: { ...env, DRY_RUN_CMD: 'echo' } })
-  assert(!existsSync(root) && !existsSync(store) && !existsSync(log), 'Dry run must not enqueue anything')
+  assert(!existsSync(root) && !existsSync(store), 'Dry run must not create anything')
   for (let index = 0; index < 2; index++) {
     execFileSync(bash, ['-c', script], { env })
-    assert.equal(existsSync(join(root, '.state/pending')), autoSync)
+    assert(!existsSync(join(root, '.state/pending')), 'Activation must not request a sync')
     const deployed = readObject(join(root, 'catalog.json'))
     const consumer = object(deployed['entries'])
     const retained = object(readObject(join(root, '.state/retained.json'))['entries'])
@@ -82,16 +73,9 @@ try {
     assert(!existsSync(scratch), 'Activation must leave the unmounted scratch store absent')
     assert(!existsSync(join(root, 'readiness.json')), 'Activation must not run downloads inline')
   }
-  if (autoSync) {
-    const requests = readFileSync(log, 'utf8').trimEnd().split('\n')
-    assert.equal(requests.length, 4, 'Unchanged switches must also enqueue a sync')
-    assert(requests.every((request) => request.includes('--user start --no-block local-models-sync.')))
-  } else {
-    assert(!existsSync(log), 'Paused synchronization must not start either unit')
-  }
 } finally {
   rmSync(home, { recursive: true, force: true })
 }
 process.stdout.write(
-  'Rendered activation passes dry-run, first-switch, unchanged-switch and sync policy checks\n',
+  'Rendered activation passes dry-run, first-switch and unchanged-switch checks\n',
 )

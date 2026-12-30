@@ -8,9 +8,8 @@ usage notes and pinned runner checkouts. The
 media host holds the canonical weights. The two local drives hold copies
 selected by use.
 
-Profiles with `services.local-models.autoSync` enabled queue a background job on
-activation. The `home` profile currently leaves that job paused. Check readiness
-with `local-models status`. When you are ready to resume downloads, run:
+A switch updates the deployed catalog but never downloads anything. Check
+readiness with `local-models status`. To download what is missing, run:
 
 ```sh
 local-models status
@@ -37,7 +36,7 @@ accessing download endpoints or pruning. Use this command for cutover staging.
 
 | Tier | Path | Limit |
 | --- | --- | --- |
-| Install drive | `~/.local/share/model-stores/install/tier-cache` | Models smaller than 50 GB. The 200 GB total includes the legacy install store and existing Strata packs on that filesystem. |
+| Install drive | `~/.local/share/model-stores/install/tier-cache` | Models smaller than 50 GB. The 200 GB total includes the older install store on that filesystem. |
 | Scratch SSD | `/mnt/scratch/models/tier-cache` | Models smaller than 200 GB. Cached copies and legacy model files share a 1.2 TB budget. |
 | Media | `/mnt/media-models`, the media host's `/media/models` over NFS | Canonical storage for every catalog entry. Models that cannot be cached stream from this tier. |
 
@@ -293,16 +292,10 @@ New aliases publish only after required files and dependencies are ready.
 A failed update preserves the previous canonical alias and its files while
 reporting the new entry's failure. Views contain links to published data.
 
-Every successful deployment creates `.state/pending` and starts the path watcher
-and service without waiting for transfers. Neither unit is attached to a boot
-target or timer. `X-SwitchMethod=keep-old` preserves running transfers. A filesystem
-lock serializes syncs; a separate short lock protects request consumption. The
-oneshot removes pending before reading the latest deployed catalog. Requests
-during a run leave pending behind: systemd.path rechecks it after service exit,
-including requests arriving as the process exits. No RemainAfterExit or restart
-loop is used. A failure is visible in readiness and journal; retry is manual or
-at the next switch. A later run reads rotated credentials. Activation failures
-to reach the user manager do not fail deployment; pending is retained.
+Only a person starts `local-models-sync.service`: it has no boot target, timer or
+path unit, and a switch never starts it. `X-SwitchMethod=keep-old` preserves running
+transfers, and a filesystem lock serializes syncs. A failure is visible in readiness
+and the journal, and retry is manual. A later run reads rotated credentials.
 
 ## Pruning
 

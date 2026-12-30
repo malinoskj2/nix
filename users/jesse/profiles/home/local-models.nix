@@ -7,7 +7,6 @@ in
   imports = [ ../../features/local-models.nix ];
 
   services.local-models = {
-    autoSync = false;
     stores = {
       scratch = "${scratchMount}/models";
       install = "${config.xdg.dataHome}/model-stores/install";
@@ -42,7 +41,6 @@ in
         maxBytes = 200000000000;
         modelBelowBytes = 50000000000;
         freeBytes = 10000000000;
-        legacyPaths = [ "${config.xdg.cacheHome}/qwen-prompt/strata" ];
       };
     };
     evictIdleDays = 30;

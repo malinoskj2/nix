@@ -10,10 +10,12 @@ let
   storePaths = lib.unique (lib.attrValues stores);
   extraStores = lib.filter (path: path != root) storePaths;
   mountedPaths = map (name: stores.${name}) cfg.mountedStores;
-  streamStores = if cfg.cacheTiers == null then extraStores else [ stores.${cfg.defaultStore} ];
-  streamAliases = "${root}/${if cfg.cacheTiers == null then "by-name" else "source-by-name"}";
-  scratchCacheStore = lib.optional (cfg.cacheTiers != null) stores.${cfg.cacheTiers.scratch.store};
-  creatableStores = lib.filter (path: !lib.elem path (mountedPaths ++ scratchCacheStore)) extraStores;
+  mediaStore = stores.${cfg.defaultStore};
+  streamAliases = "${root}/source-by-name";
+  scratchCacheStore = stores.${cfg.cacheTiers.scratch.store};
+  creatableStores = lib.filter (
+    path: !lib.elem path (mountedPaths ++ [ scratchCacheStore ])
+  ) extraStores;
   executable = lib.getExe pkgs.local-models;
   kleinPython = pkgs.pkgsWithCuda.python3.withPackages (ps: [
     ps.accelerate
@@ -99,7 +101,7 @@ let
       models=$(realpath -- "$MODEL_LOAD_ROOT/voices")
       binds=("$models" /models)
       if [[ $models == "$MODEL_ROOT"/views/* ]]; then
-        media=${lib.escapeShellArg stores.${cfg.defaultStore}}
+        media=${lib.escapeShellArg mediaStore}
         binds+=("$MODEL_ROOT" "$MODEL_ROOT" "$media" "$media")
       fi
       override=$MODEL_LOAD_ROOT/voice-compose.json
@@ -151,11 +153,7 @@ let
       // {
         inherit stores;
         inherit (cfg) defaultStore mountedStores storeMounts;
-      }
-      // lib.optionalAttrs (cfg.cacheTiers != null) {
         cacheTiers = lib.mapAttrs (_: tier: lib.filterAttrs (_: value: value != null) tier) cfg.cacheTiers;
-      }
-      // {
         storeReserves = lib.mapAttrs (_: gib: gib * 1024 * 1024 * 1024) cfg.storeReserves;
         importCaches = [
           "${config.home.homeDirectory}/.cache/huggingface/hub"
@@ -176,11 +174,6 @@ let
 in
 {
   options.services.local-models = {
-    autoSync = lib.mkOption {
-      type = lib.types.bool;
-      default = true;
-      description = "Request and start model synchronization on Home Manager activation.";
-    };
     root = lib.mkOption {
       type = lib.types.str;
       default = "${config.xdg.dataHome}/models";
@@ -197,36 +190,29 @@ in
       description = "Store for catalog entries without a `store` field.";
     };
     cacheTiers = lib.mkOption {
-      type = lib.types.nullOr (
-        lib.types.attrsOf (
-          lib.types.submodule {
-            options = {
-              store = lib.mkOption { type = lib.types.str; };
-              maxBytes = lib.mkOption { type = lib.types.ints.positive; };
-              modelBelowBytes = lib.mkOption { type = lib.types.ints.positive; };
-              freeBytes = lib.mkOption { type = lib.types.ints.unsigned; };
-              mount = lib.mkOption { type = lib.types.str; };
-              mountSpec = lib.mkOption {
-                type = lib.types.nullOr (
-                  lib.types.submodule {
-                    options = {
-                      types = lib.mkOption { type = lib.types.listOf lib.types.str; };
-                      source = lib.mkOption { type = lib.types.str; };
-                    };
-                  }
-                );
-                default = null;
-              };
-              legacyPaths = lib.mkOption {
-                type = lib.types.listOf lib.types.str;
-                default = [ ];
-              };
+      type = lib.types.attrsOf (
+        lib.types.submodule {
+          options = {
+            store = lib.mkOption { type = lib.types.str; };
+            maxBytes = lib.mkOption { type = lib.types.ints.positive; };
+            modelBelowBytes = lib.mkOption { type = lib.types.ints.positive; };
+            freeBytes = lib.mkOption { type = lib.types.ints.unsigned; };
+            mount = lib.mkOption { type = lib.types.str; };
+            mountSpec = lib.mkOption {
+              type = lib.types.nullOr (
+                lib.types.submodule {
+                  options = {
+                    types = lib.mkOption { type = lib.types.listOf lib.types.str; };
+                    source = lib.mkOption { type = lib.types.str; };
+                  };
+                }
+              );
+              default = null;
             };
-          }
-        )
+          };
+        }
       );
-      default = null;
-      description = "Optional scratch and install model cache settings in bytes.";
+      description = "Scratch and install model cache settings in bytes.";
     };
     evictIdleDays = lib.mkOption {
       type = lib.types.nullOr lib.types.ints.positive;
@@ -260,8 +246,6 @@ in
     home.packages = [
       pkgs.local-models
       pkgs.qwen-prompt
-    ]
-    ++ lib.optionals (cfg.cacheTiers != null) [
       comfyLaunch
       fluxKlein
       voiceComposeLaunch
@@ -272,7 +256,7 @@ in
       IMG2VIDEO_MODELS = "${streamAliases}/img2video";
       SAM = "${streamAliases}/sam3.1";
     };
-    xdg.configFile."local-models/tiered".text = lib.mkIf (cfg.cacheTiers != null) "1\n";
+    xdg.configFile."local-models/tiered".text = "1\n";
     assertions = [
       {
         assertion = stores ? ${cfg.defaultStore};
@@ -289,9 +273,7 @@ in
         message = "services.local-models.mountedStores and storeReserves must name stores";
       }
       {
-        assertion =
-          cfg.cacheTiers == null
-          || (cfg.storeMounts ? ${cfg.defaultStore} && cfg.cacheTiers.scratch.mountSpec != null);
+        assertion = cfg.storeMounts ? ${cfg.defaultStore} && cfg.cacheTiers.scratch.mountSpec != null;
         message = "Model tiers require expected media and scratch mount identities";
       }
       {
@@ -300,7 +282,7 @@ in
       }
     ];
     xdg.configFile."local-models/root".text = root;
-    xdg.configFile."local-models/stores".text = lib.concatMapStrings (path: "${path}\n") streamStores;
+    xdg.configFile."local-models/stores".text = "${mediaStore}\n";
     xdg.configFile."local-models/mounted-stores".text = lib.concatMapStrings (
       path: "${path}\n"
     ) mountedPaths;
@@ -314,9 +296,14 @@ in
         };
       in
       builtins.toJSON {
-        services.voice.volumes = map (path: bind path path) ([ root ] ++ streamStores) ++ [
-          (bind "${streamAliases}/voices" "/models")
-        ];
+        services.voice.volumes =
+          map (path: bind path path) [
+            root
+            mediaStore
+          ]
+          ++ [
+            (bind "${streamAliases}/voices" "/models")
+          ];
       };
     home.file.".config/local-models/comfyui.yaml".text =
       lib.replaceStrings [ "@model-root@" ] [ streamAliases ]
@@ -349,7 +336,7 @@ in
     };
     # Sandboxes mount only this socket's directory, read-only; the service identifies each
     # caller from the connection and limits what it can make the host copy or count.
-    systemd.user.sockets.local-models-stage = lib.mkIf (cfg.cacheTiers != null) {
+    systemd.user.sockets.local-models-stage = {
       Unit.Description = "Model staging requests from sandboxes";
       Socket = {
         ListenStream = "%t/local-models/stage.sock";
@@ -360,7 +347,7 @@ in
       };
       Install.WantedBy = [ "sockets.target" ];
     };
-    systemd.user.services.local-models-stage = lib.mkIf (cfg.cacheTiers != null) {
+    systemd.user.services.local-models-stage = {
       Unit = {
         Description = "Copy requested models to the scratch SSD and evict idle copies";
         Requires = [ "local-models-stage.socket" ];
@@ -387,7 +374,7 @@ in
         NoNewPrivileges = true;
       };
     };
-    systemd.user.services.local-models-rebalance = lib.mkIf (cfg.cacheTiers != null) {
+    systemd.user.services.local-models-rebalance = {
       Unit.Description = "Tidy the model SSD caches, evict idle copies and promote well-used models";
       Service = {
         Type = "oneshot";
@@ -409,7 +396,7 @@ in
         NoNewPrivileges = true;
       };
     };
-    systemd.user.timers.local-models-rebalance = lib.mkIf (cfg.cacheTiers != null) {
+    systemd.user.timers.local-models-rebalance = {
       Unit.Description = "Rebalance the model SSD caches hourly";
       Timer = {
         OnCalendar = "hourly";
@@ -418,16 +405,6 @@ in
       };
       Install.WantedBy = [ "timers.target" ];
     };
-    systemd.user.paths.local-models-sync = {
-      Unit = {
-        Description = "Retain model sync requests made during downloads";
-        X-SwitchMethod = "keep-old";
-      };
-      Path = {
-        PathExists = "${root}/.state/pending";
-        Unit = "local-models-sync.service";
-      };
-    };
     home.activation.localModels = lib.hm.dag.entryAfter [ "reloadSystemd" ] ''
       run mkdir -p "$HOME/.config/local-models"
       run chmod 0700 "$HOME/.config/local-models"
@@ -435,11 +412,9 @@ in
         run chmod 0600 "$HOME/.config/local-models/hf-token"
       fi
       if ! run mkdir -p ${root}/.state 2>/dev/null; then
-        echo "Model root ${root} is unavailable; skipping model synchronization"
+        echo "Model root ${root} is unavailable; skipping the model catalog"
       else
-        ${lib.optionalString (cfg.cacheTiers != null) ''
-          run mkdir -p ${root}/by-name ${root}/source-by-name
-        ''}
+        run mkdir -p ${root}/by-name ${root}/source-by-name
         for store in ${lib.escapeShellArgs creatableStores}; do
           run mkdir -p "$store" 2>/dev/null || echo "Model store $store is unavailable; its entries stay missing"
         done
@@ -447,15 +422,6 @@ in
         run ln -sfn ${catalog}/retained.json ${root}/.state/retained.json
         run ln -sfn ${../../../docs/local-models.md} ${root}/README.md
         run ln -sfn ${catalog}/extras ${root}/extras
-        ${lib.optionalString cfg.autoSync ''
-          run ${executable} request --root ${root}
-          # Units have been linked and the user manager reloaded.
-          if [ -z "''${DRY_RUN_CMD:-}" ]; then
-            ${pkgs.systemd}/bin/systemctl --user start --no-block local-models-sync.path || true
-            ${pkgs.systemd}/bin/systemctl --user start --no-block local-models-sync.service || true
-            echo "Model synchronization requested; run local-models status or journalctl --user -u local-models-sync"
-          fi
-        ''}
       fi
     '';
   };

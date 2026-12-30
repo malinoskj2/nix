@@ -36,7 +36,7 @@ Before a model job starts, run `local-models preflight` with every alias, Huggin
 
 ## Missing models and sync
 
-Switches enqueue background reconciliation, so a successful switch doesn't mean downloads finished; `local-models status` on the host shows progress. For a missing model, report its alias and the host command `systemctl --user start local-models-sync.service`. Never start a second downloader from a project or sandbox.
+A switch deploys the catalog without downloading anything, so a new alias can still be missing afterwards; `local-models status` on the host shows what is ready. For a missing model, report its alias and the host command `systemctl --user start local-models-sync.service`. Never start a second downloader from a project or sandbox.
 
 ## Gated models
 
