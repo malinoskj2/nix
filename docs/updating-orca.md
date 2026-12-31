@@ -22,12 +22,9 @@ every SSH and WSL host runs orcad from a deployment template with prebuilt addon
 target, which only upstream's release pipeline builds, so `passthru.orcadTemplate` extracts it from
 the release's amd64 `.deb`; refresh that hash too. Keep `electron_45` and `nodejs_24` on the majors
 the release's `package.json` names in `electron` and `engines.node`. Nix supplies Electron's
-distribution and headers to the build. While `pkgs.unstable.electron_45` is older than 45.8.2, Orca
-uses [Electron's 45.8.2 binaries](https://releases.electronjs.org/release/v45.8.2) and matching
-headers. This release includes Chromium's [FileAPI fix for
-CVE-2026-155242](https://chromium.googlesource.com/chromium/src/+/6b3324ecd7f315b404bf5f08a662db85942cdc9c).
-The build switches back to `electron_45` automatically once it reaches 45.8.2. You can then remove
-the fallback. Check `libexec/orca-ade/version` in the built output after an update.
+distribution and headers to the build. Never go below Electron 45.8.2, which has Chromium's
+[FileAPI fix for CVE-2026-155242](https://chromium.googlesource.com/chromium/src/+/6b3324ecd7f315b404bf5f08a662db85942cdc9c).
+Check `libexec/orca-ade/version` in the built output after an update.
 
 ## pnpm
 

@@ -64,24 +64,11 @@
 
 let
   inherit (unstable)
-    electron_45
     fetchPnpmDeps
     nodejs_24
     pnpmConfigHook
     ;
-  # Use the upstream binary and matching headers until unstable has the M156 FileAPI fix.
-  electronFloor = "45.8.2";
-  electron =
-    if lib.versionAtLeast electron_45.version electronFloor then
-      electron_45
-    else
-      (unstable.callPackage (unstable.path + "/pkgs/development/tools/electron/binary/generic.nix") { })
-        electronFloor
-        {
-          x86_64-linux = "sha256-+sTkEsg8cdT+eMCYq6RkhtuE5251Ebzijf6RTuLHN6M=";
-          aarch64-linux = "sha256-lUlTg0cvrQ3QrTadtG7FO1nsdLR85E78P2cBG4sx7sw=";
-          headers = "sha256-uGrQhA7ASU4BbjNyYmqvYSz015vJM1whOxeH+OOyfPs=";
-        };
+  electron = unstable.electron_45;
   # The release's packageManager. mobile/'s lockfile records addMissingPeerTypes peers, which
   # nixpkgs' pnpm 12.9 doesn't add, so it refuses that lockfile as outdated.
   pnpmVersion = "12.18.0";
