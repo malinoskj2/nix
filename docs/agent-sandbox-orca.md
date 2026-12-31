@@ -1119,8 +1119,35 @@ How it works:
   replaced by `stop` reads **Game stream not running**. Probes run in parallel
   and each gives up after 1.5 seconds however slowly the server answers.
 
+The game stream page:
+
+- Click it, or press F8, to lock the mouse and use the sandbox; F8 or Esc releases it. Every mouse
+  button, the wheel and touchpad scrolling go through while it is locked.
+- The sandbox's screen takes the size and scale of the page's window and goes back about 30 seconds
+  after the last page closes. The size menu also has fixed sizes. The nested Hyprland keeps its own.
+- The page draws the pointer itself, so it answers at once, and moves it to where the sandbox says it
+  is as soon as it hears. Wherever the screen holds still, it lays a lossless picture over the video,
+  so text is as sharp as on the sandbox's own screen, in every browser. **Sharp** turns that off.
+- **Clipboard** is off until you turn it on, and the browser remembers it. Paste with the usual keys
+  to send this device's text. Text copied in the sandbox comes to this device while the mouse is
+  locked, and otherwise waits for a click on a button. Only text, up to 1 MiB.
+- Drop files on the page, or use **Files**, to put them in `/tmp/stream-files` in the sandbox, and
+  download from there what the agent leaves for you. One file can be 512 MiB and the folder 2 GiB.
+
 Security model:
 
+- The stream's key, in the page's address, covers the screen, input, the clipboard and the files
+  folder. The page is plain HTTP on the LAN, as before, so anyone who can read that traffic can read
+  those too. `game-stream stop` ends every transfer and changes the key.
+- Clipboard text moves only for the page that holds input, and only with its switch on. What was
+  copied in the sandbox before that stays there. An app in the sandbox can put any text on this
+  device's clipboard while the mouse is locked and the switch is on, so look before you paste into a
+  terminal. Text marked as sensitive passes only within 1.5 seconds of a key or click from the page.
+- Files need the key in a header, never in the address; a download gets its own address, which works
+  once, within a minute. The sandbox takes one plain name per file, with no path, hidden or control
+  characters, never replaces a file, follows no links out of the folder and always leaves 10 GiB free
+  on the disk. Browsers save downloads and never open them in the page. Logs hold sizes, never names,
+  contents or keys. Any file or link the sandbox offers is as untrusted as the sandbox.
 - Nothing new listens beyond host loopback. The bridge takes connections only
   on `127.0.0.1`, and Orca connects to the display over the Unix socket.
 - Each launch of a sandbox gets its own 256-bit token, minted by Orca when the

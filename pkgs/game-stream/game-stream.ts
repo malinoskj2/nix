@@ -37,6 +37,9 @@ const tools = {
   ffmpeg: process.env.GAME_STREAM_FFMPEG ?? "ffmpeg",
   tcpNoDelay: process.env.GAME_STREAM_TCP_NODELAY,
   bridge: process.env.GAME_STREAM_BRIDGE ?? "wl-input-bridge",
+  still: process.env.GAME_STREAM_STILL ?? "wl-still",
+  clipboardWatch: process.env.GAME_STREAM_CLIPBOARD_WATCH ?? "game-stream-clipboard-watch",
+  clipboardSet: process.env.GAME_STREAM_WL_COPY ?? "wl-copy",
   player: process.env.GAME_STREAM_PLAYER ?? new URL("./player.html", import.meta.url).pathname,
 };
 
@@ -96,6 +99,8 @@ async function listen(argv: string[]) {
       stateDir: dir,
       displayDir: displayDir(),
       player: tools.player,
+      // This sandbox's own /tmp: the home folder is shared between sandboxes.
+      filesDir: process.env.GAME_STREAM_FILES ?? "/tmp/stream-files",
       candidateIp: options.candidateIp ?? containerIp(),
       webrtcPort: options.webrtcPort,
       idleMs: Number(process.env.GAME_STREAM_IDLE_MS) || 30_000,
@@ -104,6 +109,9 @@ async function listen(argv: string[]) {
         mediamtx: tools.mediamtx,
         ffmpeg: tools.ffmpeg,
         bridge: tools.bridge,
+        still: tools.still,
+        clipboardSet: [tools.clipboardSet, "--type", "text/plain"],
+        clipboardWatch: [tools.clipboardWatch],
         encode: [process.execPath, process.argv[1], "encode"],
       },
     },
@@ -112,8 +120,8 @@ async function listen(argv: string[]) {
       displayUp: bringDisplayUp,
       audioSource: defaultAudioSource,
       windows: swayWindows,
-      setMode: (output, mode) => setSwayMode(output, mode),
-      outputSize: (output) => swayOutputSize(output),
+      setMode: setSwayMode,
+      outputSize: swayOutputSize,
       freePort: freeLoopbackPort,
     },
   );
@@ -159,6 +167,7 @@ async function start(argv: string[]) {
   if (listener.active) console.log("game-stream: a page is already watching; output and audio choices apply from the next stream");
   console.log(`Owner URL:  ${url ?? `(no AGENT_PREVIEW_URL_${port}; this sandbox has no preview port mapping)`}`);
   console.log(`Local URL:  ${localUrl}`);
+  console.log(`Files:      ${listener.files} (the page puts files here and downloads from here)`);
   console.log("Open the owner URL in an Orca tab, or Open game stream on the sandbox's tab; click the video (or F8) to play.");
 }
 
@@ -186,6 +195,8 @@ async function status(argv: string[]) {
     viewers: s.viewers,
     inputConnected: s.inputConnected,
     inputBridgeReady: s.bridgeReady,
+    localCursor: s.localCursor,
+    files: s.files,
     error: s.error ?? null,
     log: paths(dir).log,
     pid: s.pid,
@@ -204,6 +215,7 @@ async function status(argv: string[]) {
   }
   if (report.encoderNote) console.log(`  Encoder:    ${report.encoderNote}`);
   if (report.error) console.log(`  Error:      ${report.error}`);
+  console.log(`  Files:      ${report.files}`);
   console.log(`  Log:        ${report.log}`);
 }
 

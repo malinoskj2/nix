@@ -199,6 +199,8 @@ export interface EncodeInputs {
   fps: number;
   outputHz: number;
   audio: string | false;
+  // Whether the capture draws the pointer; not when pages draw it themselves.
+  cursor: boolean;
   rtspUrl: string;
 }
 
@@ -228,6 +230,7 @@ export function captureArgs(i: EncodeInputs): string[] {
     "-o",
     i.output,
     "-D",
+    ...(i.cursor ? [] : ["--no-cursor"]),
     ...rate,
     "-c",
     i.encoder,
@@ -425,11 +428,35 @@ export interface DisplayOutput {
   height: number;
   // Millihertz; absent when the compositor doesn't say, which reads as 60 Hz.
   refresh?: number;
+  // Output pixels per layout pixel; absent means 1.
+  scale?: number;
   focused: boolean;
 }
 
 export function outputHz(o: DisplayOutput): number {
   return o.refresh ? Math.round(o.refresh / 1000) : 60;
+}
+
+const FIT_MAX = { width: 3840, height: 2160 };
+const FIT_MIN = { width: 480, height: 320 };
+
+export interface OutputMode {
+  width: number;
+  height: number;
+  scale: number;
+}
+
+// The output mode for a page's window, given in the screen's own pixels: the same size, so each pixel
+// maps to one, unless it is past what the encoders take. Encoders need even sides, and grim can't
+// read a width that isn't a multiple of 4.
+export function fitMode(width: number, height: number, scale: number): OutputMode {
+  const shrink = Math.min(1, FIT_MAX.width / width, FIT_MAX.height / height);
+  const side = (size: number, step: number, least: number) => Math.max(least, Math.floor((size * shrink) / step) * step);
+  return {
+    width: side(width, 4, FIT_MIN.width),
+    height: side(height, 2, FIT_MIN.height),
+    scale: Math.max(0.5, Math.round(scale * shrink * 1000) / 1000),
+  };
 }
 
 // sway's headless outputs take any refresh, so one slower than the stream is raised for it.

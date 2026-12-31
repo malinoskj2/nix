@@ -1,7 +1,9 @@
 {
+  coreutils,
   esbuild,
   ffmpeg,
   lib,
+  libpng,
   libxkbcommon,
   mediamtx,
   nodejs-slim,
@@ -9,36 +11,68 @@
   runCommand,
   runCommandCC,
   wayland,
+  wayland-protocols,
   wayland-scanner,
   wf-recorder,
+  wl-clipboard,
   wlroots,
   writeShellApplication,
+  writeShellScript,
 }:
 let
-  protocols = "${wlroots.src}/protocol";
+  protocols = lib.concatStringsSep " " [
+    "${wlroots.src}/protocol/wlr-virtual-pointer-unstable-v1.xml"
+    "${wlroots.src}/protocol/virtual-keyboard-unstable-v1.xml"
+    "${wayland-protocols}/share/wayland-protocols/staging/ext-image-capture-source/ext-image-capture-source-v1.xml"
+    "${wayland-protocols}/share/wayland-protocols/staging/ext-image-copy-capture/ext-image-copy-capture-v1.xml"
+    "${wayland-protocols}/share/wayland-protocols/staging/ext-foreign-toplevel-list/ext-foreign-toplevel-list-v1.xml"
+  ];
 
-  bridge =
-    runCommandCC "wl-input-bridge"
+  helpers =
+    runCommandCC "game-stream-helpers"
       {
         nativeBuildInputs = [
           pkg-config
           wayland-scanner
         ];
         buildInputs = [
+          libpng
           libxkbcommon
           wayland
         ];
       }
       ''
-        for proto in wlr-virtual-pointer-unstable-v1 virtual-keyboard-unstable-v1; do
-          wayland-scanner client-header ${protocols}/$proto.xml $proto-client-protocol.h
-          wayland-scanner private-code ${protocols}/$proto.xml $proto-protocol.c
+        for proto in ${protocols}; do
+          name=$(basename "$proto" .xml)
+          wayland-scanner client-header "$proto" "$name-client-protocol.h"
+          wayland-scanner private-code "$proto" "$name-protocol.c"
         done
+        cp ${./wl-capture.h} wl-capture.h
         mkdir -p $out/bin
-        $CC -O2 -Wall -Wextra -Werror -I. ${./wl-input-bridge.c} \
-          wlr-virtual-pointer-unstable-v1-protocol.c virtual-keyboard-unstable-v1-protocol.c \
-          $(pkg-config --cflags --libs wayland-client xkbcommon) -o $out/bin/wl-input-bridge
+        for program in ${./wl-input-bridge.c} ${./wl-still.c}; do
+          name=$(basename "$program" .c)
+          $CC -O2 -Wall -Wextra -Werror -I. "$program" ./*-protocol.c \
+            $(pkg-config --cflags --libs wayland-client xkbcommon libpng) -o "$out/bin/''${name#*-}"
+        done
       '';
+
+  recorder = wf-recorder.overrideAttrs (old: {
+    patches = (old.patches or [ ]) ++ [ ./wf-recorder.patch ];
+  });
+
+  # wl-paste runs this at each change, with the text on stdin: one line, empty when there is none.
+  clipboardLine = writeShellScript "game-stream-clipboard-line" ''
+    case "$CLIPBOARD_STATE" in
+      data | sensitive)
+        printf '%s ' "$CLIPBOARD_STATE"
+        ${coreutils}/bin/head -c "$((CLIPBOARD_MAX + 1))" | ${coreutils}/bin/base64 -w0
+        ;;
+    esac
+    echo
+  '';
+  clipboardWatch = writeShellScript "game-stream-clipboard-watch" ''
+    exec ${lib.getExe' wl-clipboard "wl-paste"} --type text --watch ${clipboardLine}
+  '';
 
   tcpNoDelay = runCommandCC "game-stream-tcp-nodelay" { } ''
     mkdir -p $out/lib
@@ -60,9 +94,12 @@ writeShellApplication {
   name = "game-stream";
   runtimeEnv = {
     GAME_STREAM_MEDIAMTX = lib.getExe mediamtx;
-    GAME_STREAM_WF_RECORDER = lib.getExe wf-recorder;
+    GAME_STREAM_WF_RECORDER = lib.getExe recorder;
+    GAME_STREAM_WL_COPY = lib.getExe' wl-clipboard "wl-copy";
+    GAME_STREAM_CLIPBOARD_WATCH = clipboardWatch;
     GAME_STREAM_FFMPEG = lib.getExe ffmpeg;
-    GAME_STREAM_BRIDGE = "${bridge}/bin/wl-input-bridge";
+    GAME_STREAM_BRIDGE = "${helpers}/bin/wl-input-bridge";
+    GAME_STREAM_STILL = "${helpers}/bin/wl-still";
     GAME_STREAM_TCP_NODELAY = "${tcpNoDelay}/lib/tcp-nodelay.so";
     GAME_STREAM_PLAYER = "${./player.html}";
   };
@@ -71,7 +108,7 @@ writeShellApplication {
     exec ${lib.getExe nodejs-slim} ${script}/game-stream.mjs "$@"
   '';
   passthru = {
-    inherit bridge tcpNoDelay;
+    inherit helpers recorder tcpNoDelay;
     tests.unit =
       runCommand "game-stream-tests"
         {
@@ -83,8 +120,9 @@ writeShellApplication {
         ''
           cp ${source}/*.ts .
           cp ${./game-stream.test.ts} game-stream.test.ts
+          cp ${./files.test.ts} files.test.ts
           cp ${./player.html} player.html
-          node --test game-stream.test.ts
+          node --test game-stream.test.ts files.test.ts
           touch "$out"
         '';
   };

@@ -6,6 +6,9 @@ const KEY_MAX = 511;
 const MAX_DELTA = 10_000;
 const MAX_EXTENT = 16_384;
 const MAX_SCROLL = 1_000;
+const MAX_NOTCHES = 100;
+const MAX_WINDOW = 16_384;
+const MAX_SEQ = 0xffff_ffff;
 
 function finite(text: string | undefined, limit: number): number | null {
   if (text === undefined || !/^-?\d+(\.\d+)?$/.test(text)) return null;
@@ -20,8 +23,11 @@ function integer(text: string | undefined, min: number, max: number): number | n
 }
 
 export type InputCommand =
-  | { kind: "bridge"; line: string }
-  | { kind: "resolution"; mode: (typeof RESOLUTIONS)[number] };
+  // seq numbers a motion, for the cursor position that includes it.
+  | { kind: "bridge"; line: string; seq?: number }
+  | { kind: "resolution"; width: number; height: number }
+  | { kind: "fit"; width: number; height: number; scale: number }
+  | { kind: "clipboard"; on: boolean };
 
 // Rebuilds each accepted command from parsed numbers, so nothing the page sends reaches the bridge verbatim.
 export function parseInputLine(raw: string): InputCommand | null {
@@ -29,10 +35,11 @@ export function parseInputLine(raw: string): InputCommand | null {
   const [verb, ...args] = parts;
   switch (verb) {
     case "m": {
-      if (args.length !== 2) return null;
+      if (args.length !== 3) return null;
       const dx = finite(args[0], MAX_DELTA);
       const dy = finite(args[1], MAX_DELTA);
-      return dx === null || dy === null ? null : { kind: "bridge", line: `m ${dx} ${dy}` };
+      const seq = integer(args[2], 1, MAX_SEQ);
+      return dx === null || dy === null || seq === null ? null : { kind: "bridge", line: `m ${dx} ${dy} ${seq}`, seq };
     }
     case "a": {
       if (args.length !== 4) return null;
@@ -48,6 +55,13 @@ export function parseInputLine(raw: string): InputCommand | null {
       const button = integer(args[0], BTN_MIN, BTN_MAX);
       const state = integer(args[1], 0, 1);
       return button === null || state === null ? null : { kind: "bridge", line: `b ${button} ${state}` };
+    }
+    // Wheel notches; s is smooth scrolling, as from a touchpad, and s with 0 ends it.
+    case "w": {
+      if (args.length !== 2) return null;
+      const axis = integer(args[0], 0, 1);
+      const notches = finite(args[1], MAX_NOTCHES);
+      return axis === null || !notches || !Number.isInteger(notches) ? null : { kind: "bridge", line: `w ${axis} ${notches}` };
     }
     case "s": {
       if (args.length !== 2) return null;
@@ -65,8 +79,19 @@ export function parseInputLine(raw: string): InputCommand | null {
       return args.length === 0 ? { kind: "bridge", line: "r" } : null;
     case "R": {
       const mode = RESOLUTIONS.find((m) => m === args[0]);
-      return args.length === 1 && mode ? { kind: "resolution", mode } : null;
+      if (args.length !== 1 || !mode) return null;
+      const [width, height] = mode.split("x").map(Number);
+      return { kind: "resolution", width, height };
     }
+    case "F": {
+      if (args.length !== 3) return null;
+      const width = integer(args[0], 1, MAX_WINDOW);
+      const height = integer(args[1], 1, MAX_WINDOW);
+      const scale = finite(args[2], 8);
+      return width === null || height === null || scale === null || scale < 0.25 ? null : { kind: "fit", width, height, scale };
+    }
+    case "C":
+      return args.length === 1 && (args[0] === "0" || args[0] === "1") ? { kind: "clipboard", on: args[0] === "1" } : null;
     default:
       return null;
   }

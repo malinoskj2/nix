@@ -586,6 +586,16 @@ Treat a bump as a hardware change and test it on the device.
   of custom priorities when updating the 1.8.2 version assertion.
 - **Orca.** [`pkgs/orca-ade/`](../pkgs/orca-ade) builds one stablyai/orca release from source with
   our patches. [updating-orca.md](updating-orca.md) says how to move it and what each patch needs.
+- **Game stream capture.** [`pkgs/game-stream/`](../pkgs/game-stream) patches wf-recorder with
+  [`wf-recorder.patch`](../pkgs/game-stream/wf-recorder.patch): `--no-cursor` leaves out the pointer,
+  which the page draws, and a whole output is captured as such, since upstream's region of it in
+  logical pixels loses edges at fractional scales. `wl-still` and `wl-input-bridge` read the screen
+  and the pointer through `ext-image-copy-capture-v1`, whose protocol files come from
+  `wayland-protocols` and wlroots. Hyprland 0.57 answers every capture of the pointer's picture with
+  `failed`, so its pointer stays in the video; once it sends one, `cursor` in `server.ts` can cover
+  it too. After a sway, wlroots, wf-recorder or wl-clipboard update, open a stream page and check
+  that the pointer moves and changes shape, a still page of text turns exact, a window at 150%
+  scale shows its right and bottom edges, and text copies both ways with **Clipboard** on.
 - **GitHub's GraphQL schema.** `checks.<system>.agent-github` validates and runs
   the broker's GraphQL queries against `@octokit/graphql-schema`, GitHub's
   published schema, with graphql-js, both at the versions in

@@ -11,6 +11,7 @@ import {
   effectiveFps,
   ENCODER_CODEC,
   encoderLadder,
+  fitMode,
   mediaServerConfig,
   mseMime,
   NAME,
@@ -28,10 +29,13 @@ import {
   type DisplayOutput,
   type Encoder,
   type EncodeInputs,
+  type OutputMode,
   type Preferences,
 } from "./config.ts";
+import { FileError, FileShare } from "./files.ts";
+import { parseCursorLine, StillSplitter, type CursorMessage } from "./helpers.ts";
 import { FragmentSplitter, IvfSplitter, KeyframeGate, type VideoConfig, type VideoSample } from "./webcodecs.ts";
-import { parseInputLine, RESOLUTIONS } from "./input.ts";
+import { parseInputLine, RESOLUTIONS, type InputCommand } from "./input.ts";
 import { publishStream } from "./orca.ts";
 import { processRef, type ProcessRef } from "./processes.ts";
 import { acceptTextSocket, type TextSocket } from "./websocket.ts";
@@ -48,14 +52,23 @@ const AUDIO_PUBLISH_WAIT_MS = 2000;
 const WEBCODECS_BACKLOG = 1024 * 1024;
 // Main profile, level 5.1, 8-bit: what NVENC sends up to 4K at 60, and what the page checks it decodes.
 const AV1_CODEC = "av01.0.13M.08";
+const BRIDGE_READY_MS = 3000;
+export const CLIPBOARD_MAX = 1024 * 1024;
+const CLIPBOARD_SET_MS = 2000;
+const OWN_COPY_MS = 1500;
+// Input that arrives while the clipboard is being set waits for it.
+const MAX_HELD_MESSAGES = 512;
+// A page this far behind gets no more sharp patches until it has caught up.
+const STILL_BACKLOG = 4 * 1024 * 1024;
+const KEY_HEADER = "x-game-stream-key";
 
 export interface Platform {
   outputs(): Promise<DisplayOutput[]>;
   displayUp(): Promise<void>;
   audioSource(): Promise<string | false>;
   windows(output: string): Promise<number>;
-  setMode(output: string, mode: string): Promise<void>;
-  outputSize(output: string): Promise<{ width: number; height: number } | null>;
+  setMode(output: string, mode: string, scale: number): Promise<void>;
+  outputSize(output: string): Promise<OutputMode | null>;
   freePort(): Promise<number>;
 }
 
@@ -64,6 +77,8 @@ export interface ServeConfig {
   stateDir: string;
   displayDir: string;
   player: string;
+  // Where pages put files and take them from.
+  filesDir: string;
   candidateIp: string | null;
   webrtcPort: number;
   // Everything a viewer started stops this long after the last page leaves.
@@ -74,6 +89,12 @@ export interface ServeConfig {
     mediamtx: string;
     ffmpeg: string;
     bridge: string;
+    still: string;
+    // Reads text on stdin and makes it the clipboard.
+    clipboardSet: string[];
+    // Prints one line each time the clipboard changes, and one at the start: "data" or "sensitive" and
+    // the text in base64, or nothing when it isn't text. Over CLIPBOARD_MAX bytes it may be cut.
+    clipboardWatch: string[];
     // Runs `game-stream encode <json>`.
     encode: string[];
   };
@@ -96,6 +117,9 @@ export interface ServeStatus {
   viewers: number;
   inputConnected: boolean;
   bridgeReady: boolean;
+  // Whether pages draw the pointer, which the video then leaves out.
+  localCursor: boolean;
+  files: string;
   children: ProcessRef[];
   error?: string;
 }
@@ -176,6 +200,18 @@ async function stopChild(child: ChildProcess | null, ms: number) {
 }
 
 const MAX_LINE = 64 * 1024;
+
+function eachLine(stream: NodeJS.ReadableStream | null, max: number, onLine: (line: string) => void) {
+  if (!stream) return;
+  let partial = "";
+  stream.setEncoding("utf8");
+  stream.on("data", (d: string) => {
+    const lines = (partial + d).split("\n");
+    partial = lines.pop() ?? "";
+    for (const line of lines) onLine(line);
+    if (partial.length > max) partial = "";
+  });
+}
 
 function prefixed(stream: NodeJS.ReadableStream | null, name: string, onLine?: (line: string) => void) {
   if (!stream) return;
@@ -259,6 +295,16 @@ interface Pipeline {
   hz: number;
   width: number;
   height: number;
+  scale: number;
+  // Whether the bridge reports the cursor; null until it is ready.
+  cursor: boolean | null;
+  cursorImage: CursorMessage | null;
+  cursorAt: CursorMessage | null;
+  // The last motion passed on. Pages count on from it.
+  motion: number;
+  bridgeWaiters: Set<() => void>;
+  still: Supervised | null;
+  clipboard: Supervised | null;
   user: string;
   pass: string;
   rtspPort: number;
@@ -270,6 +316,11 @@ interface Pipeline {
   // MediaMTX sessions publishing sound now; the MSE remux leaves audio out while there are none.
   audioSessions: Set<string>;
   publishWaiters: Set<() => void>;
+}
+
+interface StillPage {
+  socket: TextSocket;
+  behind: boolean;
 }
 
 interface EncoderRun {
@@ -284,6 +335,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
   process.umask(0o077);
   const p = paths(config.stateDir);
   const player = readFileSync(config.player);
+  const files = new FileShare(config.filesDir);
   let token = loadKey(p.key);
   publishStream(config.displayDir, config.port, token);
 
@@ -302,6 +354,8 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     viewers: 0,
     inputConnected: false,
     bridgeReady: false,
+    localCursor: false,
+    files: files.dir,
     children: [],
   };
 
@@ -315,17 +369,24 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
   let retryEncoder: Encoder | null = null;
   const viewers = new Set<Viewer>();
   let controller: TextSocket | null = null;
-  let resizing = false;
+  let wantedMode: OutputMode | null = null;
+  let resizing: Promise<void> | null = null;
+  const stills = new Set<StillPage>();
+  // Set by the page or sent to it last, so the watcher's report of it goes no further.
+  let clipboardSeen: string | null = null;
+  // The last key or button the page pressed.
+  let pressedAt = 0;
   let idleTimer: NodeJS.Timeout | null = null;
   let lingerTimer: NodeJS.Timeout | null = null;
 
   const writeStatus = () => {
-    status.children = [pipeline?.mediaServer.child?.pid, pipeline?.bridge.child?.pid, encoder?.child.pid, ...[...viewers].map((v) => v.remux?.pid)]
+    status.children = [pipeline?.mediaServer.child?.pid, pipeline?.bridge.child?.pid, encoder?.child.pid, pipeline?.still?.child?.pid, pipeline?.clipboard?.child?.pid, ...[...viewers].map((v) => v.remux?.pid)]
       .map((pid) => (pid === undefined ? null : processRef(pid)))
       .filter((ref): ref is ProcessRef => ref !== null);
     status.viewers = [...viewers].filter((v) => !v.closed).length;
     status.active = pipeline !== null;
     status.encoder = encoder?.encoder ?? null;
+    status.localCursor = pipeline?.cursor === true;
     if (!encoder) status.fps = null;
     const tmp = `${p.status}.tmp`;
     writeFileSync(tmp, JSON.stringify(status) + "\n", { mode: 0o600 });
@@ -389,7 +450,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       const mode = raisedMode(output, fps);
       if (mode) {
         raised = output;
-        await platform.setMode(output.name, mode).catch((err: Error) => console.error(`[game-stream] could not set ${output.name} to ${mode}: ${err.message}`));
+        await platform.setMode(output.name, mode, output.scale ?? 1).catch((err: Error) => console.error(`[game-stream] could not set ${output.name} to ${mode}: ${err.message}`));
         const now = (await platform.outputs()).find((o) => o.name === output.name && o.display === output.display);
         if (now) hz = outputHz(now);
       }
@@ -400,6 +461,14 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
         hz,
         width: output.width,
         height: output.height,
+        scale: output.scale ?? 1,
+        cursor: null,
+        cursorImage: null,
+        cursorAt: null,
+        motion: 0,
+        bridgeWaiters: new Set(),
+        still: null,
+        clipboard: null,
         user: randomBytes(9).toString("hex"),
         pass: randomBytes(18).toString("hex"),
         rtspPort: await platform.freePort(),
@@ -453,10 +522,19 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
         "input",
         () => {
           status.bridgeReady = false;
-          const child = spawn(config.tools.bridge, ["--output", output.name], { env, stdio: ["pipe", "ignore", "pipe"] });
+          // Hyprland reports where its cursor is but never its picture, so there it stays in the video.
+          const report = output.compositor === "sway" && next.cursor !== false ? ["--cursor"] : [];
+          const child = spawn(config.tools.bridge, ["--output", output.name, ...report], { env, stdio: ["pipe", "pipe", "pipe"] });
           child.stdin?.on("error", () => {});
+          eachLine(child.stdout, 2 * 1024 * 1024, (line) => {
+            const message = next.cursor ? parseCursorLine(line) : null;
+            if (message) sendCursor(next, message);
+          });
           prefixed(child.stderr, "input", (line) => {
             if (line.includes("wl-input-bridge: ready")) {
+              // The encoder starts by what the first bridge said, so a later one only follows it.
+              next.cursor ??= line.includes("with cursor");
+              for (const wake of next.bridgeWaiters) wake();
               status.bridgeReady = true;
               writeStatus();
             }
@@ -508,14 +586,19 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     console.error(`[game-stream] stopping the pipeline: ${reason}`);
     pipeline = null;
     for (const v of viewers) closeViewer(v, 1001, reason);
+    for (const page of stills) page.socket.close(1001, reason);
+    stills.clear();
     if (controller && !controller.closed) {
       toBridge(current, "r");
       controller.close(1001, reason);
     }
     controller = null;
+    clipboardSeen = null;
+    wantedMode = null;
+    await resizing;
     status.inputConnected = false;
     await (encoderChange = encoderChange.then(stopEncoder));
-    await Promise.all([current.bridge.stop(2000), current.mediaServer.stop(3000)]);
+    await Promise.all([current.bridge.stop(2000), current.mediaServer.stop(3000), current.still?.stop(1000), current.clipboard?.stop(1000)]);
     // The page may have resized sway's output, and the stream raised its refresh.
     await restoreOutput(current.output);
     rmSync(p.mediaConfig, { force: true });
@@ -530,8 +613,9 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     if (output.compositor !== "sway") return;
     const mode = `${output.width}x${output.height}${output.refresh ? `@${(output.refresh / 1000).toFixed(3)}Hz` : ""}`;
     const now = (await platform.outputs().catch(() => [])).find((o) => o.name === output.name && o.display === output.display);
-    if (now && (now.width !== output.width || now.height !== output.height || outputHz(now) !== outputHz(output))) {
-      await platform.setMode(output.name, mode).catch((err: Error) => console.error(`[game-stream] could not restore ${output.name} to ${mode}: ${err.message}`));
+    const scale = output.scale ?? 1;
+    if (now && (now.width !== output.width || now.height !== output.height || outputHz(now) !== outputHz(output) || (now.scale ?? 1) !== scale)) {
+      await platform.setMode(output.name, mode, scale).catch((err: Error) => console.error(`[game-stream] could not restore ${output.name} to ${mode}: ${err.message}`));
     }
   }
 
@@ -544,6 +628,35 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     const stdin = current?.bridge.child?.stdin;
     if (stdin?.writable) stdin.write(line + "\n");
   };
+
+  function waitBridge(current: Pipeline): Promise<void> {
+    if (current.cursor !== null) return Promise.resolve();
+    return new Promise((resolve) => {
+      const done = () => {
+        clearTimeout(timer);
+        current.bridgeWaiters.delete(done);
+        // One that isn't ready by now may never be; the video draws the cursor.
+        current.cursor ??= false;
+        resolve();
+      };
+      const timer = setTimeout(done, BRIDGE_READY_MS);
+      current.bridgeWaiters.add(done);
+    });
+  }
+
+  function sendCursor(current: Pipeline, message: CursorMessage) {
+    if (message.type === "cursor/image") current.cursorImage = message;
+    else current.cursorAt = message;
+    if (pipeline !== current) return;
+    const text = JSON.stringify(message);
+    controller?.send(text);
+    for (const v of viewers) v.socket.send(text);
+  }
+
+  function sendCursorNow(current: Pipeline, socket: TextSocket) {
+    if (!current.cursor) return;
+    for (const message of [current.cursorImage, current.cursorAt]) if (message) socket.send(JSON.stringify(message));
+  }
 
   // ---- Encoder ----
 
@@ -584,6 +697,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       fps,
       outputHz: current.hz,
       audio: current.audio,
+      cursor: !current.cursor,
       rtspUrl: `rtsp://${current.user}:${current.pass}@127.0.0.1:${current.rtspPort}/${STREAM}`,
     };
     const settings = JSON.stringify(inputs);
@@ -618,6 +732,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
   }
 
   async function startEncoder(current: Pipeline, codecs: Codec[][]) {
+    await waitBridge(current);
     const ladder = encoderLadder(codecs, config.nvenc);
     const notes: string[] = [];
     for (const choice of ladder) {
@@ -701,49 +816,175 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     };
   }
 
-  async function resize(socket: TextSocket, mode: string) {
-    const current = pipeline;
-    if (!current || current.output.compositor !== "sway" || resizing) return;
-    resizing = true;
-    try {
-      await restartEncoder(current, () => platform.setMode(current.output.name, `${mode}@${current.hz}Hz`));
-      socket.send(JSON.stringify({ type: "resized", size: await platform.outputSize(current.output.name) }));
-      broadcast({ type: "reconnect", reason: "resized" });
-    } catch (err) {
-      socket.send(JSON.stringify({ type: "error", value: `resize failed: ${(err as Error).message}` }));
-    } finally {
-      resizing = false;
-    }
+  // Sizes asked for while one is being set replace each other, so a window being dragged costs one or two changes.
+  function resize(current: Pipeline, mode: OutputMode): Promise<void> {
+    if (current.output.compositor !== "sway") return Promise.resolve();
+    wantedMode = mode;
+    resizing ??= (async () => {
+      let changed = false;
+      try {
+        while (wantedMode && pipeline === current) {
+          const next: OutputMode = wantedMode;
+          wantedMode = null;
+          if (next.width === current.width && next.height === current.height && next.scale === current.scale) continue;
+          await restartEncoder(current, () => platform.setMode(current.output.name, `${next.width}x${next.height}@${current.hz}Hz`, next.scale));
+          changed = true;
+          // A cursor the new size left outside comes back in only with a motion.
+          toBridge(current, `m 0 0 ${current.motion}`);
+        }
+      } finally {
+        if (changed) broadcast({ type: "reconnect", reason: "resized" });
+      }
+    })().finally(() => {
+      resizing = null;
+    });
+    return resizing;
+  }
+
+  const commandMode = (command: InputCommand & { kind: "fit" | "resolution" }): OutputMode =>
+    command.kind === "fit" ? fitMode(command.width, command.height, command.scale) : { width: command.width, height: command.height, scale: 1 };
+
+  // ---- Clipboard: text only, and only for the page that holds input with its switch on ----
+
+  async function setClipboard(current: Pipeline, text: string) {
+    clipboardSeen = text;
+    const [program, ...args] = config.tools.clipboardSet;
+    const child = spawn(program, args, { env: childEnv(current.output.display), stdio: ["pipe", "ignore", "ignore"] });
+    child.stdin.on("error", () => {});
+    child.stdin.end(text);
+    // It leaves a process behind that serves the text, so its exit is what says it's set.
+    const ok = await new Promise<boolean>((resolve) => {
+      const timer = setTimeout(() => {
+        child.kill("SIGKILL");
+        resolve(false);
+      }, CLIPBOARD_SET_MS);
+      const done = (value: boolean) => {
+        clearTimeout(timer);
+        resolve(value);
+      };
+      child.once("error", () => done(false));
+      child.once("exit", (code) => done(code === 0));
+    });
+    if (!ok) throw new Error("the sandbox's clipboard could not be set");
+  }
+
+  function watchClipboard(current: Pipeline) {
+    if (current.clipboard) return;
+    const [program, ...args] = config.tools.clipboardWatch;
+    current.clipboard = new Supervised(
+      "clipboard",
+      () => {
+        const child = spawn(program, args, { env: { ...childEnv(current.output.display), CLIPBOARD_MAX: String(CLIPBOARD_MAX) }, stdio: ["ignore", "pipe", "pipe"] });
+        // What was copied before the switch was on stays in the sandbox.
+        let first = true;
+        eachLine(child.stdout, CLIPBOARD_MAX * 2, (line) => {
+          const [state, encoded = ""] = line.split(" ");
+          // Password managers mark what they copy, but so do private browser windows, which every
+          // Playwright page is: a marked text goes to the page only when its own input just copied it.
+          const raw = state === "data" || Date.now() - pressedAt < OWN_COPY_MS ? Buffer.from(encoded, "base64") : Buffer.alloc(0);
+          const text = raw.toString("utf8");
+          if (first || !text || text === clipboardSeen) {
+            first = false;
+            return;
+          }
+          clipboardSeen = text;
+          if (pipeline !== current || !current.clipboard) return;
+          controller?.send(JSON.stringify(raw.length > CLIPBOARD_MAX ? { type: "clipboard/too-big" } : { type: "clipboard", text }));
+        });
+        prefixed(child.stderr, "clipboard");
+        setImmediate(writeStatus);
+        return child;
+      },
+      (message) => console.error(`[game-stream] ${message}`),
+    );
+    current.clipboard.start();
+  }
+
+  function endClipboard(current: Pipeline | null) {
+    const watcher = current?.clipboard;
+    if (!current || !watcher) return;
+    current.clipboard = null;
+    void watcher.stop(1000).then(writeStatus);
   }
 
   async function attachInput(req: http.IncomingMessage, socket: Duplex, head: Buffer, streamKey: string) {
     const previous = controller;
     let current: Pipeline | null = null;
-    const self = acceptTextSocket(req, socket, head, {
-      onText(text) {
-        if (controller !== self || !current) return;
-        const lines = text.split("\n").filter(Boolean);
-        for (const raw of lines.slice(0, MAX_LINES_PER_MESSAGE)) {
-          const command = parseInputLine(raw);
-          if (!command) continue;
-          if (command.kind === "bridge") toBridge(current, command.line);
-          else void resize(self!, command.mode);
-        }
+    // The page's size and clipboard switch can come before the pipeline is up.
+    let earlyMode: OutputMode | null = null;
+    let clipboard = false;
+    let settingClipboard = false;
+    const incoming: string[] = [];
+
+    const setMode = (mode: OutputMode) => {
+      if (!current) {
+        earlyMode = mode;
+        return;
+      }
+      resize(current, mode)
+        .then(async () => self!.send(JSON.stringify({ type: "resized", size: await platform.outputSize(current!.output.name) })))
+        .catch((err: Error) => self!.send(JSON.stringify({ type: "error", value: `resize failed: ${err.message}` })));
+    };
+    const run = (text: string) => {
+      // "T", a newline, then text for the clipboard. What follows, as the paste itself, waits until it is set.
+      if (text.startsWith("T\n")) {
+        const value = text.slice(2);
+        if (!current || !clipboard || !value) return;
+        settingClipboard = true;
+        void setClipboard(current, value)
+          .catch((err: Error) => self!.send(JSON.stringify({ type: "error", value: err.message })))
+          .then(() => {
+            settingClipboard = false;
+            drain();
+          });
+        return;
+      }
+      for (const raw of text.split("\n").filter(Boolean).slice(0, MAX_LINES_PER_MESSAGE)) {
+        const command = parseInputLine(raw);
+        if (!command) continue;
+        if (command.kind === "clipboard") {
+          clipboard = command.on;
+          if (current && clipboard) watchClipboard(current);
+          else endClipboard(current);
+        } else if (command.kind === "bridge") {
+          if (!current) continue;
+          if (command.seq) current.motion = command.seq;
+          if (/^[kb] \d+ 1$/.test(command.line)) pressedAt = Date.now();
+          toBridge(current, command.line);
+        } else setMode(commandMode(command));
+      }
+    };
+    const drain = () => {
+      while (incoming.length && !settingClipboard && controller === self) run(incoming.shift()!);
+    };
+    const self = acceptTextSocket(
+      req,
+      socket,
+      head,
+      {
+        onText(text) {
+          if (controller !== self || incoming.length >= MAX_HELD_MESSAGES) return;
+          incoming.push(text);
+          drain();
+        },
+        onClose() {
+          if (controller !== self) return;
+          controller = null;
+          toBridge(pipeline, "r");
+          endClipboard(pipeline);
+          status.inputConnected = false;
+          writeStatus();
+          touch();
+        },
       },
-      onClose() {
-        if (controller !== self) return;
-        controller = null;
-        toBridge(pipeline, "r");
-        status.inputConnected = false;
-        writeStatus();
-        touch();
-      },
-    });
+      CLIPBOARD_MAX + 2,
+    );
     if (!self || self.closed) return;
     // One controller at a time; the newest page takes over and the old one stops reconnecting.
     controller = self;
     if (previous && !previous.closed) {
       toBridge(pipeline, "r");
+      endClipboard(pipeline);
       previous.close(4000, "replaced");
     }
     status.inputConnected = true;
@@ -758,6 +999,9 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     }
     if (self.closed) return;
     try {
+      if (earlyMode) await resize(current, earlyMode).catch((err: Error) => self.send(JSON.stringify({ type: "error", value: `resize failed: ${err.message}` })));
+      if (self.closed) return;
+      if (clipboard) watchClipboard(current);
       self.send(
         JSON.stringify({
           type: "hello",
@@ -765,12 +1009,91 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
           resizable: current.output.compositor === "sway",
           modes: RESOLUTIONS,
           size: await platform.outputSize(current.output.name),
+          motion: current.motion,
+          clipboardMax: CLIPBOARD_MAX,
+          files: { dir: files.dir, max: files.limits.file },
           ...(await pageState(current)),
         }),
       );
+      sendCursorNow(current, self);
     } catch (err) {
       self.send(JSON.stringify({ type: "error", value: (err as Error).message }));
     }
+  }
+
+  // ---- Sharp patches: lossless pictures of what has held still, over the video ----
+
+  function startStill(current: Pipeline) {
+    if (current.still) {
+      // Starts the picture over, for the page that has just come.
+      current.still.child?.stdin?.write("f\n");
+      return;
+    }
+    current.still = new Supervised(
+      "still",
+      () => {
+        const child = spawn(config.tools.still, ["--output", current.output.name, ...(current.cursor ? [] : ["--cursors"])], {
+          env: childEnv(current.output.display),
+          stdio: ["pipe", "pipe", "pipe"],
+        });
+        child.stdin?.on("error", () => {});
+        prefixed(child.stderr, "still");
+        const splitter = new StillSplitter((kind, record) => {
+          for (const page of stills) {
+            if (kind === "P" && (page.behind ||= page.socket.buffered > STILL_BACKLOG)) continue;
+            page.socket.sendBinary(record);
+          }
+        });
+        child.stdout?.on("data", (chunk: Buffer) => {
+          try {
+            splitter.push(chunk);
+          } catch (err) {
+            console.error(`[still] ${(err as Error).message}`);
+            child.kill("SIGTERM");
+          }
+        });
+        setImmediate(writeStatus);
+        return child;
+      },
+      // The video goes on without it.
+      (message) => console.error(`[game-stream] ${message}`),
+    );
+    current.still.start();
+  }
+
+  async function attachStill(req: http.IncomingMessage, socket: Duplex, head: Buffer, streamKey: string) {
+    if (stills.size >= MAX_VIEWERS) {
+      reject(socket, 503);
+      return;
+    }
+    const page: StillPage = { socket: null as unknown as TextSocket, behind: false };
+    const catchUp = setInterval(() => {
+      if (!page.behind || page.socket.buffered > 0) return;
+      page.behind = false;
+      pipeline?.still?.child?.stdin?.write("f\n");
+    }, 250);
+    const sock = acceptTextSocket(req, socket, head, {
+      onText() {},
+      onClose() {
+        clearInterval(catchUp);
+        stills.delete(page);
+        const current = pipeline;
+        if (stills.size || !current?.still) return;
+        const helper = current.still;
+        current.still = null;
+        void helper.stop(1000).then(writeStatus);
+      },
+    });
+    if (!sock || sock.closed) {
+      clearInterval(catchUp);
+      return;
+    }
+    page.socket = sock;
+    const current = await activate(streamKey);
+    await waitBridge(current);
+    if (sock.closed || pipeline !== current) return;
+    stills.add(page);
+    startStill(current);
   }
 
   function closeViewer(v: Viewer, code: number, reason: string) {
@@ -896,9 +1219,11 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
           note: status.encoderNote,
           mime: mseMime(encoder.encoder, v.mseAudio),
           audio: current.audio !== false,
+          localCursor: current.cursor === true,
           ...(await pageState(current)),
         }),
       );
+      sendCursorNow(current, v.socket);
     } else if (msg.type === "webrtc/offer" && typeof msg.sdp === "string" && (!v.remux || (v.webcodecs && msg.track === "audio"))) {
       const audio = msg.track === "audio";
       if (audio ? v.whepAudio || current.audio === false : v.whep) return;
@@ -973,7 +1298,53 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     setTimeout(() => socket.destroy(), 500).unref();
   }
 
-  const server = http.createServer((req, res) => {
+  async function serveFiles(req: http.IncomingMessage, res: http.ServerResponse, path: string) {
+    const reply = (code: number, body: object) => {
+      if (res.headersSent) {
+        res.destroy();
+        return;
+      }
+      res.writeHead(code, { "content-type": "application/json", "cache-control": "no-store", "x-content-type-options": "nosniff", ...(code >= 400 ? { connection: "close" } : {}) });
+      res.end(JSON.stringify(body) + "\n");
+    };
+    try {
+      if (req.method === "GET" && path.startsWith("/download/")) {
+        await files.send(res, path.slice("/download/".length));
+        return;
+      }
+      const given = req.headers[KEY_HEADER];
+      const origin = req.headers.origin;
+      if (!tokenMatches(token, typeof given === "string" ? given : null) || (origin !== undefined && !originAllowed(origin, req.headers.host))) throw new FileError(403, "forbidden");
+      if (req.method === "GET" && path === "/files") {
+        reply(200, { dir: files.dir, max: files.limits.file, files: await files.list() });
+        return;
+      }
+      if (!path.startsWith("/files/")) throw new FileError(404, "not found");
+      let name: string;
+      try {
+        name = decodeURIComponent(path.slice("/files/".length));
+      } catch {
+        throw new FileError(400, "that file name can't be used here");
+      }
+      if (req.method === "PUT") {
+        const saved = await files.receive(req, name);
+        console.error(`[files] received ${saved.size} bytes`);
+        reply(201, saved);
+      } else if (req.method === "POST") reply(200, { path: `/download/${await files.ticket(name)}` });
+      else throw new FileError(405, "method not allowed");
+    } catch (err) {
+      // A browser reads the answer only once its upload has been taken.
+      if (err instanceof FileError && err.status !== 403 && Number(req.headers["content-length"] ?? 0) <= files.limits.file) req.resume();
+      if (err instanceof FileError) reply(err.status, { error: err.message });
+      else {
+        // The code alone: system messages name the file.
+        console.error(`[files] ${req.method} failed: ${(err as NodeJS.ErrnoException).code ?? "error"}`);
+        reply(500, { error: "the transfer failed" });
+      }
+    }
+  }
+
+  const server = http.createServer({ requestTimeout: 60 * 60_000 }, (req, res) => {
     const url = parseTarget(req.url);
     if (!url) {
       res.writeHead(400, { "content-type": "text/plain" });
@@ -997,6 +1368,10 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       res.end(status.streamId);
       return;
     }
+    if (url.pathname === "/files" || url.pathname.startsWith("/files/") || url.pathname.startsWith("/download/")) {
+      void serveFiles(req, res, url.pathname);
+      return;
+    }
     res.writeHead(404, { "content-type": "text/plain" });
     res.end("Not Found\n");
   });
@@ -1014,7 +1389,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
       return;
     }
     // A page that fails here loses its socket, never the listener.
-    const attach = url.pathname === "/input" ? attachInput : url.pathname === "/media" ? attachMedia : null;
+    const attach = { "/input": attachInput, "/media": attachMedia, "/still": attachStill }[url.pathname];
     if (!attach) {
       reject(socket, 404);
       return;
@@ -1052,7 +1427,9 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
         writeFileSync(p.key, token + "\n", { mode: 0o600 });
         status.streamId = streamId(token);
         publishStream(config.displayDir, config.port, token);
+        files.revoke();
         for (const v of viewers) closeViewer(v, 4001, "stopped");
+        for (const page of stills) page.socket.close(4001, "stopped");
         if (controller && !controller.closed) {
           toBridge(pipeline, "r");
           controller.close(4001, "stopped");

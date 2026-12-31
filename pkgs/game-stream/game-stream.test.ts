@@ -14,6 +14,7 @@ import {
   captureArgs,
   effectiveFps,
   encoderLadder,
+  fitMode,
   isPrivateIpv4,
   mediaServerConfig,
   mseMime,
@@ -55,13 +56,16 @@ function masked(opcode: number, payload: Buffer, fin = true): Buffer {
 
 describe("input lines", () => {
   test("accepts and canonicalises the page's commands", () => {
-    assert.deepEqual(parseInputLine("m 1.50 -2"), { kind: "bridge", line: "m 1.5 -2" });
+    assert.deepEqual(parseInputLine("m 1.50 -2 7"), { kind: "bridge", line: "m 1.5 -2 7", seq: 7 });
     assert.deepEqual(parseInputLine("a 10 20 1280 800"), { kind: "bridge", line: "a 10 20 1280 800" });
     assert.deepEqual(parseInputLine("b 272 1"), { kind: "bridge", line: "b 272 1" });
     assert.deepEqual(parseInputLine("s 0 -15.0"), { kind: "bridge", line: "s 0 -15" });
+    assert.deepEqual(parseInputLine("w 0 -2"), { kind: "bridge", line: "w 0 -2" });
     assert.deepEqual(parseInputLine("k 30 0"), { kind: "bridge", line: "k 30 0" });
     assert.deepEqual(parseInputLine("r"), { kind: "bridge", line: "r" });
-    assert.deepEqual(parseInputLine("R 1920x1080"), { kind: "resolution", mode: "1920x1080" });
+    assert.deepEqual(parseInputLine("R 1920x1080"), { kind: "resolution", width: 1920, height: 1080 });
+    assert.deepEqual(parseInputLine("F 2560 1300 1.5"), { kind: "fit", width: 2560, height: 1300, scale: 1.5 });
+    assert.deepEqual(parseInputLine("C 1"), { kind: "clipboard", on: true });
   });
 
   test("rejects anything else", () => {
@@ -69,10 +73,21 @@ describe("input lines", () => {
       "",
       "x",
       "m 1",
-      "m 1 2 3",
-      "m 1e9 0",
-      "m NaN 0",
-      "m 99999 0",
+      "m 1 2",
+      "m 1 2 0",
+      "m 1 2 3 4",
+      "m 1e9 0 1",
+      "m NaN 0 1",
+      "m 99999 0 1",
+      "w 0 0",
+      "w 0 1.5",
+      "w 0 101",
+      "F 0 800 1",
+      "F 1280 800 0",
+      "F 1280 800 99",
+      "F 1280 800",
+      "C 2",
+      "T hello",
       "a 2000 10 1280 800",
       "a 1 1 0 800",
       "a -1 1 10 10",
@@ -151,6 +166,7 @@ describe("config", () => {
     fps: 60,
     outputHz: 60,
     audio: "sandbox-speaker.monitor" as string | false,
+    cursor: true,
     rtspUrl: "rtsp://u1:p1@127.0.0.1:40000/game",
   };
 
@@ -168,6 +184,8 @@ describe("config", () => {
       else assert.match(args, /-x yuv420p .*tune=zerolatency/);
     }
     assert.match(captureArgs({ ...encodeInputs, encoder: "av1_nvenc" }).join(" "), /b=12000k -p bufsize=300k/);
+    assert.ok(!captureArgs({ ...encodeInputs, encoder: "av1_nvenc" }).includes("--no-cursor"));
+    assert.ok(captureArgs({ ...encodeInputs, encoder: "av1_nvenc", cursor: false }).includes("--no-cursor"));
     assert.match(captureArgs({ ...encodeInputs, encoder: "libx264", fps: 30 }).join(" "), /-D -r 30 .*bufsize=600k/);
   });
 
@@ -237,6 +255,14 @@ describe("config", () => {
     assert.equal(outputHz({ ...sway, refresh: undefined }), 60);
   });
 
+  test("an output fitted to a window has even sides within 4K, and a scale", () => {
+    assert.deepEqual(fitMode(2563, 1301, 1.5), { width: 2560, height: 1300, scale: 1.5 });
+    const huge = fitMode(7680, 4320, 2);
+    assert.ok(huge.width <= 3840 && huge.height <= 2160 && huge.width % 2 === 0 && huge.height % 2 === 0);
+    const tiny = fitMode(10, 10, 1);
+    assert.ok(tiny.width >= 480 && tiny.height >= 320);
+  });
+
   test("the publisher copies the video, and audio goes to its own path from its own process", () => {
     const rtsp = (url: string) => ["-strict", "experimental", "-f", "rtsp", "-rtsp_transport", "tcp", "-pkt_size", "1200", url];
     const publish = publishArgs({ ...encodeInputs, encoder: "av1_nvenc" });
@@ -258,6 +284,7 @@ describe("config", () => {
       { ...good, encoder: "libaom-av1" },
       { ...good, output: "HEADLESS-1 -f /tmp/x" },
       { ...good, audio: "a;b" },
+      { ...good, cursor: "no" },
       { ...good, fps: 1000 },
       { ...good, fps: 145 },
       { ...good, outputHz: "120; rm" },
@@ -357,7 +384,7 @@ process.on("SIGTERM", () => process.exit(0));`,
     try {
       let ended: number | null = null;
       const run = encode(
-        { encoder: "libx264", output: "HEADLESS-1", fps: 60, outputHz: 60, audio: "sandbox-speaker.monitor", rtspUrl: "rtsp://u1:p1@127.0.0.1:40000/game" },
+        { encoder: "libx264", output: "HEADLESS-1", fps: 60, outputHz: 60, audio: "sandbox-speaker.monitor", cursor: true, rtspUrl: "rtsp://u1:p1@127.0.0.1:40000/game" },
         { wfRecorder, ffmpeg, tcpNoDelay: "/nix/store/x-tcp-nodelay/lib/tcp-nodelay.so" },
         { firstMs: 20, maxMs: 80, healthyMs: 10_000 },
       ).then((code) => (ended = code));
@@ -678,6 +705,7 @@ describe("listener", () => {
   const lines = (name: string) => (existsSync(log(name)) ? readFileSync(log(name), "utf8").split("\n").filter(Boolean) : []);
   const node = process.execPath;
   let server: ChildProcess;
+  let serverLog = "";
   let port: number;
   let token: string;
 
@@ -693,14 +721,60 @@ describe("listener", () => {
     "bridge.mjs",
     `import { appendFileSync, existsSync } from "node:fs";
 appendFileSync(${JSON.stringify(log("started"))}, "bridge\\n");
-process.stderr.write("wl-input-bridge: ready\\n");
-process.stdin.on("data", (d) => appendFileSync(${JSON.stringify(log("bridge"))}, d));
+const cursor = process.argv.includes("--cursor");
+process.stderr.write("wl-input-bridge: ready" + (cursor ? " with cursor" : "") + "\\n");
+if (cursor) process.stdout.write("image 2 2 0 0 QUJD\\nat 5 6 0\\n");
+process.stdin.on("data", (d) => {
+  appendFileSync(${JSON.stringify(log("bridge"))}, d);
+  if (cursor) for (const m of String(d).matchAll(/^m \\S+ \\S+ (\\d+)$/gm)) process.stdout.write("at 9 9 " + m[1] + "\\n");
+});
 process.on("SIGTERM", () => {
   appendFileSync(${JSON.stringify(log("stops"))}, "bridge\\n");
   setTimeout(() => process.exit(0), existsSync(${JSON.stringify(slowStop)}) ? 800 : 0);
 });
 `,
   );
+  const fakeStill = write(
+    "still.mjs",
+    `import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(log("still"))}, process.argv.slice(2).join(" ") + "\\n");
+const record = (kind, body) => { const h = Buffer.alloc(5); h.write(kind); h.writeUInt32BE(body.length, 1); return Buffer.concat([h, body]); };
+const start = () => process.stdout.write(Buffer.concat([record("S", Buffer.from([5, 0, 3, 32])), record("P", Buffer.from("rectrectPNG"))]));
+start();
+process.stdin.on("data", start);
+process.on("SIGTERM", () => process.exit(0));
+`,
+  );
+  // Setting takes a moment; what was set lands in one file, and the watcher reports each change of the other.
+  const setFile = join(dir, "clipboard-set");
+  const copied = join(dir, "clipboard-copied");
+  const fakeClipboardSet = write(
+    "clipboard-set.mjs",
+    `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+const text = readFileSync(0, "utf8");
+setTimeout(() => {
+  writeFileSync(${JSON.stringify(setFile)}, text);
+  writeFileSync(${JSON.stringify(copied)}, text);
+  appendFileSync(${JSON.stringify(log("bridge"))}, "clipboard set\\n");
+}, 150);
+`,
+  );
+  const fakeClipboardWatch = write(
+    "clipboard-watch.mjs",
+    `import { appendFileSync, readFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(log("watch"))}, "on\\n");
+const read = () => { try { return readFileSync(${JSON.stringify(copied)}); } catch { return Buffer.alloc(0); } };
+let last = null;
+setInterval(() => {
+  const now = read();
+  if (last && now.equals(last)) return;
+  last = now;
+  process.stdout.write((now.includes("password") ? "sensitive " : "data ") + now.toString("base64") + "\\n");
+}, 20);
+process.on("SIGTERM", () => { appendFileSync(${JSON.stringify(log("watch"))}, "off\\n"); process.exit(0); });
+`,
+  );
+  const filesDir = join(dir, "files");
   // Announces a publisher once an encoder sends on its RTSP port, as a bare connection doesn't publish, and answers WHEP.
   const audioGone = join(dir, "audio-gone");
   const fakeMediamtx = write(
@@ -768,6 +842,7 @@ process.on("SIGTERM", () => process.exit(0));
 import net from "node:net";
 const i = JSON.parse(process.argv[2]);
 appendFileSync(${JSON.stringify(log("encoders"))}, i.encoder + "\\n");
+appendFileSync(${JSON.stringify(log("cursors"))}, i.cursor + "\\n");
 if (i.encoder.endsWith("_nvenc") && existsSync(${JSON.stringify(failNvenc)})) process.exit(1);
 const url = new URL(i.rtspUrl);
 const s = net.connect(Number(url.port), "127.0.0.1", () => s.write("RECORD\\n"));
@@ -864,12 +939,13 @@ setInterval(() => {
       stateDir: join(dir, "state"),
       displayDir,
       player: new URL("./player.html", import.meta.url).pathname,
+      filesDir,
       candidateIp: "172.22.0.2",
       webrtcPort: 8555,
       idleMs: 400,
       encoderHealthyMs: 300,
       nvenc: true,
-      tools: { mediamtx: fakeMediamtx, ffmpeg: fakeFfmpeg, bridge: fakeBridge, encode: [node, fakeEncode] },
+      tools: { mediamtx: fakeMediamtx, ffmpeg: fakeFfmpeg, bridge: fakeBridge, still: fakeStill, clipboardSet: [fakeClipboardSet], clipboardWatch: [fakeClipboardWatch], encode: [node, fakeEncode] },
     };
     const harness = join(dir, "harness.mjs");
     writeFileSync(
@@ -878,23 +954,23 @@ setInterval(() => {
 import { serve, freeLoopbackPort } from ${JSON.stringify(new URL("./server.ts", import.meta.url).pathname)};
 const note = (what) => appendFileSync(${JSON.stringify(log("platform"))}, what + "\\n");
 let up = false;
-let swayHz = 60;
+let sway = { width: 1280, height: 800, hz: 60, scale: 1 };
 await serve(${JSON.stringify(config)}, {
   outputs: async () => {
-    if (existsSync(${JSON.stringify(swayOutput)})) return [{ compositor: "sway", display: "wayland-1", name: "HEADLESS-1", width: 1280, height: 800, refresh: swayHz * 1000, focused: true }];
+    if (existsSync(${JSON.stringify(swayOutput)})) return [{ compositor: "sway", display: "wayland-1", name: "HEADLESS-1", width: sway.width, height: sway.height, scale: sway.scale, refresh: sway.hz * 1000, focused: true }];
     return up ? [{ compositor: "hyprland", display: "hyprland-1", name: "NESTED-1", width: 1920, height: 1080, focused: true }] : [];
   },
   displayUp: async () => { note("display up"); up = true; },
   audioSource: async () => "sandbox-speaker.monitor",
   windows: async () => 0,
-  setMode: async (o, m) => {
-    note("mode " + o + " " + m);
-    const hz = /@([0-9.]+)Hz$/.exec(m);
-    if (hz) swayHz = Math.round(Number(hz[1]));
+  setMode: async (o, m, scale) => {
+    note("mode " + o + " " + m + " scale " + scale);
+    const [, width, height, hz] = /^(\\d+)x(\\d+)@([0-9.]+)Hz$/.exec(m);
+    sway = { width: Number(width), height: Number(height), hz: Math.round(Number(hz)), scale };
   },
   outputSize: async () => {
     if (existsSync(${JSON.stringify(failSize)})) throw new Error("the compositor did not answer");
-    return null;
+    return existsSync(${JSON.stringify(swayOutput)}) ? { width: sway.width, height: sway.height, scale: sway.scale } : null;
   },
   freePort: async () => {
     if (existsSync(${JSON.stringify(failPort)})) throw new Error("no free port");
@@ -904,7 +980,8 @@ await serve(${JSON.stringify(config)}, {
 process.exit(0);
 `,
     );
-    server = spawn(node, [harness], { stdio: ["ignore", "inherit", "inherit"] });
+    server = spawn(node, [harness], { stdio: ["ignore", "inherit", "pipe"] });
+    server.stderr!.on("data", (d: Buffer) => (serverLog += d));
     await waitFor(() => {
       try {
         return status().listening && status().port === port;
@@ -992,9 +1069,9 @@ process.exit(0);
     assert.deepEqual(lines("whep"), ["POST /game/whep true", "POST /game-audio/whep true"]);
 
     // Input reaches the bridge only rebuilt from parsed numbers.
-    send(input.socket, "k 30 1\nk 30 1; reboot\nb 272 1\nm 1.50 2\n");
-    await waitFor(() => lines("bridge").includes("m 1.5 2"));
-    assert.deepEqual(lines("bridge"), ["k 30 1", "b 272 1", "m 1.5 2"]);
+    send(input.socket, "k 30 1\nk 30 1; reboot\nb 272 1\nm 1.50 2 1\n");
+    await waitFor(() => lines("bridge").includes("m 1.5 2 1"));
+    assert.deepEqual(lines("bridge"), ["k 30 1", "b 272 1", "m 1.5 2 1"]);
 
     // A viewer without AV1 moves everyone to H.264 NVENC.
     const second = await upgrade(`/media?token=${token}`, origin());
@@ -1093,7 +1170,7 @@ process.exit(0);
     send(media.socket, { type: "hello", codecs: ["h264"] });
     await waitFor(() => seen.some((m) => m.type === "error"));
     assert.match(String(seen.find((m) => m.type === "error")!.value), /no free port/);
-    assert.deepEqual(lines("platform").slice(before), ["mode HEADLESS-1 1280x800@120Hz", "mode HEADLESS-1 1280x800@60.000Hz"]);
+    assert.deepEqual(lines("platform").slice(before), ["mode HEADLESS-1 1280x800@120Hz scale 1", "mode HEADLESS-1 1280x800@60.000Hz scale 1"]);
     media.socket.destroy();
     rmSync(failPort);
     rmSync(swayOutput);
@@ -1283,6 +1360,151 @@ process.exit(0);
     socket.destroy();
     return text;
   }
+
+  test("a page on sway gets its size, the cursor and sharp patches, and the output goes back as it was", async () => {
+    writeFileSync(swayOutput, "");
+    const before = lines("platform").length;
+    const input = await upgrade(`/input?token=${token}`, origin());
+    const seen = messages(input.socket, input.rest);
+    // Sizes from a window being dragged: only the last before the pipeline is up counts.
+    send(input.socket, "F 1000 700 1\n");
+    send(input.socket, "F 2561 1301 1.5\n");
+    await waitFor(() => seen.some((m) => m.type === "hello"));
+    const hello = seen.find((m) => m.type === "hello")!;
+    assert.deepEqual(hello.size, { width: 2560, height: 1300, scale: 1.5 });
+    assert.deepEqual(lines("platform").slice(before), ["mode HEADLESS-1 1280x800@120Hz scale 1", "mode HEADLESS-1 2560x1300@120Hz scale 1.5"]);
+    assert.deepEqual(hello.files, { dir: filesDir, max: 512 * 1024 * 1024 });
+    await waitFor(() => seen.some((m) => m.type === "cursor/image") && seen.some((m) => m.type === "cursor/at"));
+    assert.deepEqual(seen.find((m) => m.type === "cursor/image"), { type: "cursor/image", width: 2, height: 2, hotX: 0, hotY: 0, png: "QUJD" });
+    send(input.socket, `m 3 4 ${(hello.motion as number) + 1}`);
+    await waitFor(() => seen.some((m) => m.type === "cursor/at" && m.seq === (hello.motion as number) + 1));
+
+    const media = await upgrade(`/media?token=${token}`, origin());
+    const mediaSeen = messages(media.socket, media.rest);
+    send(media.socket, { type: "hello", codecs: ["av1"] });
+    await waitFor(() => mediaSeen.some((m) => m.type === "stream"));
+    assert.equal(mediaSeen.find((m) => m.type === "stream")!.localCursor, true);
+    assert.equal(lines("cursors").at(-1), "false");
+
+    const still = await upgrade(`/still?token=${token}`, origin());
+    const patches = messages(still.socket, still.rest);
+    await waitFor(() => patches.length >= 2);
+    assert.deepEqual(patches.slice(0, 2).map((m) => (m.data as Buffer).toString("latin1")), ["S\x05\x00\x03\x20", "PrectrectPNG"]);
+    assert.equal(lines("still").at(-1), "--output HEADLESS-1");
+    assert.equal(status().localCursor, true);
+
+    // The size it already has changes nothing, and the next one still counts.
+    send(input.socket, "F 2561 1301 1.5\n");
+    await waitFor(() => seen.some((m) => m.type === "resized"));
+    const starts = lines("encoders").length;
+    send(input.socket, [1100, 1200, 1300, 1400].map((width) => `F ${width} 700 1\n`).join(""));
+    await waitFor(() => seen.some((m) => m.type === "resized" && (m.size as { width: number }).width === 1400));
+    assert.ok(lines("encoders").length - starts <= 2, "sizes in a burst replace each other");
+    await waitFor(() => mediaSeen.some((m) => m.type === "reconnect"));
+
+    for (const page of [still, media, input]) page.socket.destroy();
+    await waitFor(() => status().active === false && status().children.length === 0);
+    assert.equal(lines("platform").at(-1), "mode HEADLESS-1 1280x800@60.000Hz scale 1");
+    rmSync(swayOutput);
+  });
+
+  test("clipboard text moves only with the switch on, and a paste is set before the keys that use it", async () => {
+    writeFileSync(copied, "copied before");
+    const input = await upgrade(`/input?token=${token}`, origin());
+    const seen = messages(input.socket, input.rest);
+    await waitFor(() => seen.some((m) => m.type === "hello"));
+    const texts = () => seen.filter((m) => m.type === "clipboard").map((m) => m.text);
+
+    send(input.socket, "T\nwhile off");
+    send(input.socket, "k 47 1\n");
+    await waitFor(() => lines("bridge").at(-1) === "k 47 1");
+    assert.ok(!existsSync(setFile));
+    assert.deepEqual(lines("watch"), []);
+
+    send(input.socket, "C 1\n");
+    await waitFor(() => lines("watch").length === 1);
+    await sleep(200);
+    assert.deepEqual(texts(), [], "what was copied before the switch stays");
+    writeFileSync(copied, "from the sandbox\nsecond line ✓");
+    await waitFor(() => texts().length === 1);
+    assert.deepEqual(texts(), ["from the sandbox\nsecond line ✓"]);
+
+    const from = lines("bridge").length;
+    send(input.socket, "T\nsecret-from-device\nline two");
+    send(input.socket, "k 47 1\nk 47 0\n");
+    await waitFor(() => lines("bridge").at(-1) === "k 47 0");
+    assert.deepEqual(lines("bridge").slice(from), ["clipboard set", "k 47 1", "k 47 0"]);
+    assert.equal(readFileSync(setFile, "utf8"), "secret-from-device\nline two");
+    await sleep(200);
+    assert.equal(texts().length, 1, "the page's own text isn't sent back");
+
+    await sleep(1500);
+    writeFileSync(copied, "password of an agent");
+    await sleep(200);
+    assert.equal(texts().length, 1, "marked text stays unless the page's own input copied it");
+    send(input.socket, "k 46 1\nk 46 0\n");
+    writeFileSync(copied, "password the page copied");
+    await waitFor(() => texts().length === 2);
+
+    writeFileSync(copied, "x".repeat(1024 * 1024 + 1));
+    await waitFor(() => seen.some((m) => m.type === "clipboard/too-big"));
+    assert.equal(texts().length, 2);
+
+    send(input.socket, "C 0\n");
+    await waitFor(() => lines("watch").at(-1) === "off");
+    writeFileSync(copied, "copied after");
+    await sleep(100);
+    assert.equal(texts().length, 2);
+    input.socket.destroy();
+    await waitFor(() => status().active === false && status().children.length === 0);
+    for (const text of ["secret-from-device", "from the sandbox", "while off", "password"]) assert.ok(!serverLog.includes(text), text);
+  });
+
+  test("files need the key, keep to their folder and never start the stream", async () => {
+    const base = `http://127.0.0.1:${port}`;
+    const keyed = (extra: Record<string, string> = {}) => ({ "x-game-stream-key": token, ...extra });
+    const starts = lines("started").length;
+    for (const headers of [{}, { "x-game-stream-key": "wrong" }, keyed({ origin: "http://evil.example" })] as Record<string, string>[]) {
+      assert.equal((await fetch(`${base}/files`, { headers })).status, 403);
+      assert.equal((await fetch(`${base}/files/a.txt`, { method: "PUT", headers, body: "x" })).status, 403);
+      assert.equal((await fetch(`${base}/files/a.txt`, { method: "POST", headers })).status, 403);
+    }
+    // The key counts only in the header, so it stays out of addresses.
+    assert.equal((await fetch(`${base}/files?token=${token}`)).status, 403);
+
+    const put = (name: string, body: string) => fetch(`${base}/files/${name}`, { method: "PUT", headers: keyed(), body });
+    const saved = await put("private-name.txt", "private-contents");
+    assert.equal(saved.status, 201);
+    assert.equal(((await saved.json()) as { name: string }).name, "private-name.txt");
+    assert.equal(readFileSync(join(filesDir, "private-name.txt"), "utf8"), "private-contents");
+    for (const name of ["..%2F..%2Fescape", "%2Fetc%2Fpasswd", "..", "%2e%2e%2fescape", ".bashrc", "a%00b", "%E0%A4%A", "a%5Cb"]) {
+      const res = await put(name, "bad");
+      assert.ok(res.status === 400 || res.status === 404, `${name}: ${res.status}`);
+    }
+    assert.match(await raw(`PUT /files/../../escape HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nx-game-stream-key: ${token}\r\nContent-Length: 3\r\n\r\nbad`), /^HTTP\/1\.1 404/);
+    assert.deepEqual(readdirSync(filesDir), ["private-name.txt"]);
+    assert.ok(!existsSync(join(dir, "escape")));
+    const over = `PUT /files/big HTTP/1.1\r\nHost: 127.0.0.1:${port}\r\nx-game-stream-key: ${token}\r\nContent-Length: ${512 * 1024 * 1024 + 1}\r\n\r\n`;
+    assert.match(await raw(over), /^HTTP\/1\.1 413/);
+
+    const listed = (await (await fetch(`${base}/files`, { headers: keyed() })).json()) as { files: Array<{ name: string; size: number }> };
+    assert.deepEqual(listed.files.map((f) => [f.name, f.size]), [["private-name.txt", 16]]);
+    const { path } = (await (await fetch(`${base}/files/private-name.txt`, { method: "POST", headers: keyed() })).json()) as { path: string };
+    assert.ok(!path.includes(token));
+    const got = await fetch(base + path);
+    assert.equal(await got.text(), "private-contents");
+    assert.match(got.headers.get("content-disposition")!, /^attachment;/);
+    assert.equal(got.headers.get("content-type"), "application/octet-stream");
+    assert.equal((await fetch(base + path)).status, 404, "a download link works once");
+
+    const { path: stale } = (await (await fetch(`${base}/files/private-name.txt`, { method: "POST", headers: keyed() })).json()) as { path: string };
+    await control("POST", "/stop");
+    assert.equal((await fetch(`${base}/files`, { headers: keyed() })).status, 403);
+    assert.equal((await fetch(base + stale)).status, 404);
+    token = readFileSync(join(dir, "state", "key"), "utf8").trim();
+    assert.equal(lines("started").length, starts);
+    for (const text of ["private-name", "private-contents", token]) assert.ok(!serverLog.includes(text), text);
+  });
 
   test("malformed requests get 400 and the listener stays up", async () => {
     assert.match(await raw("GET //: HTTP/1.1\r\nHost: x\r\n\r\n"), /^HTTP\/1\.1 400/);

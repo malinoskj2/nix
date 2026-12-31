@@ -3,7 +3,7 @@ import { existsSync } from "node:fs";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import { promisify } from "node:util";
-import { isPrivateIpv4, NAME, type DisplayOutput } from "./config.ts";
+import { isPrivateIpv4, NAME, type DisplayOutput, type OutputMode } from "./config.ts";
 
 const run = promisify(execFile);
 
@@ -11,7 +11,7 @@ export async function swayOutputs(): Promise<DisplayOutput[]> {
   const display = process.env.WAYLAND_DISPLAY || "wayland-1";
   try {
     const { stdout } = await run("swaymsg", ["-r", "-t", "get_outputs"], { timeout: 5000 });
-    type Out = { name: string; active: boolean; focused: boolean; current_mode?: { width: number; height: number; refresh: number } };
+    type Out = { name: string; active: boolean; focused: boolean; scale?: number; current_mode?: { width: number; height: number; refresh: number } };
     return (JSON.parse(stdout) as Out[])
       .filter((o) => o.active && o.current_mode)
       .map((o) => ({
@@ -21,6 +21,7 @@ export async function swayOutputs(): Promise<DisplayOutput[]> {
         width: o.current_mode!.width,
         height: o.current_mode!.height,
         refresh: o.current_mode!.refresh,
+        ...(o.scale && o.scale > 0 ? { scale: o.scale } : {}),
         focused: o.focused,
       }));
   } catch {
@@ -100,17 +101,17 @@ export function nvencPossible(): boolean {
   return existsSync("/dev/nvidia0");
 }
 
-export async function setSwayMode(output: string, mode: string, env?: NodeJS.ProcessEnv): Promise<void> {
-  await run("swaymsg", ["output", output, "mode", mode], { timeout: 5000, env });
+export async function setSwayMode(output: string, mode: string, scale: number): Promise<void> {
+  await run("swaymsg", ["output", output, "mode", mode, "scale", String(scale)], { timeout: 5000 });
 }
 
-export async function swayOutputSize(output: string, env?: NodeJS.ProcessEnv): Promise<{ width: number; height: number } | null> {
+export async function swayOutputSize(output: string): Promise<OutputMode | null> {
   try {
-    const { stdout } = await run("swaymsg", ["-r", "-t", "get_outputs"], { env, timeout: 5000 });
-    const mode = (JSON.parse(stdout) as Array<{ name: string; current_mode?: { width: number; height: number } }>).find(
-      (o) => o.name === output,
-    )?.current_mode;
-    return mode ? { width: mode.width, height: mode.height } : null;
+    const { stdout } = await run("swaymsg", ["-r", "-t", "get_outputs"], { timeout: 5000 });
+    type Out = { name: string; scale?: number; current_mode?: { width: number; height: number } };
+    const found = (JSON.parse(stdout) as Out[]).find((o) => o.name === output);
+    const mode = found?.current_mode;
+    return mode ? { width: mode.width, height: mode.height, scale: found.scale && found.scale > 0 ? found.scale : 1 } : null;
   } catch {
     return null;
   }
