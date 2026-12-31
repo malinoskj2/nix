@@ -14,8 +14,8 @@ Follow repository-specific procedures first. Check for a local guide under `tool
 | Blender | Modeling, rigging, rendering and asset conversion (Cycles with CUDA and OptiX) | none |
 | Sculta, Hullyeah, BoneDry, Jolteon, RootCause | Modeling and CAD, mesh cleanup, LODs and collision, rigging and animation, lighting and rendering, terrain and flora | one per engine |
 | goal-planner | Work that spans more than one of those engines, in one `achieve` call | `goal-planner` |
-| Codex | Default for concept art, textures, sprites, reference images and edits | Native `imagegen` in Codex, `codex-image` elsewhere |
-| Gemini Neon (`agy`) | Raster art only when Jesse explicitly requests Neon | `neon-image` |
+| Gemini Neon (`agy`) | Default for concept art, textures, sprites, reference images and edits | `neon-image` |
+| Codex | The same images once agy refuses with `RESOURCE_EXHAUSTED` | Native `imagegen` in Codex, `codex-image` elsewhere |
 | fal | Paid image-to-3D, text-to-3D, rigging and image models, only when the request explicitly asks for fal | `fal` |
 | game-stream | Showing the owner a game running in the sandbox, with input, when you judge a live look useful | `game-stream` |
 | game-latency | Input latency and presentation of a game on the host's Hyprland | `game-latency` |

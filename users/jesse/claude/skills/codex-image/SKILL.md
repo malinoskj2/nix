@@ -1,9 +1,11 @@
 ---
 name: codex-image
-description: Default to Codex (gpt-6.3-astra, medium reasoning) for raster images, including illustrations, photos, concept art, textures, sprites, reference images and edits to existing pictures. In Codex use native imagegen directly. Skip charts, diagrams, simple SVG, screenshots and UI you can build in code.
+description: Generate or edit raster images with Codex (gpt-6.3-astra, medium reasoning) when neon-image fails with RESOURCE_EXHAUSTED or isn't installed, or when Jesse asks for Codex images. In Codex use native imagegen instead of these commands. Skip charts, diagrams, simple SVG, screenshots and UI you can build in code.
 ---
 
 # Codex image generation
+
+Use the `neon-image` skill first where it is installed. Use Codex when agy refuses with `RESOURCE_EXHAUSTED`, until its image quota resets, or when Jesse asks for Codex.
 
 In Codex use the native `imagegen` skill directly, including for edits and style references. The commands below are for other agents. Report failures without switching generators.
 

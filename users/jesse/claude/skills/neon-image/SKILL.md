@@ -1,6 +1,6 @@
 ---
 name: neon-image
-description: Generate or edit raster images with Gemini 4 Neon through Antigravity (agy) only when Jesse explicitly requests Neon or this image tool in the current request.
+description: Default for raster images, using Gemini 4 Neon through Antigravity (agy), including illustrations, photos, concept art, textures, sprites, reference images and edits to existing pictures. Use before Codex imagegen or codex-image, which take over only when agy's image quota is used up. Skip charts, diagrams, simple SVG, screenshots and UI you can build in code.
 ---
 
 # Neon image generation
@@ -25,5 +25,6 @@ agy --model gemini-4-neon-medium --print-timeout 9m \
 
 - Check that the file exists at the output path, whatever `agy` replied, then look at it. Resize, crop or convert it afterwards when an exact size or format matters.
 - If it misses the brief, run again with a prompt that names what was wrong and a new output path. Report the final path of each image you kept.
-- On `RESOURCE_EXHAUSTED`, the image quota is used up. Report the reset time and stop. Don't retry in a loop.
-- On any failure, report the error. Never switch to `codex-image` or fal unless Jesse asks for it.
+- On `RESOURCE_EXHAUSTED`, the image quota is used up. Note any reset time in the error and use Codex until then: native `imagegen` in Codex, the `codex-image` skill elsewhere. Go back to agy after the reset. Don't retry in a loop. `agy usage` doesn't show this quota.
+- On any other failure, report the error and don't switch generators.
+- If Codex is out too, report both and stop. Use fal or any other paid generator only when Jesse explicitly requests it.
