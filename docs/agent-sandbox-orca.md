@@ -1133,6 +1133,7 @@ The game stream page:
 - **Clipboard** is off until you turn it on, and the browser remembers it. Paste with the usual keys
   to send this device's text. Text copied in the sandbox comes to this device while the mouse is
   locked, and otherwise waits for a click on a button. Only text, up to 1 MiB.
+  What you pasted leaves the sandbox's clipboard when you turn the switch off or close the page.
 - Drop files on the page, or use **Files**, to put them in `/tmp/stream-files` in the sandbox, and
   download from there what the agent leaves for you. One file can be 512 MiB and the folder 2 GiB.
 

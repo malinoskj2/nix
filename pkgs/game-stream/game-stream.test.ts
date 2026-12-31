@@ -757,6 +757,8 @@ setTimeout(() => {
   writeFileSync(${JSON.stringify(copied)}, text);
   appendFileSync(${JSON.stringify(log("bridge"))}, "clipboard set\\n");
 }, 150);
+setInterval(() => {}, 1000);
+process.on("SIGTERM", () => { appendFileSync(${JSON.stringify(log("watch"))}, "let go\\n"); process.exit(0); });
 `,
   );
   const fakeClipboardWatch = write(
@@ -1451,7 +1453,7 @@ process.exit(0);
     assert.equal(texts().length, 2);
 
     send(input.socket, "C 0\n");
-    await waitFor(() => lines("watch").at(-1) === "off");
+    await waitFor(() => lines("watch").includes("off") && lines("watch").includes("let go"));
     writeFileSync(copied, "copied after");
     await sleep(100);
     assert.equal(texts().length, 2);

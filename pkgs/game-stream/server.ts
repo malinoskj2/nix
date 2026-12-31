@@ -90,7 +90,7 @@ export interface ServeConfig {
     ffmpeg: string;
     bridge: string;
     still: string;
-    // Reads text on stdin and makes it the clipboard.
+    // Reads text on stdin and holds it as the clipboard until it is replaced or stopped.
     clipboardSet: string[];
     // Prints one line each time the clipboard changes, and one at the start: "data" or "sensitive" and
     // the text in base64, or nothing when it isn't text. Over CLIPBOARD_MAX bytes it may be cut.
@@ -305,6 +305,7 @@ interface Pipeline {
   bridgeWaiters: Set<() => void>;
   still: Supervised | null;
   clipboard: Supervised | null;
+  clipboardOwners: Set<ChildProcess>;
   user: string;
   pass: string;
   rtspPort: number;
@@ -376,11 +377,12 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
   let clipboardSeen: string | null = null;
   // The last key or button the page pressed.
   let pressedAt = 0;
+  let clipboardSet: (() => void) | null = null;
   let idleTimer: NodeJS.Timeout | null = null;
   let lingerTimer: NodeJS.Timeout | null = null;
 
   const writeStatus = () => {
-    status.children = [pipeline?.mediaServer.child?.pid, pipeline?.bridge.child?.pid, encoder?.child.pid, pipeline?.still?.child?.pid, pipeline?.clipboard?.child?.pid, ...[...viewers].map((v) => v.remux?.pid)]
+    status.children = [pipeline?.mediaServer.child?.pid, pipeline?.bridge.child?.pid, encoder?.child.pid, pipeline?.still?.child?.pid, pipeline?.clipboard?.child?.pid, ...[...(pipeline?.clipboardOwners ?? [])].map((owner) => owner.pid), ...[...viewers].map((v) => v.remux?.pid)]
       .map((pid) => (pid === undefined ? null : processRef(pid)))
       .filter((ref): ref is ProcessRef => ref !== null);
     status.viewers = [...viewers].filter((v) => !v.closed).length;
@@ -469,6 +471,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
         bridgeWaiters: new Set(),
         still: null,
         clipboard: null,
+        clipboardOwners: new Set(),
         user: randomBytes(9).toString("hex"),
         pass: randomBytes(18).toString("hex"),
         rtspPort: await platform.freePort(),
@@ -598,7 +601,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
     await resizing;
     status.inputConnected = false;
     await (encoderChange = encoderChange.then(stopEncoder));
-    await Promise.all([current.bridge.stop(2000), current.mediaServer.stop(3000), current.still?.stop(1000), current.clipboard?.stop(1000)]);
+    await Promise.all([current.bridge.stop(2000), current.mediaServer.stop(3000), current.still?.stop(1000), current.clipboard?.stop(1000), ...[...current.clipboardOwners].map((owner) => stopChild(owner, 1000))]);
     // The page may have resized sway's output, and the stream raised its refresh.
     await restoreOutput(current.output);
     rmSync(p.mediaConfig, { force: true });
@@ -846,26 +849,31 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
 
   // ---- Clipboard: text only, and only for the page that holds input with its switch on ----
 
+  // The program holds the text for as long as it is the clipboard, so it runs until it is replaced or
+  // the switch goes off. The watcher's report of the text is what says it's set.
   async function setClipboard(current: Pipeline, text: string) {
     clipboardSeen = text;
     const [program, ...args] = config.tools.clipboardSet;
     const child = spawn(program, args, { env: childEnv(current.output.display), stdio: ["pipe", "ignore", "ignore"] });
+    current.clipboardOwners.add(child);
+    child.on("error", () => current.clipboardOwners.delete(child));
+    child.on("close", () => current.clipboardOwners.delete(child));
     child.stdin.on("error", () => {});
     child.stdin.end(text);
-    // It leaves a process behind that serves the text, so its exit is what says it's set.
     const ok = await new Promise<boolean>((resolve) => {
-      const timer = setTimeout(() => {
-        child.kill("SIGKILL");
-        resolve(false);
-      }, CLIPBOARD_SET_MS);
       const done = (value: boolean) => {
         clearTimeout(timer);
+        clipboardSet = null;
         resolve(value);
       };
+      const timer = setTimeout(() => done(false), CLIPBOARD_SET_MS);
+      clipboardSet = () => done(true);
       child.once("error", () => done(false));
-      child.once("exit", (code) => done(code === 0));
     });
-    if (!ok) throw new Error("the sandbox's clipboard could not be set");
+    if (!ok) {
+      child.kill("SIGTERM");
+      throw new Error("the sandbox's clipboard could not be set");
+    }
   }
 
   function watchClipboard(current: Pipeline) {
@@ -883,6 +891,7 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
           // Playwright page is: a marked text goes to the page only when its own input just copied it.
           const raw = state === "data" || Date.now() - pressedAt < OWN_COPY_MS ? Buffer.from(encoded, "base64") : Buffer.alloc(0);
           const text = raw.toString("utf8");
+          if (text && text === clipboardSeen) clipboardSet?.();
           if (first || !text || text === clipboardSeen) {
             first = false;
             return;
@@ -901,8 +910,11 @@ export function serve(config: ServeConfig, platform: Platform): Promise<void> {
   }
 
   function endClipboard(current: Pipeline | null) {
-    const watcher = current?.clipboard;
-    if (!current || !watcher) return;
+    if (!current) return;
+    // The page's text goes with it.
+    for (const owner of current.clipboardOwners) owner.kill("SIGTERM");
+    const watcher = current.clipboard;
+    if (!watcher) return;
     current.clipboard = null;
     void watcher.stop(1000).then(writeStatus);
   }

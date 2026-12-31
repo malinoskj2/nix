@@ -110,7 +110,7 @@ async function listen(argv: string[]) {
         ffmpeg: tools.ffmpeg,
         bridge: tools.bridge,
         still: tools.still,
-        clipboardSet: [tools.clipboardSet, "--type", "text/plain"],
+        clipboardSet: [tools.clipboardSet, "--foreground", "--type", "text/plain"],
         clipboardWatch: [tools.clipboardWatch],
         encode: [process.execPath, process.argv[1], "encode"],
       },
