@@ -26,8 +26,10 @@ Run s&box only in an agent sandbox, never on the host.
   worktrees; the NVIDIA driver's cache is `~/.cache/nvidia`. Both are automatic. s&box
   checks entries against their sources, so an edited shader, include or SDK build recompiles
   only what changed. Finished shaders are stored by project path, about 170 MB for each copy of a
-  project. A start trims the cache to a month and 32 GiB, at most every 15 minutes. To rule it
-  out, run with `SBOX_CACHE=off`, or clear it with `rm -rf ~/.cache/sbox` while nothing runs.
+  project. Starting an editor, game or server on a project marks that copy's finished shaders as
+  used, then trims the cache to a month and 100 GiB, oldest first, at most every 15 minutes, so a
+  copy nobody starts ages out. To rule the cache out, run with `SBOX_CACHE=off`, or clear it with
+  `rm -rf ~/.cache/sbox` while nothing runs.
 - The editor and game need the display: run `sandbox-display up` first (the
   `sandbox-wayland-display` skill), and start them with `swaymsg exec --` or in the background.
   They render on the GPU: check `nvidia-smi` and the shared memory headroom before starting one,
