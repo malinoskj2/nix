@@ -53,7 +53,7 @@ in
         cat = "bat";
         cls = "clear";
         cmd = "type -m '*'";
-        df = "df -H";
+        df = "duf --only local,network,fuse --hide-mp '/home/*,/nix/store'";
         dockerc = "docker compose";
         du = "du -sh";
         fd = "fd -H";

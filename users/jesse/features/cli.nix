@@ -15,6 +15,7 @@
     pubip
 
     bc
+    duf
     envsubst
     eza
     fd
