@@ -97,6 +97,7 @@ class LauncherOpenCode(unittest.TestCase):
             "AGENT_SANDBOX_TAG": "hash-test",
             "AGENT_SANDBOX_IMAGE": "true",
             "AGENT_SANDBOX_CODEX": "codex",
+            "AGENT_SANDBOX_CODEX_SYSTEM_CONFIG": str(HERE / "codex-system-config.toml"),
             "AGENT_SANDBOX_RUNNER": str(bin_dir / "runner"),
             "AGENT_SANDBOX_SECCOMP": "/dev/null",
             "AGENT_SANDBOX_INSTRUCTIONS": "/dev/null",
@@ -373,7 +374,9 @@ class LauncherOpenCode(unittest.TestCase):
             parsed["developer_instructions"],
             "# Global instructions\n\nShared rule.\n\n# Sandbox\n\nSandbox guidance.\n",
         )
-        self.assertIs(parsed["features"]["statsig_gates"], False)
+        del parsed["developer_instructions"]
+        self.assertEqual(parsed, tomllib.loads((HERE / "codex-system-config.toml").read_text()))
+        self.assertIs(parsed["analytics"]["enabled"], False)
         self.assertEqual(sorted(p.name for p in alt_home.iterdir()), ["AGENTS.md", "auth.json"])
         self.assertEqual((alt_home / "AGENTS.md").read_text(), "# Account override\n")
 

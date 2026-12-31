@@ -59,6 +59,7 @@
   glibc,
   glibcLocales,
   gnugrep,
+  formats,
   gnumake,
   gnupg,
   gnused,
@@ -441,10 +442,9 @@ let
   codexModelConfig = import ./codex-model-config.nix { inherit lib; };
 
   # Also read by the accounts and participation runs whose config.toml Nix doesn't write.
-  codexSystemConfig = writeText "codex-config.toml" ''
-    [features]
-    statsig_gates = false
-  '';
+  codexSystemConfig = (formats.toml { }).generate "codex-config.toml" (
+    import ./codex-telemetry-off.nix
+  );
 
   codex' = writeShellApplication {
     name = "codex";
@@ -1133,6 +1133,7 @@ let
     ++ lib.optional full local-models;
     runtimeEnv = imageEnv // {
       AGENT_SANDBOX_CODEX = lib.getExe codex;
+      AGENT_SANDBOX_CODEX_SYSTEM_CONFIG = "${codexSystemConfig}";
       AGENT_SANDBOX_DEV_BIN = lib.getExe dev-bin;
       AGENT_SANDBOX_EGRESS_LIB = "${./egress.sh}";
       AGENT_SANDBOX_EGRESS_ENV = egressEnv;
@@ -1439,6 +1440,7 @@ symlinkJoin {
           cp ${./egress.sh} egress.sh
           cp ${./steam-workspace.sh} steam-workspace.sh
           cp ${./test-launcher-opencode.py} test-launcher-opencode.py
+          cp ${codexSystemConfig} codex-system-config.toml
           cp ${./test-launcher-antigravity-store.py} test-launcher-antigravity-store.py
           python3 -B test-launcher-opencode.py -v
           python3 -B test-launcher-antigravity-store.py -v

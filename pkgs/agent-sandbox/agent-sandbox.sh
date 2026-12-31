@@ -536,7 +536,7 @@ configure_alternate_account_instructions() {
           printf 'developer_instructions = '
           jq -Rs . <"$combined"
           # This mount hides the image's own /etc/codex/config.toml.
-          printf '[features]\nstatsig_gates = false\n'
+          cat "$AGENT_SANDBOX_CODEX_SYSTEM_CONFIG"
         } >"$sys_config"
         mounts+=(--volume "$sys_config:/etc/codex/config.toml:ro")
       fi

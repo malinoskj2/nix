@@ -79,6 +79,7 @@ let
     plugins."pstack@pstack-claude".enabled = true;
   };
   codexModelConfig = import ../../../pkgs/agent-sandbox/codex-model-config.nix { inherit lib; };
+  telemetryOff = import ../../../pkgs/agent-sandbox/codex-telemetry-off.nix;
   codex = pkgs.unstable.codex;
   codexWrapper = pkgs.writeShellApplication {
     name = "codex";
@@ -97,6 +98,7 @@ let
   sandboxSettings = tomlFormat.generate "codex-sandbox-settings.toml" (
     modelSettings
     // pstackSettings
+    // telemetryOff
     // {
       sandbox_mode = "danger-full-access";
       approval_policy = "never";
@@ -125,15 +127,13 @@ in
     settings =
       modelSettings
       // {
-        # On by default since 0.180, it sends the install ID, OS and locale to OpenAI for rollout
-        # flags. A -c override would stop every TUI at a prompt about its app-server daemon.
-        features.statsig_gates = false;
         tui.alternate_screen = "never";
         sandbox_mode = "danger-full-access";
         approval_policy = "never";
         mcp_servers = agentMcpClients.codex config.agentTools.mcpServers;
       }
-      // pstackSettings;
+      // pstackSettings
+      // telemetryOff;
     context = agentShared.context + ''
 
       # Codex
