@@ -20,7 +20,8 @@ are kept for 30 days.
   keys, documents, pictures, browser profiles, unmanaged app state and the
   root-only state in `/var/lib` (the sops file, the agent vault, mail broker
   state, Secure Boot keys). Dependencies, build outputs, caches, sandbox homes,
-  Steam, models and `.tmp`/`tmp` scratch are excluded. Orca's SQLite
+  Steam, models and `.tmp`/`tmp` scratch are excluded, and so are the course
+  photos in Lucoa's bot folder, a copy from a River Boy worktree. Orca's SQLite
   databases (`agent-session-domain`, `orchestration`, `agent-model-catalog` and
   `mobile-notification-dismissals`) are copied with SQLite's online backup first,
   so the snapshot holds a consistent copy rather than a file caught mid-write.

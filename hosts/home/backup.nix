@@ -146,6 +146,8 @@ let
     "${home}/.local/share/vite-plus"
     "${home}/.local/state/nix"
     "${home}/.local/state/home-manager"
+    # Copied from River Boy's route-photos worktree, which still has the originals.
+    "${home}/.orca/bots/lucoa/mizukiri-course-photos"
   ];
 
   scratchNames = [
