@@ -309,7 +309,7 @@ async function command(program: string, argv: readonly string[], fd: number, cap
 async function legacyBytes(tier: Tier, fd: number): Promise<number> {
   let bytes = 0
   const { dev } = await stat(tier.directory, { bigint: true })
-  const paths = [join(tier.storePath, 'huggingface'), join(tier.storePath, 'files'), ...(tier.legacyPaths ?? [])]
+  const paths = [join(tier.storePath, 'huggingface'), join(tier.storePath, 'files')]
   for (const path of paths) {
     const info = await statIfPresent(path, { follow: false })
     if (!info?.isDirectory() || info.dev !== dev) continue

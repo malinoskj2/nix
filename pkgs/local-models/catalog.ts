@@ -103,7 +103,6 @@ const cacheTier = z.object({
   freeBytes: z.number().int().nonnegative(),
   mount: storePath.optional(),
   mountSpec: mountSpec.optional(),
-  legacyPaths: z.array(storePath).optional(),
 })
 export const catalogSchema = z
   .object({
