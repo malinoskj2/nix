@@ -51,6 +51,12 @@ are kept for 30 days.
   desktop notification when a run failed, when restic saved an incomplete
   snapshot (exit status 3: some files couldn't be read), when the reports run
   warned, or when the last success is more than 26 hours old.
+- **Folders on other disks.** `--one-file-system` keeps restic on the disk of
+  each listed path, so a folder below one that is a separate mount is skipped
+  without an error. Before each run, `restic-home-mounts` compares the mounts
+  with the listed paths and excludes. The backup still runs, but the same
+  timer sends a critical notification naming each skipped mount. To fix one,
+  add its mount point to `paths` or exclude it.
 - **While the secret store is locked** (after a reboot, before you log in), the
   backup is skipped, not failed. Only the staleness warning reports it.
 

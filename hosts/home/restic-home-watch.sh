@@ -23,6 +23,9 @@ for name in home home-reports; do
     fi
   fi
 done
+if [[ -s $MOUNT_WARNINGS ]]; then
+  notify critical "Folders missing from the backup" "$(<"$MOUNT_WARNINGS")"
+fi
 if [[ -s $REPORTS_WARNINGS ]]; then
   notify normal "Backup warning" "restic-backups-home-reports: $(<"$REPORTS_WARNINGS")"
 fi

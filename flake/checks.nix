@@ -261,6 +261,18 @@
                   node --test steam-library.test.mjs
                   touch "$out"
                 '';
+            restic-home-mounts =
+              pkgs.runCommand "restic-home-mounts-tests"
+                {
+                  nativeBuildInputs = [ pkgs.nodejs-slim ];
+                  TEST_BASH = pkgs.runtimeShell;
+                }
+                ''
+                  cp ${../hosts/home/restic-home-mounts.sh} restic-home-mounts.sh
+                  cp ${../hosts/home/restic-home-mounts.test.mjs} restic-home-mounts.test.mjs
+                  node --test restic-home-mounts.test.mjs
+                  touch "$out"
+                '';
             local-models-activation =
               let
                 home = evalHomeModules {

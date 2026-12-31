@@ -19,6 +19,7 @@ let
   stateDir = "/var/lib/restic-home";
   orcaSnapshots = "${stateDir}/orca-db";
   reportsWarnings = "${stateDir}/home-reports.warnings";
+  mountWarnings = "${stateDir}/home-mounts.warnings";
   staleHours = 26;
 
   paths = [
@@ -147,17 +148,13 @@ let
     "${home}/.local/state/home-manager"
   ];
 
+  scratchNames = [
+    ".tmp"
+    "tmp"
+  ];
+
   # Excluding the directory's contents rather than the name keeps files called "build" or "out".
-  exclude =
-    map (n: "${n}/*") (
-      dirNames
-      ++ [
-        ".tmp"
-        "tmp"
-      ]
-    )
-    ++ [ ".tmp-*" ]
-    ++ excludedPaths;
+  exclude = map (n: "${n}/*") (dirNames ++ scratchNames) ++ [ ".tmp-*" ] ++ excludedPaths;
 
   existing = ps: ''
     for p in ${lib.escapeShellArgs ps}; do
@@ -204,6 +201,24 @@ let
       exit "$rc"
     fi
   '';
+
+  # --one-file-system silently skips a folder on another disk unless it's listed itself.
+  mountCheck = pkgs.writeShellApplication {
+    name = "restic-home-mounts";
+    runtimeInputs = [
+      pkgs.coreutils
+      pkgs.util-linux
+    ];
+    text = ''
+      ${lib.toShellVars {
+        LISTED = paths;
+        EXCLUDED_NAMES = dirNames ++ scratchNames ++ [ ".tmp-*" ];
+        EXCLUDED_PATHS = excludedPaths;
+        WARNINGS = mountWarnings;
+      }}
+      ${builtins.readFile ./restic-home-mounts.sh}
+    '';
+  };
 
   # Run as jesse so SQLite never leaves root-owned -wal or -shm files beside Orca's databases. The
   # dot-command only ever sees a fixed name.
@@ -260,6 +275,7 @@ let
       pkgs.systemd
     ];
     runtimeEnv = {
+      MOUNT_WARNINGS = mountWarnings;
       REPORTS_WARNINGS = reportsWarnings;
       STALE_HOURS = staleHours;
       STATE_DIR = stateDir;
@@ -285,7 +301,10 @@ in
         "--pack-size=64"
         "--compression=auto"
       ];
-      backupPrepareCommand = "${snapshotOrcaDbs}";
+      backupPrepareCommand = ''
+        ${lib.getExe mountCheck} || echo "The check for folders on other disks failed." >${mountWarnings}
+        ${snapshotOrcaDbs}
+      '';
       backupCleanupCommand = ''
         rm -f ${orcaSnapshots}/*.db ${orcaSnapshots}/.next.db
         ${recordResult "home"}
