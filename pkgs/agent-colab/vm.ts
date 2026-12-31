@@ -1,10 +1,9 @@
-import { randomUUID } from "node:crypto";
 import { setTimeout as sleep } from "node:timers/promises";
 import type { Google, Runtime } from "./google.ts";
 import { ColabError } from "./google.ts";
 import { openWebSocket, send } from "./http.ts";
-import type { WebSocketLine } from "./http.ts";
-import { clip, isObject, object, string } from "./protocol.ts";
+import type { WebSocketHandlers, WebSocketLine } from "./http.ts";
+import { isObject, object, string } from "./protocol.ts";
 import type { JsonObject } from "./protocol.ts";
 
 export const PART = 16 * 1024 * 1024;
@@ -12,6 +11,7 @@ export const PART = 16 * 1024 * 1024;
 const MAX_PART_ANSWER = Math.ceil(PART * 1.4) + 64 * 1024;
 const MAX_STATUS = 512 * 1024;
 const SHORT = 60_000;
+const KERNEL = /^[a-z\d-]{1,64}$/i;
 
 interface RequestOptions {
   method?: string;
@@ -35,6 +35,7 @@ export class Vm {
   private readonly pace: number;
   private runtime: Runtime;
   signal: AbortSignal | undefined;
+  answered: number | null = null;
 
   constructor(google: Google, id: string, runtime: Runtime, pace: number) {
     this.google = google;
@@ -67,6 +68,7 @@ export class Vm {
           },
         });
         if (reply.status >= 200 && reply.status < 300) {
+          this.answered = Date.now();
           answered?.(reply.waited);
           return reply.body;
         }
@@ -112,53 +114,33 @@ export class Vm {
     }
   }
 
-  // Resolves as soon as `until` was printed. The kernel carries on after the connection closes. Requests from
-  // the kernel, such as the ones Colab uses to hand over the account's credentials, are never answered.
-  async execute(code: string, until: string): Promise<void> {
-    const kernel = string(object(JSON.parse((await this.request("/api/kernels", { method: "POST", body: Buffer.from('{"name":"python3"}') })).toString("utf8")))["id"]);
-    if (!/^[a-z\d-]{1,64}$/i.test(kernel)) throw new Error("the machine started no kernel");
-    const session = randomUUID();
+  async startKernel(): Promise<string> {
+    const answer = await this.request("/api/kernels", { method: "POST", body: Buffer.from('{"name":"python3"}'), tries: 4 });
+    const kernel = string(object(JSON.parse(answer.toString("utf8")))["id"]);
+    if (!KERNEL.test(kernel)) throw new Error("the machine started no kernel");
+    return kernel;
+  }
+
+  async findKernel(kernel: string): Promise<void> {
+    await this.request(`/api/kernels/${kernel}`, { tries: 2, timeout: SHORT });
+  }
+
+  async openKernel(kernel: string, session: string, handlers: WebSocketHandlers): Promise<WebSocketLine> {
+    this.signal?.throwIfAborted();
     const query = new URLSearchParams({ session_id: session, "colab-runtime-proxy-token": this.runtime.token });
     const url = new URL(`${this.runtime.url}/api/kernels/${kernel}/channels?${query.toString()}`);
-    const limit = AbortSignal.timeout(120_000);
-    const signal = this.signal === undefined ? limit : AbortSignal.any([limit, this.signal]);
-    const request = randomUUID();
-    let line: WebSocketLine | undefined;
-    let stop = (): void => undefined;
+    // Ends with the opening, so it can't close a connection that stands.
+    const opening = new AbortController();
+    const stop = (): void => {
+      opening.abort(new Error("the machine didn't open the connection"));
+    };
+    const timer = setTimeout(stop, SHORT);
+    this.signal?.addEventListener("abort", stop);
     try {
-      await new Promise<void>((resolve, reject) => {
-        const fail = (error: unknown): void => {
-          reject(error instanceof Error ? error : new Error(String(error)));
-        };
-        stop = () => {
-          fail(signal.reason);
-        };
-        signal.addEventListener("abort", stop);
-        let output = "";
-        openWebSocket(url, {
-          closed: fail,
-          text: (data) => {
-            const message = object(JSON.parse(data));
-            if (object(message["parent_header"])["msg_id"] !== request) return;
-            const type = object(message["header"])["msg_type"];
-            const content = object(message["content"]);
-            if (type === "stream") output = (output + string(content["text"])).slice(-10_000);
-            if (output.includes(until)) resolve();
-            if (type === "error") fail(new Error(clip(`${string(content["ename"])}: ${string(content["evalue"])}`)));
-            if (type === "status" && content["execution_state"] === "idle") fail(new Error("the machine's program didn't start"));
-          },
-        }, signal).then((opened) => {
-          line = opened;
-          opened.send(JSON.stringify({
-            header: { msg_id: request, session, username: "broker", date: new Date().toISOString(), msg_type: "execute_request", version: "5.3" },
-            parent_header: {}, metadata: {}, channel: "shell", buffers: [],
-            content: { code, silent: false, store_history: false, user_expressions: {}, allow_stdin: false, stop_on_error: true },
-          }));
-        }, fail);
-      });
+      return await openWebSocket(url, handlers, opening.signal);
     } finally {
-      signal.removeEventListener("abort", stop);
-      line?.close();
+      clearTimeout(timer);
+      this.signal?.removeEventListener("abort", stop);
     }
   }
 }

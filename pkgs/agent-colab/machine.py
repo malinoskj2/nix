@@ -287,8 +287,13 @@ class Machine:
                     break
             time.sleep(self.options["every_s"])
 
+    def doing(self):
+        job = self.values["job"]
+        return job["phase"] if job else self.values["phase"]
+
     def watch(self):
         heard, last = time.monotonic(), None
+        spoke, told = 0, None
         while True:
             try:
                 seen = (self.root / "lease").read_text()
@@ -297,16 +302,35 @@ class Machine:
             now = time.monotonic()
             if seen != last:
                 heard, last = now, seen
-            if now - heard > self.options["lease_s"] or now > self.until:
+            over = "lease" if now - heard > self.options["lease_s"] else "time" if now > self.until else None
+            doing = f"releasing {over}" if over else self.doing()
+            if doing != told or now - spoke >= self.options["say_s"]:
+                say(doing)
+                if over and doing != told:
+                    time.sleep(3 * self.options["every_s"])  # So that the line still gets out.
+                spoke, told = now, doing
+            if over:
                 try:
                     # The local service google.colab.runtime.unassign() uses, without needing a notebook page.
                     request = urllib.request.Request(f"http://{os.environ['TBE_RUNTIME_ADDR']}/unassign", method="POST")
                     urllib.request.urlopen(request, timeout=30).close()
-                    print("released the machine", flush=True)
+                    say("released")
                     return
                 except OSError as error:
-                    print("release failed, trying again:", error, flush=True)
+                    note(f"release failed, trying again: {error}")
             time.sleep(self.options["every_s"])
+
+
+def note(text):
+    # A full disk must not end the loop that releases the machine.
+    try:
+        sys.stdout.write(f"{text}\n")
+    except OSError:
+        pass
+
+
+def say(what):
+    note(f"colab-job {time.strftime('%Y-%m-%dT%H:%M:%SZ', time.gmtime())} {what}")
 
 
 def replace(path, data):
@@ -348,9 +372,14 @@ def card():
 def main():
     root = Path(sys.argv[1])
     root.mkdir(parents=True, exist_ok=True)
+    started = root / "started"
     try:
-        (root / "started").touch(exist_ok=False)
+        with started.open("x") as file:
+            file.write(str(os.getpid()))
     except FileExistsError:
+        # A second cell takes the place of one whose kernel died, and stays as busy as the program.
+        while (first := started.read_text()) and Path(f"/proc/{first}").exists():
+            time.sleep(1)
         return
     machine = Machine(root, json.loads(sys.argv[2]))
     threading.Thread(target=machine.work, daemon=True).start()

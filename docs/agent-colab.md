@@ -66,6 +66,9 @@ colab-job run --gpu L4 --limit 20 \
   deletes machines in its own state file, whose names are random UUIDs behind `broker-`.
 - **Self-release.** A program on the machine releases it after ten minutes without a sign of
   life from the broker, which sends one every 30 seconds.
+- **Connection.** Colab ends machines without an active notebook or connection. From setup until
+  the machine is deleted, the broker keeps one connection to the notebook cell that runs that program, and opens it again
+  when it drops or the broker restarts. The program says what it is doing on each change and every 30 seconds.
 - **Units.** `unitsPerDay` (15) covers a UTC day and counts whole machines, setup and idle time
   included, at the rate Google reports or else the one in `agentBroker.colab.gpus`. Once it is reached, new
   jobs are refused and queued ones wait for the next day. A job that is already running
@@ -121,6 +124,14 @@ parts sent and skipped, the failed tries and the average seconds the machine too
 `answerSeconds` is small and `retries` is 0, the connection sets the speed. After a restart the broker sends only the
 parts the machine doesn't have yet.
 
+When a machine goes, these lines tell why:
+
+- `close` has its age, when the connection last opened (`connected`) and `dropped`, when the machine was last `heard`
+  on it, the last thing it `said`, and when it last took the sign of life (`lease`) and `answered` any request.
+- `releasing` means that the machine released itself: `lease` after ten minutes without a sign of life, `time` after its own
+  time limit. Without that line, and with `MACHINE_LOST` in the `attempt` line, Colab most likely ended it.
+- `kernel` lines show each time the connection opened, dropped or was refused, and a `lease` line the first failed sign of life.
+
 The unit's memory mostly holds the file cache of stored files, which the kernel drops at the limit. The broker
 itself needs up to about 0.7 GB while it uploads.
 
@@ -158,3 +169,6 @@ machine open:
    `colab --public-api sessions` has to be empty. Start the broker again. It tries that job once more on a new
    machine, so cancel it, and check that the machine goes.
 8. Compare `sudo tail /var/lib/agent-broker-colab/ledger.jsonl` with the balance in Colab.
+
+For a long machine life, run a job of more than 30 minutes, such as `--run 'sleep 2400' --limit 45`. It has to finish on the
+machine it started on, and the journal must have no `MACHINE_LOST`.

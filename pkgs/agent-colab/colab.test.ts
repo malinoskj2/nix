@@ -9,6 +9,7 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { describe, it } from "node:test";
 import type { TestContext } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
 import { FakeGoogle, processesWith, until } from "./fake-google.ts";
 import { Frames } from "./frames.ts";
 import { distinctPaths, object, safePath, string } from "./protocol.ts";
@@ -125,6 +126,10 @@ class World {
         socket.destroy();
       },
     };
+  }
+
+  lines(event: string): JsonObject[] {
+    return this.journal.split("\n").filter((line) => line.startsWith("{") && line.endsWith("}")).map((line) => object(JSON.parse(line))).filter((line) => line["event"] === event);
   }
 
   ledger(): JsonObject[] {
@@ -507,6 +512,57 @@ void describe("the Colab broker", { concurrency: 6 }, () => {
     await world.kill();
     await until("the machine releases itself", () => world.google.count("self-release") === 1);
     assert.equal(world.google.ours().length, 0);
+  });
+
+  void it("keeps a connection to a machine in use, across drops, a dead kernel and a restart", async (t) => {
+    const world = await World.open(t, { setup: ({ google: fake }) => { fake.reclaimMs = 1500; } });
+    const { google } = world;
+    const command = `until [ -e ${world.root}/go$(tr -dc 0-9 < "$COLAB_SETTINGS") ]; do sleep 0.02; done`;
+    const [first, second] = [await world.submit(command, "--settings", '{"n":1}'), await world.submit(command, "--settings", '{"n":2}')];
+    await world.running(first);
+    const id = google.ours()[0]?.id ?? "";
+    const connected = (times: number): Promise<unknown> => until(`connection ${times}`, () => google.count("connect") === times && google.connections(id).length === 1);
+    await sleep(2500);
+    await connected(1);
+    for (const socket of google.connections(id)) socket.destroy();
+    await connected(2);
+    google.killKernels(id);
+    await connected(3);
+    assert.equal(google.count("execute"), 2);
+    await world.kill();
+    await world.start();
+    await connected(4);
+    writeFileSync(join(world.root, "go1"), "");
+    assert.equal((await world.finished(first))["state"], "done");
+    await world.running(second);
+    // Longer than the ten minutes after which the machine releases itself.
+    await sleep(700_000 * PACE);
+    await connected(4);
+    writeFileSync(join(world.root, "go2"), "");
+    assert.equal((await world.finished(second))["state"], "done");
+    await world.gone();
+    for (const event of ["reclaim", "self-release"]) assert.equal(google.count(event), 0, event);
+    assert.equal(google.count("create"), 1);
+    assert.equal(google.count("execute"), 2);
+    assert.equal(world.lines("kernel").filter(({ state }) => state === "dropped").length, 2);
+    assert.match(string(world.lines("close")[0]?.["said"]), /^\d{4}-.*Z (?:run|ready|done)$/);
+  });
+
+  void it("records that a machine released itself, and tells it from one Colab took", async (t) => {
+    const released = await World.open(t, { config: { pace: 0.008 } });
+    await released.running(await released.submit("sleep 981"));
+    released.google.stall = (file) => file.endsWith("/lease");
+    await until("the broker notices", () => released.lines("close").length > 0);
+    assert.equal(released.google.count("self-release"), 1);
+    assert.match(string(released.lines("releasing")[0]?.["said"]), /Z releasing lease$/);
+    assert.match(string(released.lines("close")[0]?.["said"]), / releas/);
+    const taken = await World.open(t, { config: { pace: 0.008 } });
+    await taken.running(await taken.submit("echo colab-job 2026-01-01T00:00:00Z releasing lease; sleep 980"));
+    await sleep(500);
+    taken.google.end(taken.google.ours()[0]?.id ?? "");
+    await until("the broker notices", () => taken.lines("close").length > 0);
+    assert.equal(taken.lines("releasing").length, 0);
+    assert.match(string(taken.lines("close")[0]?.["said"]), / run$/);
   });
 
   void it("uses a new login, survives a missing one and never follows a link", async (t) => {

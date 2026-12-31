@@ -51,6 +51,8 @@ export interface Machine {
   key: string;
   program: string;
   operation: string | null;
+  // The notebook kernel whose cell runs the machine's program.
+  kernel: string | null;
   // Google has finished its creation, so nothing can appear after a deletion.
   settled: boolean;
   // It exists or may exist, so its time counts.

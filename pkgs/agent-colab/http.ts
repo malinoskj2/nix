@@ -174,6 +174,10 @@ export async function openWebSocket(url: URL, handlers: WebSocketHandlers, signa
           socket.end(frame(8, Buffer.alloc(0)), () => {
             socket.destroy();
           });
+          // A dead connection never finishes its end.
+          setTimeout(() => {
+            socket.destroy();
+          }, 5000).unref();
         },
       });
       receive(socket, head, handlers);

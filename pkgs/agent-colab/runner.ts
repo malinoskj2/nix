@@ -4,6 +4,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import type { Config } from "./config.ts";
 import type { Google, Operation } from "./google.ts";
 import { ColabError } from "./google.ts";
+import { Kernel } from "./kernel.ts";
 import { blobsOf, clip, distinctPaths, MAX_LOG, MAX_OUTPUT_BYTES, MAX_OUTPUTS, object, safePath, safeSize, SHA256, string } from "./protocol.ts";
 import type { Blob, JsonObject, Log } from "./protocol.ts";
 import type { Job, Machine, Output, Store } from "./store.ts";
@@ -102,7 +103,9 @@ export class Runner {
   private readonly program: string;
   private readonly version: string;
   private vm: Vm | null = null;
+  private kernel: Kernel | null = null;
   private beating: NodeJS.Timeout | undefined;
+  private lease: number | null = null;
   private idleSince: number | null = null;
   private wake: () => void = () => undefined;
   private poked = false;
@@ -339,7 +342,7 @@ export class Runner {
     const before = await this.balance();
     signal.throwIfAborted();
     const machine: Machine = {
-      id: `broker-${randomUUID()}`, request: randomUUID(), gpu, key: job.key, program: this.version, operation: null, settled: false, live: false,
+      id: `broker-${randomUUID()}`, request: randomUUID(), gpu, key: job.key, program: this.version, operation: null, kernel: null, settled: false, live: false,
       booted: false, ready: false, closing: false, opened: Date.now(), hourly: this.config.gpus[gpu] ?? 0, card: null, setupSeconds: null, jobs: 0,
     };
     this.store.openMachine(machine);
@@ -407,32 +410,64 @@ export class Runner {
     }
     const vm = new Vm(this.google, machine.id, runtime, this.config.pace);
     vm.signal = signal;
-    if (!machine.booted) await this.boot(machine, vm);
-    // Its own connection, so a cancelled job doesn't stop the sign of life.
-    const pulse = new Vm(this.google, machine.id, runtime, this.config.pace);
+    this.kernel?.close();
+    const kernel = this.kernel = new Kernel({
+      // Separate from the job's, so a cancelled job doesn't stop the signs of life.
+      vm: new Vm(this.google, machine.id, runtime, this.config.pace), machine, cell: this.cell(), pace: this.config.pace,
+      save: () => {
+        this.store.save();
+      },
+      log: ({ error, ...record }) => {
+        this.log({ ...record, ...(error === undefined ? {} : { error: this.google.redact(string(error)) }) });
+      },
+    });
+    if (!machine.booted) await this.boot(machine, vm, kernel, signal);
+    void kernel.keep();
+    let failing = false;
     const beat = (): void => {
-      pulse.write(`${ROOT}/lease`, randomUUID(), { tries: 4, timeout: BEAT }).catch(() => undefined);
+      kernel.vm.write(`${ROOT}/lease`, randomUUID(), { tries: 4, timeout: BEAT }).then(() => {
+        this.lease = Date.now();
+        failing = false;
+      }, (error: unknown) => {
+        if (!failing && !kernel.closed) this.log({ event: "lease", machine: machine.id, error: clip(this.google.redact(messageOf(error))) });
+        failing = true;
+      });
     };
     clearInterval(this.beating);
+    this.lease = null;
     this.beating = setInterval(beat, BEAT * this.config.pace);
     beat();
     this.vm = vm;
     return vm;
   }
 
-  private async boot(machine: Machine, vm: Vm): Promise<void> {
+  // The cell runs until the machine goes and passes on what the program says, so Colab sees a notebook at work.
+  private cell(): string {
     const { pace } = this.config;
-    if (await this.status(vm) === undefined) {
-      const options = JSON.stringify({
-        lease_s: LEASE / SECOND * pace, idle_s: SETUP / SECOND * pace, every_s: Math.max(0.02, pace), part_bytes: PART, most_files: MAX_OUTPUTS,
-      });
-      await this.lost(async () => {
-        await vm.write(PROGRAM, this.program);
-        // The cell runs until the machine goes, so Colab sees a busy notebook instead of an idle one.
-        await vm.execute(`import subprocess
+    const every = Math.max(0.02, pace);
+    const options = JSON.stringify({
+      lease_s: LEASE / SECOND * pace, idle_s: SETUP / SECOND * pace, say_s: BEAT / SECOND * pace, every_s: every, part_bytes: PART, most_files: MAX_OUTPUTS,
+    });
+    return `import subprocess, time
+log = open('${PROGRAM}.log', 'a+', errors='replace')
+log.seek(0, 2)
 program = subprocess.Popen(['python3', '-u', '${PROGRAM}', '${ROOT}', '${options}'], stdout=open('${PROGRAM}.log', 'ab'), stderr=subprocess.STDOUT, start_new_session=True)
 print('program started', flush=True)
-program.wait()`, "program started");
+while True:
+    over = program.poll() is not None
+    said = ''.join(line for line in log if line.startswith('colab-job '))
+    if said:
+        print(said, end='', flush=True)
+    if over:
+        break
+    time.sleep(${every})`;
+  }
+
+  private async boot(machine: Machine, vm: Vm, kernel: Kernel, signal: AbortSignal): Promise<void> {
+    if (await this.status(vm) === undefined) {
+      await this.lost(async () => {
+        await vm.write(PROGRAM, this.program);
+        await kernel.start(signal);
       });
     }
     machine.booted = true;
@@ -649,6 +684,14 @@ program.wait()`, "program started");
 
   private close(machine: Machine): void {
     clearInterval(this.beating);
+    const { kernel } = this;
+    this.log({
+      event: "close", machine: machine.id, gpu: machine.gpu, minutes: Math.round((Date.now() - machine.opened) / MINUTE * 10) / 10, jobs: machine.jobs,
+      connected: iso(kernel?.opened), dropped: iso(kernel?.dropped), heard: iso(kernel?.heard), said: kernel?.said ?? null,
+      lease: iso(this.lease), answered: iso(Math.max(this.vm?.answered ?? 0, kernel?.vm.answered ?? 0)),
+    });
+    kernel?.close();
+    this.kernel = null;
     this.vm = null;
     this.sending.clear();
     this.idleSince = null;
@@ -686,6 +729,10 @@ program.wait()`, "program started");
       await this.pause(delay);
     }
   }
+}
+
+function iso(ms: number | null | undefined): string | null {
+  return ms === null || ms === undefined || ms === 0 ? null : new Date(ms).toISOString();
 }
 
 function seconds(ms: number): number {

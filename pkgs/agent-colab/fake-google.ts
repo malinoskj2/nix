@@ -1,3 +1,4 @@
+import type { ChildProcess } from "node:child_process";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdirSync, mkdtempSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -11,6 +12,12 @@ import { object, string } from "./protocol.ts";
 import type { JsonObject } from "./protocol.ts";
 
 const HOURLY: Record<string, number> = { L4: 3, G4: 6, A100: 10 };
+
+interface Kernel {
+  runtime: string;
+  running: ChildProcess | null;
+  sockets: Set<Duplex>;
+}
 
 export interface FakeRuntime {
   id: string;
@@ -43,6 +50,8 @@ export class FakeGoogle {
   dropAnswers = 0;
   hourly = true;
   mostAtOnce = 0;
+  // Like Colab, takes back a machine that has had no connection for this long. 0 never does.
+  reclaimMs = 0;
   url = "";
   tamper: (file: string, data: Buffer) => Buffer = (_, data) => data;
   // A file this returns true for never gets past its first bytes.
@@ -50,6 +59,18 @@ export class FakeGoogle {
   private readonly folder: string;
   private readonly operations = new Map<string, JsonObject>();
   private readonly requests = new Map<string, JsonObject>();
+  private readonly kernels = new Map<string, Kernel>();
+  private readonly alone = new Map<string, number>();
+  private readonly reclaiming = setInterval(() => {
+    for (const { id } of this.ours()) {
+      if (this.connections(id).length > 0) this.alone.delete(id);
+      else if (!this.alone.has(id)) this.alone.set(id, Date.now());
+      else if (this.reclaimMs > 0 && Date.now() - (this.alone.get(id) ?? 0) > this.reclaimMs) {
+        this.log.push("reclaim");
+        this.end(id);
+      }
+    }
+  }, 20);
   private readonly server = createServer((request, response) => {
     this.serve(request, response).catch((error: unknown) => {
       answer(response, { error: { message: String(error) } }, 500);
@@ -70,6 +91,7 @@ export class FakeGoogle {
   }
 
   stop(): void {
+    clearInterval(this.reclaiming);
     for (const id of this.live.keys()) this.end(id);
     this.server.closeAllConnections();
     this.server.close();
@@ -94,8 +116,22 @@ export class FakeGoogle {
   // Ends every process of a machine, as its deletion does.
   end(id: string, only = ""): void {
     this.live.delete(id);
+    if (only === "") this.killKernels(id);
     for (const process of processesWith(`FAKE_MACHINE=${id}`)) {
       if (process.command.includes(only)) globalThis.process.kill(process.pid, "SIGKILL");
+    }
+  }
+
+  connections(id: string): Duplex[] {
+    return [...this.kernels.values()].filter(({ runtime }) => runtime === id).flatMap(({ sockets }) => [...sockets]);
+  }
+
+  killKernels(id: string): void {
+    for (const [name, { runtime, running, sockets }] of this.kernels) {
+      if (runtime !== id) continue;
+      this.kernels.delete(name);
+      running?.kill("SIGKILL");
+      for (const socket of sockets) socket.destroy();
     }
   }
 
@@ -116,6 +152,7 @@ export class FakeGoogle {
     this.requests.set(key, operation);
     this.log.push(`create ${gpu}`);
     setTimeout(() => {
+      if (!this.server.listening) return;
       const reason = this.full ? "TOO_MANY_ACTIVE_RUNTIMES" : this.refuse.has(gpu) ? "NO_RUNTIMES" : undefined;
       if (reason === undefined) operation["response"] = this.describe(this.add(id, gpu));
       else operation["error"] = { code: 9, message: "refused", details: [{ reason }] };
@@ -196,7 +233,14 @@ export class FakeGoogle {
     }
     const target = `/${rest.join("/")}`;
     if (target === "/api/kernels") {
-      answer(response, { id: "kernel" }, 201);
+      const kernel = randomUUID();
+      this.kernels.set(kernel, { runtime: id, running: null, sockets: new Set() });
+      answer(response, { id: kernel }, 201);
+      return;
+    }
+    if (target.startsWith("/api/kernels/")) {
+      if (this.kernels.has(target.split("/")[3] ?? "")) answer(response, {});
+      else missing(response);
       return;
     }
     const file = target.replace("/api/contents", "");
@@ -221,14 +265,24 @@ export class FakeGoogle {
   }
 
   private upgrade(request: IncomingMessage, socket: Duplex): void {
-    const runtime = this.live.get((request.url ?? "").split("/")[2] ?? "");
+    const path = (request.url ?? "").split("/");
+    const runtime = this.live.get(path[2] ?? "");
+    const kernel = this.kernels.get(path[5] ?? "");
     socket.on("error", () => undefined);
-    if (runtime === undefined || !(request.url ?? "").includes("proxy-token-of-the-fake")) {
+    if (runtime === undefined || kernel === undefined || !(request.url ?? "").includes("proxy-token-of-the-fake")) {
       socket.end("HTTP/1.1 404 Not Found\r\n\r\n");
       return;
     }
     const accept = createHash("sha1").update(`${request.headers["sec-websocket-key"] ?? ""}258EAFA5-E914-47DA-95CA-C5AB0DC85B11`).digest("base64");
     socket.write(`HTTP/1.1 101 Switching Protocols\r\nUpgrade: websocket\r\nConnection: Upgrade\r\nSec-WebSocket-Accept: ${accept}\r\n\r\n`);
+    this.log.push("connect");
+    kernel.sockets.add(socket);
+    socket.on("close", () => {
+      kernel.sockets.delete(socket);
+    });
+    socket.on("end", () => {
+      socket.destroy();
+    });
     let pending = Buffer.alloc(0);
     socket.on("data", (chunk: Buffer) => {
       pending = Buffer.concat([pending, chunk]);
@@ -239,7 +293,8 @@ export class FakeGoogle {
       const say = (msg_type: string, content: JsonObject): void => {
         const text = Buffer.from(JSON.stringify({ header: { msg_type }, parent_header: parsed["header"], content }));
         // In two fragments with a ping between them, as a proxy may send it.
-        socket.write(Buffer.concat([Buffer.from([0x01, 10]), text.subarray(0, 10), Buffer.from([0x89, 0]), Buffer.from([0x80, 126, text.length - 10 >> 8, text.length - 10 & 255]), text.subarray(10)]));
+        const frames = Buffer.concat([Buffer.from([0x01, 10]), text.subarray(0, 10), Buffer.from([0x89, 0]), Buffer.from([0x80, 126, text.length - 10 >> 8, text.length - 10 & 255]), text.subarray(10)]);
+        for (const other of kernel.sockets) other.write(frames);
       };
       this.log.push("execute");
       say("status", { execution_state: "busy" });
@@ -253,6 +308,7 @@ export class FakeGoogle {
         say("stream", { name: "stdout", text: text.toString() });
       });
       running.unref();
+      kernel.running = running;
     });
   }
 }
