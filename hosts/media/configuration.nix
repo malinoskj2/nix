@@ -38,11 +38,6 @@
     };
   };
 
-  boot.kernelPackages = import ../common/kernel-packages.nix pkgs {
-    packages = pkgs.linuxPackages;
-    version = "6.18.71";
-    hash = "sha256-0RyBFHxixeeUl6WyHFPhV8x2/8p2i2d/UthDNmSJZTY=";
-  };
   boot.kernel.sysctl."vm.swappiness" = 10;
 
   users = {

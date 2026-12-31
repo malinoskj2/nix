@@ -103,6 +103,8 @@ in
       hyprpicker
       xdg-desktop-portal-hyprland
       ;
+    # The release's .NET 11.0.1 SDK, which builds it, fails to build.
+    inherit (final.unstable) source2viewer-cli;
     # Docker bundles its own runc. 1.5.3 has CVE-2026-151720 and CVE-2026-135844.
     docker_29 =
       assert final.lib.assertMsg (

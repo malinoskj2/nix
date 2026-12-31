@@ -326,12 +326,9 @@ Treat a bump as a hardware change and test it on the device.
   check all of this with local fixtures, in both kinds of command:
   `IETS=<iets>/bin/iets node --test hosts/common/optional/iets.test.ts`.
 - **NVIDIA driver on `home`.**
-  [`hosts/home/nvidia.nix`](../hosts/home/nvidia.nix) builds the R620
-  production driver, newer than the release's default. The version and every
-  `sha256` change together. Copy them from the `production` entry of
-  `pkgs/os-specific/linux/nvidia-x11/default.nix` in nixos-unstable, or from
-  `new_feature` when a newer branch is wanted. 615 hitches the desktop when the
-  memory clock changes; check a new driver against
+  [`hosts/home/nvidia.nix`](../hosts/home/nvidia.nix) takes the release's
+  `production` driver, so an update of `nixpkgs` can move it. 615 hitches the
+  desktop when the memory clock changes; check a new driver against
   [nvidia-memory-clock.md](nvidia-memory-clock.md) and for input latency in a
   game.
   The `cuda` dev shell in [`flake/devshell.nix`](../flake/devshell.nix) takes the
@@ -343,6 +340,11 @@ Treat a bump as a hardware change and test it on the device.
   doesn't use) and CVE-2026-135844 (a huge `/etc/passwd` in an image), since nixpkgs still
   gives it 1.5.3. Evaluation fails once nixpkgs changes `runcRev` for `docker_29`: drop the
   override if the new version is 1.5.4 or newer on 1.5, or 1.6.1 or newer.
+- **`source2viewer-cli`.** The `pins` overlay takes it from `nixpkgs-unstable`. It is
+  the only package here that needs the .NET 11 SDK, and 11.0.1 fails to build in the
+  release, on Hydra too. Drop the pin once
+  <https://hydra.nixos.org/job/nixos/release-26.11/nixpkgs.source2viewer-cli.x86_64-linux>
+  builds.
 - **nvidia-vaapi-driver on `home`.** [`hosts/home/nvidia.nix`](../hosts/home/nvidia.nix)
   builds 0.0.19, newer than the release's, for Chromium's decode on the direct
   backend and AV1 streams that change resolution. Drop the override once the

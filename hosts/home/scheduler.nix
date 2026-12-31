@@ -3,11 +3,7 @@
   boot = {
     # The 7.3 series, not linuxPackages_latest, so a new major never arrives with a routine
     # update before the NVIDIA driver and ryzen_smu have been built against it.
-    kernelPackages = import ../common/kernel-packages.nix pkgs {
-      packages = pkgs.linuxPackages_7_3;
-      version = "7.3.11";
-      hash = "sha256-gROyLUDzuXEoPhNOXGZrOtfzh02cHpu8A1bKP/bPxl4=";
-    };
+    kernelPackages = pkgs.linuxPackages_7_3;
 
     # amd_pstate=active keeps EPP-driven frequency control whatever the kernel's
     # default mode, and preempt=full lowers worst-case scheduling latency.
