@@ -1,5 +1,3 @@
-import { createRequire } from "node:module";
-import type { Socket } from "node:net";
 import { join } from "node:path";
 import { parseArgs } from "node:util";
 import { readConfig } from "./config.ts";
@@ -7,17 +5,8 @@ import { Fal } from "./fal.ts";
 import { nodeHttp } from "./http.ts";
 import { Ledger } from "./ledger.ts";
 import type { Log } from "./protocol.ts";
-import { createListener, listen } from "./socket-server.ts";
-
-const require = createRequire(import.meta.url);
-
-function peerPid(socket: Socket): number | null {
-  const handle = (socket as unknown as { _handle?: { fd?: unknown } })._handle;
-  const binding = require("./unix-socket.node") as { peerPid?: (fd: number) => unknown };
-  if (typeof handle?.fd !== "number" || typeof binding.peerPid !== "function") return null;
-  const pid = binding.peerPid(handle.fd);
-  return typeof pid === "number" ? pid : null;
-}
+import { createListener } from "./socket-server.ts";
+import { listen, peerPid } from "./unix-socket.ts";
 
 const { values } = parseArgs({
   options: {

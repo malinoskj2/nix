@@ -1,5 +1,4 @@
 import { createReadStream } from "node:fs";
-import { chmod, unlink } from "node:fs/promises";
 import { createServer } from "node:net";
 import type { Server, Socket } from "node:net";
 import { pipeline } from "node:stream/promises";
@@ -144,26 +143,4 @@ export function createListener(fal: Fal, log: Log, peerPid: (socket: Socket) => 
       active--;
     });
   });
-}
-
-export async function listen(server: Server, path: string): Promise<void> {
-  if (Buffer.byteLength(path) > 107 || path.includes("\0")) throw new Error(`invalid fal socket path: ${path}`);
-  try {
-    await unlink(path);
-  } catch (error) {
-    if (!isObject(error) || error["code"] !== "ENOENT") throw error;
-  }
-  await new Promise<void>((resolve, reject) => {
-    server.once("error", reject);
-    const mask = process.umask(0o117);
-    try {
-      server.listen(path, () => {
-        server.off("error", reject);
-        resolve();
-      });
-    } finally {
-      process.umask(mask);
-    }
-  });
-  await chmod(path, 0o660);
 }

@@ -15,7 +15,8 @@ import type { Http } from "./fal.ts";
 import { Ledger } from "./ledger.ts";
 import { caller, object, Refused } from "./protocol.ts";
 import type { JsonObject } from "./protocol.ts";
-import { createListener, listen } from "./socket-server.ts";
+import { createListener } from "./socket-server.ts";
+import { listen } from "./unix-socket.ts";
 
 const KEY = "test-key-id:test-key-secret";
 const HERE = fileURLToPath(new URL(".", import.meta.url));
