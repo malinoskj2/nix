@@ -20,8 +20,6 @@ For repeated Node checks in a trusted checkout, use `NODE_COMPILE_CACHE="$XDG_RU
 
 `colab-job` runs a job on a rented Colab GPU machine (L4, G4 or A100) through the host's Colab broker, which holds the Google sign-in, the only queue and the daily compute-unit cap, and starts and deletes the machine. `colab-job --help` has the options, and `colab-job status` shows the machine, queue and units. Jobs cost the user compute units, so test the code locally first. If it says that there is no sign-in or no broker, tell the human.
 
-`colab` is Google's Colab CLI, for remote Colab GPU and TPU runtimes; `colab skill` prints its agent guide. On `home`, sandboxes use the host's Colab sign-in automatically. If prompted, stop and ask the human to sign in or unlock the keyring on the host. Never print or copy the credential. Always stop VMs you start with `colab stop` when finished so they don't keep spending credits.
-
 `tiktok-search` collects TikTok video links and metadata through Chromium, with
 local date and popularity filters. It runs only when invoked; use the
 `tiktok-search` skill for limits, browser-session requirements and coverage.

@@ -101,7 +101,7 @@ in
     # Running sandboxes pick up each new access token, and the timer takes back a login a sandbox
     # wrote itself. It reads files sandboxes write, so it runs bounded.
     systemd.user.services.agent-sandbox-credentials = {
-      Unit.Description = "Sync host logins to the agent sandboxes";
+      Unit.Description = "Give the agent sandboxes the host's Claude access token";
       Service = {
         Type = "oneshot";
         ExecStart = lib.getExe' package "agent-sandbox-sync-credentials";
@@ -120,12 +120,17 @@ in
     };
 
     systemd.user.timers.agent-sandbox-credentials = {
-      Unit.Description = "Refresh the agent sandboxes' logins";
+      Unit.Description = "Repair the agent sandboxes' Claude logins";
       # A calendar schedule keeps firing after a failed run, unlike one counted from the
       # service's last activation.
       Timer.OnCalendar = "*:0/5";
       Install.WantedBy = [ "timers.target" ];
     };
+
+    # Sandboxes used to get a copy of the Colab login. It goes after the units that wrote it are replaced.
+    home.activation.removeSandboxColabLogin = lib.hm.dag.entryAfter [ "reloadSystemd" ] ''
+      run rm -rf -- ${lib.escapeShellArg "${config.xdg.dataHome}/agent-sandbox/colab"}
+    '';
 
     # Sandboxes mount this directory, so a running session sees the image a switch installed and
     # sandbox-smoke can say its own is stale.

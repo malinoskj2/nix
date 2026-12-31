@@ -5,8 +5,10 @@ import sys
 
 import secretstorage
 
+FIELDS = ("client_id", "client_secret", "refresh_token")
 
-def read_token():
+
+def read_login():
     with closing(secretstorage.dbus_init()) as bus:
         collection = secretstorage.Collection(bus)
         collection.ensure_not_locked()
@@ -19,11 +21,11 @@ def read_token():
 
 
 if __name__ == "__main__":
-    token = read_token()
-    if token is None:
+    secret = read_login()
+    if secret is None:
         sys.exit(3)
-    info = json.loads(token)
-    for field in ("client_id", "client_secret", "refresh_token"):
-        if not isinstance(info.get(field), str) or not info[field]:
-            sys.exit(1)
-    Path(sys.argv[1]).write_bytes(token)
+    info = json.loads(secret)
+    login = {field: info.get(field) for field in FIELDS}
+    if not all(isinstance(value, str) and value for value in login.values()):
+        sys.exit(1)
+    Path(sys.argv[1]).write_text(json.dumps(login))

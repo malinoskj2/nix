@@ -63,6 +63,8 @@ let
     '';
   };
 
+  loginPython = python3.withPackages (ps: [ ps.secretstorage ]);
+
   # Runs in the desktop user's session, the only place that can open the keyring.
   login = writeShellApplication {
     name = "agent-colab-login";
@@ -74,9 +76,7 @@ let
         if [[ -n ''${AGENT_COLAB_READ_LOGIN:-} ]]; then
           timeout -k 1 5 "$AGENT_COLAB_READ_LOGIN" "$1"
         else
-          timeout -k 1 5 ${
-            lib.getExe (python3.withPackages (ps: [ ps.secretstorage ]))
-          } -I ${./login.py} "$1"
+          timeout -k 1 5 ${lib.getExe loginPython} -I ${./login.py} "$1"
         fi
       }
     ''
@@ -98,13 +98,16 @@ symlinkJoin {
           nativeBuildInputs = [
             bash
             nodejs-slim
-            python3
+            loginPython
           ];
         }
         ''
           export COLAB_TEST_CLIENT=${lib.getExe client} COLAB_TEST_BROKER=${programs}/broker.mjs COLAB_TEST_LOGIN=${lib.getExe login}
           cp -r --no-preserve=mode ${sources true} source
           cd source/agent-colab
+          cp ${./login.py} login.py
+          cp ${./test_login.py} test_login.py
+          python3 -B -m unittest test_login
           HOME=$TMPDIR node --test --test-concurrency=4 '*.test.ts'
           touch "$out"
         '';

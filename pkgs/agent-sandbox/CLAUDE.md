@@ -8,7 +8,7 @@ Use `agent-job` for detached commands. Wait once on the returned ID and check un
 
 ## Access
 
-Use `signup` only without bot-held secrets. Hand verification and sign-in challenges to Jesse on the sandbox display. Read `/run/secrets-agents` files only for the intended tool. Never print, copy or pass secrets in argv. Never expose Colab credentials. Ask Jesse to unlock or sign in on the host and always stop VMs you start.
+Use `signup` only without bot-held secrets. Hand verification and sign-in challenges to Jesse on the sandbox display. Read `/run/secrets-agents` files only for the intended tool. Never print, copy or pass secrets in argv. Use Colab GPUs only through `colab-job`. If it has no sign-in, ask Jesse to run `colab whoami` on the host.
 
 ## Bot credentials
 

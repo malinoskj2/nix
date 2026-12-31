@@ -162,13 +162,15 @@ machine open:
    `colab-job status` has to show the same machine with 2 jobs.
 5. Wait three minutes. `colab-job status` has to show no machine and no problem, and
    `colab --public-api sessions` no session.
-6. From a freshly started sandbox: `colab-job status`, and a job with a `--file` of about 1 GB. Submit the
+6. `ls -d ~/.local/share/agent-sandbox/colab` has to find nothing: the switch removes the login copy that
+   sandboxes used to mount.
+7. From a freshly started sandbox: `colab-job status`, and a job with a `--file` of about 1 GB. Submit the
    same job again and expect no `sending` line.
-7. Self-release: start a job with `--run 'sleep 1200' --limit 20`, then
+8. Self-release: start a job with `--run 'sleep 1200' --limit 20`, then
    `sudo systemctl stop agent-broker-colab`. About eleven minutes later
    `colab --public-api sessions` has to be empty. Start the broker again. It tries that job once more on a new
    machine, so cancel it, and check that the machine goes.
-8. Compare `sudo tail /var/lib/agent-broker-colab/ledger.jsonl` with the balance in Colab.
+9. Compare `sudo tail /var/lib/agent-broker-colab/ledger.jsonl` with the balance in Colab.
 
 For a long machine life, run a job of more than 30 minutes, such as `--run 'sleep 2400' --limit 45`. It has to finish on the
 machine it started on, and the journal must have no `MACHINE_LOST`.

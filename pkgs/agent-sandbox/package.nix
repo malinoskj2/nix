@@ -29,7 +29,6 @@
   claude-code,
   clippy,
   codex,
-  colab-cli,
   coreutils,
   curl,
   dbus,
@@ -682,27 +681,6 @@ let
     pnpm_config_pm_on_fail = "ignore";
   };
 
-  colabKeyring = linkFarm "colab-keyring" { "colab_keyring.py" = ./colab_keyring.py; };
-  colabPythonPath = "${colabKeyring}:${colab-cli}/${python3.sitePackages}:${python3.pkgs.makePythonPath colab-cli.dependencies}";
-  # OpenSSH runs sys.executable -m colab_cli.cli outside the Nix entry point.
-  colab = writeShellScriptBin "colab" ''
-    set -eu
-    export PYTHONPATH=${colabPythonPath}
-    export PYTHONSAFEPATH=1
-    if [[ -d /run/agent-colab ]]; then
-      export PYTHON_KEYRING_BACKEND=colab_keyring.ColabKeyring
-      if [[ ''${1:-} == ssh && ! -f ~/.ssh/id_ed25519.pub && ! -f ~/.ssh/id_ecdsa.pub ]]; then
-        shift
-        dir=$(mktemp -d "$XDG_RUNTIME_DIR/colab-ssh.XXXXXXXX")
-        trap 'rm -rf -- "$dir"' EXIT
-        ssh-keygen -q -t ed25519 -N "" -f "$dir/key"
-        ${lib.getExe colab-cli} ssh --identity "$dir/key" "$@"
-        exit
-      fi
-    fi
-    exec ${lib.getExe colab-cli} "$@"
-  '';
-
   env = buildEnv {
     name = "agent-sandbox-env";
     # Match the host's development and inspection tools so agents can use PATH
@@ -730,7 +708,6 @@ let
       clippy
       codex'
       codexImage
-      colab
       coreutils
       curl
       dbus
@@ -1223,21 +1200,7 @@ let
       coreutils
       jq
     ];
-    runtimeEnv = {
-      AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB = "${./claude-credentials.sh}";
-      AGENT_SANDBOX_COLAB_TOKEN =
-        if full then
-          lib.getExe (
-            writeShellScriptBin "read-colab-token" ''
-              export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
-              exec ${
-                lib.getExe (python3.withPackages (ps: [ ps.secretstorage ]))
-              } -I ${../agent-colab/login.py} "$@"
-            ''
-          )
-        else
-          "";
-    };
+    runtimeEnv.AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB = "${./claude-credentials.sh}";
     text = builtins.readFile ./agent-sandbox-sync-credentials.sh;
   };
 
@@ -1309,19 +1272,6 @@ symlinkJoin {
       seccompProfile
       ;
     smoke = sandboxSmoke;
-    colabLoginTests =
-      runCommand "agent-sandbox-colab-login-tests"
-        {
-          PYTHONPATH = colabPythonPath;
-          PYTHON_KEYRING_BACKEND = "colab_keyring.ColabKeyring";
-          READER = ../agent-colab/login.py;
-        }
-        ''
-          export HOME=$PWD XDG_RUNTIME_DIR=$PWD
-          ${lib.getExe python3} -m colab_cli.cli ssh --help >/dev/null
-          ${lib.getExe python3} ${./test-colab.py}
-          touch "$out"
-        '';
     launcherTests =
       runCommand "agent-sandbox-launcher-tests"
         (

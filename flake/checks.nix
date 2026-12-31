@@ -457,7 +457,6 @@
             agent-sandbox-launcher-opencode = self'.packages.agent-sandbox.launcherOpencodeTests;
             agent-sandbox-launcher = self'.packages.agent-sandbox.launcherTests;
             agent-sandbox-claude-login = self'.packages.agent-sandbox.claudeLoginTests;
-            agent-sandbox-colab-login = self'.packages.agent-sandbox.colabLoginTests;
             agent-sandbox-preview-ports = self'.packages.agent-sandbox.previewPortsTests;
             git-repo-guard = self'.packages.git-repo-guard.tests.guard;
             safe-git = self'.packages.safe-git.tests.safe-git;
