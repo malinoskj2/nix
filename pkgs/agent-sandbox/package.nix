@@ -402,11 +402,10 @@ let
           effect = "deny";
         }
       ];
-      # Never the real key: the egress proxy replaces this header for api.venice.ai.
-      providers = {
+      # Never the real key: the egress proxy replaces this header for api.venice.ai. Work has no
+      # local provider, so with Venice an unchosen model would be a paid one.
+      providers = lib.optionalAttrs full {
         venice.settings.apiKey = "agent-egress-placeholder";
-      }
-      // lib.optionalAttrs full {
         venice-e2ee.settings.apiKey = "agent-egress-placeholder";
         inherit (dory.opencode.providers) local-dory;
       };
