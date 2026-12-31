@@ -15,6 +15,7 @@ let
   };
   settings = json.generate "antigravity-settings.json" {
     toolPermission = "always-proceed";
+    showFeedbackSurvey = false;
     # Deny rules hold in every mode, including --dangerously-skip-permissions.
     permissions = {
       ask = [ "command(git push)" ];
