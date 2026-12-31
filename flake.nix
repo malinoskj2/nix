@@ -73,18 +73,6 @@
       repo = "nixpkgs";
       rev = "2786a2a72088ecf32aea5b3ec52099e6a7cff78f";
     };
-    nixpkgs-discord-phoenix = {
-      type = "github";
-      owner = "nixos";
-      repo = "nixpkgs";
-      rev = "c4761e97a7a1219b83355ea42658cecc5f6d9b40";
-    };
-    nixpkgs-opencode = {
-      type = "github";
-      owner = "nixos";
-      repo = "nixpkgs";
-      rev = "c4761e97a7a1219b83355ea42658cecc5f6d9b40";
-    };
     nixpkgs-unstable = {
       type = "github";
       owner = "nixos";

@@ -399,10 +399,9 @@ Treat a bump as a hardware change and test it on the device.
   checks the version, the staged files' hashes, the daemon's start, restart and
   stop, and a client reconnecting, all with a scratch `CODEX_HOME`.
 
-  The override stays because the shared `nixpkgs-unstable` pin has Codex 0.174.0,
-  which lacks GPT-6.3 Astra. nixpkgs' own build has the daemon's package layout,
-  and reached 0.180.0 in nixos-unstable at `08188e72`. Drop the override once a
-  shared pin update brings a Codex at least as new as this one that passes
+  nixpkgs' own build, at the same 0.180.0 in the locked `nixpkgs-unstable`, has the
+  daemon's package layout too. Drop the override once a build at least as new as this
+  one passes
   [`daemon-test.nix`](../overlays/codex/daemon-test.nix) with
   `releaseHashes = false`. nixpkgs turns `daemon_auto_start` off by default, so
   set that feature in the host's and the sandbox's Codex config in the same
@@ -450,10 +449,8 @@ Treat a bump as a hardware change and test it on the device.
   `full_context_window_limit=Some(828400)`, Sol its catalog defaults. Drop all three
   once Codex can scope settings to a model.
 - **OpenCode.** The `unstable` overlay takes both `pkgs.opencode` and
-  `pkgs.unstable.opencode` from `nixpkgs-opencode` for the
-  [media redirect fix](https://github.com/anomalyco/opencode/pull/70088).
-  When `nixpkgs-unstable` reaches 2.6.7 or newer, drop the separate input and
-  rewrap its cached CLI from `unstablePkgs`. Upstream's wrapper puts the libraries
+  `pkgs.unstable.opencode` from `nixpkgs-unstable` and rewraps its cached CLI.
+  2.6.7 has the [media redirect fix](https://github.com/anomalyco/opencode/pull/70088). Upstream's wrapper puts the libraries
   OpenCode dlopens (libstdc++, Wayland, ALSA, PulseAudio, libxcb) on
   `LD_LIBRARY_PATH`, which every shell, tool and MCP server it starts would
   inherit, and their newer glibc breaks release programs such as

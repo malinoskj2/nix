@@ -28,7 +28,7 @@ in
         opencode =
           let
             inherit (final) lib;
-            inherit (importNixpkgs inputs.nixpkgs-opencode final) opencode ripgrep;
+            inherit (unstablePkgs) opencode ripgrep;
             wrapperLibraryPath = "wrapArgs+=(--prefix LD_LIBRARY_PATH : ";
             wrapperLine =
               lib.findFirst (lib.hasPrefix wrapperLibraryPath)
@@ -60,12 +60,9 @@ in
           # The wrapper puts alsa-lib on LD_LIBRARY_PATH, which every command Claude runs inherits.
           # Unstable's libasound fails to load in release programs once unstable's glibc moves ahead.
           inherit (final) alsa-lib;
-          # TODO: drop the manifest once nixpkgs-unstable reaches 2.1.354.
-          manifest = final.lib.importJSON ./claude-code/manifest.zst.json;
         };
-        # Phoenix postdates the locked nixpkgs-unstable.
-        inherit (importNixpkgs inputs.nixpkgs-discord-phoenix final) discord-phoenix;
-        # OpenAI's static release build, ahead of nixpkgs-unstable's 0.174.0, for gpt-6.3-astra.
+        # OpenAI's static release build. The app-server daemon runs from a copy outside the store, and
+        # this build loads no libraries garbage collection could take.
         codex = final.callPackage ./codex/package.nix { };
       };
     };
