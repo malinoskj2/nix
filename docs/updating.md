@@ -458,6 +458,9 @@ Treat a bump as a hardware change and test it on the device.
   once Codex can scope settings to a model.
 - **OpenCode.** The `unstable` overlay takes both `pkgs.opencode` and
   `pkgs.unstable.opencode` from `nixpkgs-unstable` and rewraps its cached CLI.
+  The wrapper turns off the free hosted models, which send prompts to opencode.ai,
+  and the model catalog download, so a Venice model we don't declare appears only
+  once an OpenCode release bundles it.
   2.6.7 has the [media redirect fix](https://github.com/anomalyco/opencode/pull/70088). Upstream's wrapper puts the libraries
   OpenCode dlopens (libstdc++, Wayland, ALSA, PulseAudio, libxcb) on
   `LD_LIBRARY_PATH`, which every shell, tool and MCP server it starts would
