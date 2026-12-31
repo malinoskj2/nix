@@ -608,6 +608,7 @@ class LauncherMounts(unittest.TestCase):
 
         threading.Thread(target=serve, daemon=True).start()
         (self.root / "fal").mkdir()
+        (self.root / "colab").mkdir()
         config = self.root / "egress.json"
         config.write_text(
             json.dumps(
@@ -618,6 +619,7 @@ class LauncherMounts(unittest.TestCase):
                         "bridge": "br-asb",
                         "group": "agent-egress",
                         "fal": str(self.root / "fal"),
+                        "colab": str(self.root / "colab"),
                     }
                 }
             )
@@ -639,6 +641,7 @@ class LauncherMounts(unittest.TestCase):
         self.assertNotIn("/run/agent-ingress", volumes)
         self.assertEqual(volumes["/run/agent-egress"], (str(egress_dir), True))
         self.assertEqual(volumes["/run/agent-fal"], (str(self.root / "fal"), True))
+        self.assertEqual(volumes["/run/agent-colab-broker"], (str(self.root / "colab"), True))
         published = [value for flag, value in zip(argv, argv[1:]) if flag == "--publish"]
         self.assertEqual(len(published), 7)
         self.assertTrue(all(re.fullmatch(r"(127\.0\.0\.1:)?\d+:\d+", value) for value in published), published)
@@ -2372,7 +2375,7 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
         self.assertEqual(argv[argv.index("--network") + 1], "agent-sandbox")
         self.assertEqual(argv[argv.index("--env-file") + 1], "/proxy.env")
         self.assertEqual(volumes["/run/agent-egress"], (str(egress_dir), True))
-        for forbidden in ("/run/agent-ingress", "/run/agent-fal", "/run/agent-mail"):
+        for forbidden in ("/run/agent-ingress", "/run/agent-fal", "/run/agent-colab-broker", "/run/agent-mail"):
             self.assertNotIn(forbidden, volumes)
         self.assertEqual([req["op"] for req in requests], ["register", "unregister"])
         self.assertEqual(requests[0]["preview"]["ports"], [])

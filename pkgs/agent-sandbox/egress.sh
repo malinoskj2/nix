@@ -98,10 +98,14 @@ egress_init() {
     fi
   fi
   if [[ -z ${participation:-} ]]; then
-    local fal
+    local fal colab
     fal=$(jq -r '.sandbox.fal // empty' "$egress_config")
     if [[ -n $fal && -d $fal ]]; then
       egress_args+=(--volume "$fal:/run/agent-fal:ro")
+    fi
+    colab=$(jq -r '.sandbox.colab // empty' "$egress_config")
+    if [[ -n $colab && -d $colab ]]; then
+      egress_args+=(--volume "$colab:/run/agent-colab-broker:ro")
     fi
     bot_socket_mounts
   fi

@@ -91,6 +91,10 @@ in
       viewers = [ "jesse" ];
     };
     fal.enable = true;
+    colab = {
+      enable = true;
+      project = "mizukiri-colab";
+    };
     github = {
       enable = true;
       ownerUserId = 41254238;

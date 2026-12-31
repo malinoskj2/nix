@@ -146,6 +146,7 @@
           "agent-mail"
           "agent-vault"
           "agent-fal"
+          "agent-colab"
           "secret"
           "ai-usage"
           "amd-co"

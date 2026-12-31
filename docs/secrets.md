@@ -53,6 +53,7 @@ broker secrets and services on top.
 | Decrypted values | `/run/secrets/<name>` (ramfs, never on disk) | broker: `agent-broker`, `0400`; host: as declared |
 | App environment variables | `/run/secrets/app-env/<app>/<profile>/<VAR>` | `secrets.appEnv.owner` (jesse on `home`), `0400`, directory `0500` |
 | Secrets agents may read | `/run/secrets-agents/<name>` (ramfs, mounted read-only in every agent sandbox) | `secrets.agents.owner` (jesse on `home`), `0400`, directory `0500` |
+| Google login for the [Colab broker](agent-colab.md) | `/var/lib/agent-colab-login/login.json` | `jesse:agent-broker`, `0640`, directory `2750` |
 | Broker sockets | `/run/agent-broker/<service>/` | `agent-broker:agent-broker-clients`, `2750` |
 | Your recovery key | offline, in your password manager | you |
 

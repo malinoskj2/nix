@@ -2,6 +2,7 @@
   agent-mail,
   agent-github,
   agent-vault,
+  agent-colab,
   agent-fal,
   dev-bin,
   media-inspect,
@@ -538,6 +539,7 @@ let
             NODE_USE_ENV_PROXY = "1";
             AGENT_SANDBOX_EGRESS = mode;
             AGENT_FAL_SOCKET = "/run/agent-fal/fal.sock";
+            AGENT_COLAB_SOCKET = "/run/agent-colab-broker/colab.sock";
             AGENT_MAIL_SOCKET = "/run/agent-mail/mail.sock";
             AGENT_GITHUB_SOCKET = "/run/agent-github/gh.sock";
           }
@@ -814,6 +816,7 @@ let
       agent-github.client
       agent-vault
       agent-fal.client
+      agent-colab.client
       dev-bin
       media-inspect
       runnerClient
@@ -1227,7 +1230,9 @@ let
           lib.getExe (
             writeShellScriptBin "read-colab-token" ''
               export DBUS_SESSION_BUS_ADDRESS="unix:path=/run/user/$(id -u)/bus"
-              exec ${lib.getExe (python3.withPackages (ps: [ ps.secretstorage ]))} -I ${./colab-token.py} "$@"
+              exec ${
+                lib.getExe (python3.withPackages (ps: [ ps.secretstorage ]))
+              } -I ${../agent-colab/login.py} "$@"
             ''
           )
         else
@@ -1309,7 +1314,7 @@ symlinkJoin {
         {
           PYTHONPATH = colabPythonPath;
           PYTHON_KEYRING_BACKEND = "colab_keyring.ColabKeyring";
-          READER = ./colab-token.py;
+          READER = ../agent-colab/login.py;
         }
         ''
           export HOME=$PWD XDG_RUNTIME_DIR=$PWD

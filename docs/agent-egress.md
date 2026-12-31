@@ -322,7 +322,7 @@ Every sandbox the launcher starts on `home` runs Steam, whose client honours
 proxy settings only partly, so each gets a Docker bridge of its own with direct
 egress, inter-container traffic off, and Docker's published ports instead of
 ingress forwarders. It still registers with the gate, so it gets its proxy
-socket and certificates, the same proxy variables, the fal broker and a bot's
+socket and certificates, the same proxy variables, the fal and Colab brokers and a bot's
 mail, vault and GitHub sockets, with `AGENT_SANDBOX_EGRESS=direct`. Tools that
 honour the variables keep going through the proxy, which logs them, adds bound
 credentials and lets them reach other sandboxes' preview URLs, the gallery hub

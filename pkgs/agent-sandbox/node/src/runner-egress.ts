@@ -180,12 +180,13 @@ export class Egress {
     ];
     const env = this.engine.config.egressEnv;
     if (hasText(env)) args.push("--env-file", env);
-    const fal = this.config["fal"];
-    if (typeof fal === "string") {
-      const info = await stat(fal).catch((error: unknown) => {
+    for (const [broker, target] of [["fal", "/run/agent-fal"], ["colab", "/run/agent-colab-broker"]] as const) {
+      const folder = this.config[broker];
+      if (typeof folder !== "string") continue;
+      const info = await stat(folder).catch((error: unknown) => {
         if (errorCode(error) !== "ENOENT") throw error;
       });
-      if (info?.isDirectory()) args.push("--volume", `${fal}:/run/agent-fal:ro`);
+      if (info?.isDirectory()) args.push("--volume", `${folder}:${target}:ro`);
     }
     return args;
   }

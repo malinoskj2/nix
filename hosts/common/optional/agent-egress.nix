@@ -34,6 +34,7 @@ let
       group = broker.socketGroup;
       buildNetwork = if cfg.buildNetwork then "default" else "none";
       fal = if broker.fal.enable then broker.services.fal.socketDir else null;
+      colab = if broker.colab.enable then broker.services.colab.socketDir else null;
       mail = if broker.mail.enable then "${broker.services.mail.socketDir}/agent" else null;
       vault = if broker.vault.enable then "${broker.services.vault.socketDir}/agent" else null;
       github = if broker.github.enable then "${broker.services.github.socketDir}/agent" else null;
@@ -64,6 +65,7 @@ in
     ./agent-mail.nix
     ./agent-vault.nix
     ./agent-fal.nix
+    ./agent-colab.nix
     ./agent-github.nix
   ];
 

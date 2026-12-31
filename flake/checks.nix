@@ -118,7 +118,7 @@
                   if rg --pcre2 --line-number --glob '*.{sh,py,nix}' \
                     -e '/run/secrets(?!-agents\b)' \
                     -e '/run/agent-broker-' \
-                    -e '/var/lib/(secrets|sops-nix)' \
+                    -e '/var/lib/(secrets|sops-nix|agent-colab-login)' \
                     -e '/mnt/gdrive' \
                     -e 'oo7-pam\.sock|\.local/share/keyrings' \
                     -e '(src=|--volume "?|-v "?|mount_readonly "?)(/run/user/[^/: "]+|\$(runtime|XDG_RUNTIME_DIR))(/bus)?[:,"[:space:]]' \
@@ -161,6 +161,7 @@
             venice-e2ee = self'.packages.venice-e2ee.tests.unit;
             web-mcp = self'.packages.web-mcp.tests.lifecycle;
             agent-fal = self'.packages.agent-fal.tests.fal;
+            agent-colab = self'.packages.agent-colab.tests.colab;
             dev-bin = self'.packages.dev-bin.tests.install;
             drive-writes = self'.packages.drive-writes.tests.drives;
             target-sweep = self'.packages.target-sweep.tests.sweep;
