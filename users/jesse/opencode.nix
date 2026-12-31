@@ -57,6 +57,9 @@ in
     # The package starts llama-swap per session and adds the local provider; qwen-opencode's own config hides Venice.
     settings = {
       update = "disable";
+      # Without a title model, OpenCode sends a Venice chat's first message to a small OpenAI model
+      # on Venice. With one that doesn't exist, it uses the chat's own model.
+      agents.title.model = "chat/same-model";
       # Code Mode can control other sessions independently of shell permissions.
       permissions = [
         {
