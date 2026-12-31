@@ -22,14 +22,16 @@ export QT_PLUGIN_PATH=$game/bin/linuxsteamrt64/qt5_plugins
 export LD_LIBRARY_PATH=$game/bin/linuxsteamrt64:$SBOX_LIBRARY_PATH${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}
 
 # Compiled shaders, Vulkan pipeline caches and C# assemblies outlive the overlay in one cache
-# every sandbox shares. s&box keys each entry by content (compiler identity, source text and the
-# hash of every file the compile read, or the GPU, driver and cache UUID), checks it on read and
-# writes it through a temporary file and a rename, so concurrent processes only ever see whole
-# entries and anything stale is a miss that compiles again.
+# every sandbox shares. s&box checks each entry on read (compiler identity, source text and the
+# hash of every file the compile read, or the GPU, driver and cache UUID) and writes it through a
+# temporary file and a rename, so concurrent processes only ever see whole entries and anything
+# stale is a miss that compiles again. Finished shaders (borealisoffline/archives) are named by the
+# project's path, so every copy of a project adds its own set of about 170 MB.
 cache=${SBOX_CACHE:-${XDG_CACHE_HOME:-$HOME/.cache}/sbox}
 cached=(borealisoffline borealispasses borealissurfaces borealispipelines precompile)
 cache_max_age_days=30
-cache_max_bytes=$((8 << 30))
+cache_max_bytes=$((32 << 30))
+cache_trim_minutes=15
 
 # The SDK's build left entries of its own in these folders; the shared copies take them once
 # per SDK build. rsync renames each file into place.
@@ -50,17 +52,20 @@ seed_cache() {
   touch "$stamp"
 }
 
-# Once a day: entries nothing rewrote for a month go (the home is mounted noatime), then the
-# oldest until the cache fits its cap. A process that loses an entry compiles it again.
+# Entries nothing rewrote for a month go (the home is mounted noatime), then the oldest until the
+# cache fits its cap. A process that loses an entry compiles it again. Running games replace files
+# during the scan, hence -ignore_readdir_race, and may be about to write into a folder that just
+# became empty, so those stay for a day. A shader's .runtime stamp goes with it because project
+# tools take the stamp to mean the shader is there.
 prune_cache() {
   local dirs=("${cached[@]/#/$cache/}") stamp=$cache/.pruned
-  [[ -e $stamp && -z $(find "$stamp" -mmin +1440) ]] && return
+  [[ -e $stamp && -z $(find "$stamp" -mmin +"$cache_trim_minutes") ]] && return
   touch "$stamp"
-  find "${dirs[@]}" -type f \( -name '*.tmp' -mmin +1440 -o -mtime +"$cache_max_age_days" \) -delete
-  find "${dirs[@]}" -type f -printf '%T@ %s %p\0' | sort -z -rn |
-    awk -v RS='\0' -v ORS='\0' -v max="$cache_max_bytes" '{ total += $2; if (total > max) { sub(/^[^ ]+ [^ ]+ /, ""); print } }' |
+  find "${dirs[@]}" -ignore_readdir_race -type f \( -name '*.tmp' -mmin +1440 -o -mtime +"$cache_max_age_days" \) -delete
+  find "${dirs[@]}" -ignore_readdir_race -type f -printf '%T@ %s %p\0' | sort -z -rn |
+    awk -v RS='\0' -v ORS='\0' -v max="$cache_max_bytes" '{ total += $2; if (total > max) { sub(/^[^ ]+ [^ ]+ /, ""); if (/\.slangcache$/) print $0 ".runtime"; print } }' |
     xargs -0r rm -f --
-  find "${dirs[@]}" -mindepth 1 -type d -empty -delete
+  find "${dirs[@]}" -ignore_readdir_race -mindepth 1 -type d -empty -mmin +1440 -delete
 }
 
 cache_binds=()
@@ -71,7 +76,7 @@ prepare_cache() {
   (
     flock 9
     seed_cache
-    prune_cache
+    prune_cache || echo "$SBOX_TOOL: could not trim $cache" >&2
   ) 9>"$cache/.lock"
   for name in "${cached[@]}"; do
     cache_binds+=(--bind "$cache/$name" "$game/.source2/$name")

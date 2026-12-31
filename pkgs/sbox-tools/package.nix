@@ -1,5 +1,6 @@
 {
   alsa-lib,
+  bash,
   bubblewrap,
   coreutils,
   findutils,
@@ -120,7 +121,25 @@ symlinkJoin {
     "sbox"
     "sbox-server"
   ];
-  passthru = { inherit libraryPath skill; };
+  passthru = {
+    inherit libraryPath skill;
+    tests.cache =
+      runCommand "sbox-tools-cache-tests"
+        {
+          nativeBuildInputs = [
+            bash
+            coreutils
+            findutils
+            gawk
+            rsync
+            util-linux
+          ];
+        }
+        ''
+          bash ${./test.sh} ${./sbox.sh}
+          touch "$out"
+        '';
+  };
   meta = {
     description = "Run a shared, read-only s&box SDK: sbox-cli, and the editor, game and server through per-process overlays";
     platforms = [ "x86_64-linux" ];

@@ -23,10 +23,11 @@ Run s&box only in an agent sandbox, never on the host.
   holds the logs) or reuse it across runs.
 - Compiled shaders, Vulkan pipeline caches and C# assemblies persist in `~/.cache/sbox`, which
   the wrappers mount over the engine's cache folders in every overlay, shared by all sandboxes and
-  worktrees; the NVIDIA driver's cache is `~/.cache/nvidia`. Both are automatic. s&box keys
-  entries by content, so an edited shader, include or SDK build recompiles only what changed;
-  the cache is pruned to a month and 8 GiB. To rule it out, run with `SBOX_CACHE=off`, or clear
-  it with `rm -rf ~/.cache/sbox` while nothing runs.
+  worktrees; the NVIDIA driver's cache is `~/.cache/nvidia`. Both are automatic. s&box
+  checks entries against their sources, so an edited shader, include or SDK build recompiles
+  only what changed. Finished shaders are stored by project path, about 170 MB for each copy of a
+  project. A start trims the cache to a month and 32 GiB, at most every 15 minutes. To rule it
+  out, run with `SBOX_CACHE=off`, or clear it with `rm -rf ~/.cache/sbox` while nothing runs.
 - The editor and game need the display: run `sandbox-display up` first (the
   `sandbox-wayland-display` skill), and start them with `swaymsg exec --` or in the background.
   They render on the GPU: check `nvidia-smi` and the shared memory headroom before starting one,
