@@ -899,6 +899,8 @@ let
   # the LSP tool, and each sandbox's rust-analyzer held several GB.
   claudeManagedSettings = writeText "managed-settings.json" (
     builtins.toJSON {
+      # Account homes other than ~/.claude don't get the user settings' env.
+      env = import ./claude-telemetry-off.nix;
       enabledPlugins = {
         "rust-analyzer-lsp@claude-plugins-official" = false;
         # Home Manager's MCP plugin, which ~/.claude/skills carries in: every server it adds is
