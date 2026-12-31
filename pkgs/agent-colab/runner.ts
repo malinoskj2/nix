@@ -486,10 +486,10 @@ program.wait()`, "program started");
   // The machine only gets files that belong to its own code or its current job, whatever it asks for.
   private supply(vm: Vm, need: unknown, allowed: readonly Blob[]): void {
     for (const entry of (Array.isArray(need) ? need : []).slice(0, 64).map(object)) {
-      const { ticket, sha256 } = entry;
+      const { ticket, sha256, have } = entry;
       const blob = allowed.find((other) => other.sha256 === sha256);
       if (typeof ticket !== "string" || !TICKET.test(ticket) || blob === undefined || this.sending.has(ticket)) continue;
-      const sent = this.upload(vm, ticket, blob);
+      const sent = this.upload(vm, ticket, blob, new Set(Array.isArray(have) ? have : []));
       this.sending.set(ticket, sent);
       sent.catch((error: unknown) => {
         this.sending.delete(ticket);
@@ -498,16 +498,37 @@ program.wait()`, "program started");
     }
   }
 
-  private async upload(vm: Vm, ticket: string, { sha256, size }: Blob): Promise<void> {
+  // `have` comes from the machine. A wrong one only harms the machine's own copy, which it checks as a whole.
+  private async upload(vm: Vm, ticket: string, { sha256, size }: Blob, have: ReadonlySet<unknown>): Promise<void> {
     const count = Math.ceil(size / PART);
+    const missing = Array.from({ length: count }, (_, index) => index).filter((index) => !have.has(index));
+    const started = Date.now();
+    let bytes = 0;
+    let waited = 0;
+    let retries = 0;
+    let retried: string | null = null;
     const source = await open(this.store.path(sha256), "r");
     try {
-      await eachPart(count, async (index) => {
+      await eachPart(missing.length, async (next) => {
+        const index = missing[next] ?? 0;
         const block = Buffer.alloc(Math.min(PART, size - index * PART));
         await source.read(block, 0, block.length, index * PART);
-        await vm.write(`${ROOT}/blobs/${ticket}.${index}`, block);
+        await vm.write(`${ROOT}/blobs/${ticket}.${index}`, block, {
+          answered: (ms) => {
+            waited += ms;
+          },
+          failed: (error) => {
+            retries++;
+            retried = clip(this.google.redact(messageOf(error)));
+          },
+        });
+        bytes += block.length;
       });
       await vm.write(`${ROOT}/blobs/${ticket}.ready`, String(count));
+      this.log({
+        event: "upload", machine: vm.id, file: sha256.slice(0, 12), bytes, parts: missing.length, skipped: count - missing.length,
+        seconds: seconds(Date.now() - started), answerSeconds: seconds(waited / Math.max(1, missing.length)), retries, retried,
+      });
     } finally {
       await source.close();
     }
@@ -665,6 +686,10 @@ program.wait()`, "program started");
       await this.pause(delay);
     }
   }
+}
+
+function seconds(ms: number): number {
+  return Math.round(ms / 100) / 10;
 }
 
 function round2(value: number): number {

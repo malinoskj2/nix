@@ -37,15 +37,31 @@ class Machine:
     def publish(self, **values):
         with self.lock:
             self.values.update(values)
-            need = [{"ticket": ticket, "sha256": sha256} for ticket, sha256 in self.need.items()]
+            need = [{"ticket": ticket, **wanted} for ticket, wanted in self.need.items()]
             replace(self.root / "status.json", json.dumps({**self.values, "need": need}).encode())
 
     def ask(self, sha256):
         ticket = str(uuid.uuid4())
         with self.lock:
-            self.need[ticket] = sha256
+            self.need[ticket] = {"sha256": sha256, "have": []}
         self.publish()
         return ticket
+
+    def arrived(self, ticket, size):
+        """Lets a broker that restarted go on with the parts that are missing."""
+        most, have = self.options["part_bytes"], []
+        for i in range(-(-size // most)):
+            try:
+                # The file API creates a part before it writes it.
+                if (self.blobs / f"{ticket}.{i}").stat().st_size == min(most, size - i * most):
+                    have.append(i)
+            except FileNotFoundError:
+                pass
+        with self.lock:
+            changed = self.need[ticket]["have"] != have
+            self.need[ticket]["have"] = have
+        if changed:
+            self.publish()
 
     def answered(self, ticket):
         with self.lock:
@@ -68,7 +84,10 @@ class Machine:
                 while not (ready.exists() and ready.read_text()):
                     if dropped():
                         raise Dropped
+                    self.arrived(ticket, entry["size"])
                     time.sleep(self.options["every_s"])
+                # Before the parts go, or a broker that restarts now would send them again.
+                self.answered(ticket)
                 digest, size = hashlib.sha256(), 0
                 with draft.open("wb") as copy:
                     for i in range(int(ready.read_text())):

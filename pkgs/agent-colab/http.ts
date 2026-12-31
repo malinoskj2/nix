@@ -17,6 +17,8 @@ export interface Outgoing {
 export interface Reply {
   status: number;
   body: Buffer;
+  // From the last byte sent to the end of the answer.
+  waited: number;
 }
 
 function start(url: URL, options: RequestOptions): ClientRequest {
@@ -33,6 +35,10 @@ export async function send(url: URL, { method = "GET", headers = {}, body, timeo
   return new Promise((resolve, reject) => {
     const length = body === undefined ? {} : { "Content-Length": String(Buffer.byteLength(body)) };
     const outgoing = start(url, { method, headers: { ...headers, ...length }, signal: either });
+    let sent = performance.now();
+    outgoing.on("finish", () => {
+      sent = performance.now();
+    });
     outgoing.on("error", reject);
     outgoing.on("response", (incoming: IncomingMessage) => {
       const chunks: Buffer[] = [];
@@ -50,7 +56,7 @@ export async function send(url: URL, { method = "GET", headers = {}, body, timeo
         chunks.push(chunk);
       });
       incoming.on("end", () => {
-        resolve({ status: incoming.statusCode ?? 0, body: Buffer.concat(chunks) });
+        resolve({ status: incoming.statusCode ?? 0, body: Buffer.concat(chunks), waited: performance.now() - sent });
       });
     });
     outgoing.end(body);

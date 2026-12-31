@@ -116,6 +116,14 @@ colab-job list
 journalctl -u agent-broker-colab -n 20
 ```
 
+The journal has an `upload` line for every file that reached the machine, with its size, the seconds it took, the
+parts sent and skipped, the failed tries and the average seconds the machine took to answer a part. If
+`answerSeconds` is small and `retries` is 0, the connection sets the speed. After a restart the broker sends only the
+parts the machine doesn't have yet.
+
+The unit's memory mostly holds the file cache of stored files, which the kernel drops at the limit. The broker
+itself needs up to about 0.7 GB while it uploads.
+
 `nix build '.#agent-colab.tests.colab'` runs the broker against a fake Google whose machines
 run the real program from `pkgs/agent-colab/machine.py`.
 

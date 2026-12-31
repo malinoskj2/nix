@@ -178,7 +178,7 @@ void describe("the Colab broker", { concurrency: 6 }, () => {
     assert.equal(world.google.count("execute"), 1);
     assert.equal((await world.run("result", ids[0] ?? "")).code, 1, "an existing folder is never overwritten");
     await world.gone();
-    const ledger = world.ledger();
+    const ledger = await until("the machine is in the ledger", () => (world.ledger().length > 3 ? world.ledger() : null));
     assert.deepEqual(ledger.map(({ type }) => type), ["job", "job", "job", "machine"]);
     assert.equal(ledger[3]?.["jobs"], 3);
     assert.ok(Number(ledger[3]?.["units"]) >= 0);
@@ -307,6 +307,33 @@ void describe("the Colab broker", { concurrency: 6 }, () => {
     await world.start();
     assert.equal((await world.finished(late))["state"], "done");
     assert.equal(world.google.count("create"), 2);
+  });
+
+  void it("sends only the missing parts of a file after a restart, and all of it when the machine's parts are wrong", async (t) => {
+    const world = await World.open(t);
+    const big = randomBytes(5 * 16 * 1024 * 1024 + 1000);
+    writeFileSync(join(world.root, "big.bin"), big);
+    const { google } = world;
+    const parts = (): string[] => google.written.map((file) => /blobs\/[\da-f-]+\.(\d+)$/.exec(file)?.[1] ?? "").filter((index) => index !== "");
+    google.stall = (file) => /blobs\/.*\.[34]$/.test(file);
+    const job = await world.submit('sha256sum < "$COLAB_FILES/big.bin" > "$COLAB_OUT/sum"', "--file", `big.bin=${join(world.root, "big.bin")}`);
+    await until("four parts are there", () => parts().length === 4);
+    assert.deepEqual(parts().toSorted(), ["0", "1", "2", "5"]);
+    const [machine] = google.ours();
+    assert.ok(machine !== undefined);
+    const status = join(machine.root, "content/colab-job/status.json");
+    await until("the machine reports them", () => object((object(JSON.parse(text(status)))["need"] as unknown[])[0])["have"]?.toString() === "0,1,2,5");
+    await world.kill();
+    google.stall = () => false;
+    const ticket = string(object((object(JSON.parse(text(status)))["need"] as unknown[])[0])["ticket"]);
+    writeFileSync(join(machine.root, `content/colab-job/blobs/${ticket}.1`), randomBytes(16 * 1024 * 1024));
+    await world.start();
+    const finished = await world.finished(job);
+    assert.equal(finished["state"], "done", JSON.stringify(finished));
+    assert.deepEqual(parts().slice(4, 6).toSorted(), ["3", "4"]);
+    assert.deepEqual(parts().slice(6).toSorted(), ["0", "1", "2", "3", "4", "5"]);
+    assert.match(world.journal, /"event":"upload".*"parts":2,"skipped":4/);
+    assert.equal(google.count("create"), 1);
   });
 
   void it("reports a deletion Google hasn't confirmed, retries it and starts nothing meanwhile", async (t) => {

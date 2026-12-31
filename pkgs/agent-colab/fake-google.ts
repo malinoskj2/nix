@@ -33,6 +33,7 @@ export class FakeGoogle {
   readonly log: string[] = [];
   readonly refreshTokens: string[] = [];
   readonly paths = new Set<string>();
+  readonly written: string[] = [];
   readonly secrets = ["access-token-of-the-fake", "proxy-token-of-the-fake"];
   refuse = new Set<string>();
   full = false;
@@ -44,6 +45,8 @@ export class FakeGoogle {
   mostAtOnce = 0;
   url = "";
   tamper: (file: string, data: Buffer) => Buffer = (_, data) => data;
+  // A file this returns true for never gets past its first bytes.
+  stall: (file: string) => boolean = () => false;
   private readonly folder: string;
   private readonly operations = new Map<string, JsonObject>();
   private readonly requests = new Map<string, JsonObject>();
@@ -200,6 +203,11 @@ export class FakeGoogle {
     this.paths.add(file);
     try {
       if (request.method === "PUT") {
+        if (this.stall(file)) {
+          writeFileSync(join(runtime.root, file), "partly");
+          return;
+        }
+        this.written.push(file);
         writeFileSync(join(runtime.root, file), Buffer.from(string(object(JSON.parse(body.toString()))["content"]), "base64"));
         answer(response, {}, 201);
         return;

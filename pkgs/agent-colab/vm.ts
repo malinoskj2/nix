@@ -19,6 +19,9 @@ interface RequestOptions {
   tries?: number;
   timeout?: number;
   most?: number;
+  // Told how long the machine took to answer, and about every try that failed.
+  answered?: (ms: number) => void;
+  failed?: (error: unknown) => void;
 }
 
 function same(a: Runtime, b: Runtime): boolean {
@@ -51,7 +54,7 @@ export class Vm {
     }
   }
 
-  private async request(path: string, { method = "GET", body, tries = 10, timeout = 300_000, most = MAX_STATUS }: RequestOptions = {}): Promise<Buffer> {
+  private async request(path: string, { method = "GET", body, tries = 10, timeout = 300_000, most = MAX_STATUS, answered, failed }: RequestOptions = {}): Promise<Buffer> {
     for (let attempt = 1; ; attempt++) {
       this.signal?.throwIfAborted();
       try {
@@ -63,12 +66,16 @@ export class Vm {
             ...(body === undefined ? {} : { "Content-Type": "application/json" }),
           },
         });
-        if (reply.status >= 200 && reply.status < 300) return reply.body;
+        if (reply.status >= 200 && reply.status < 300) {
+          answered?.(reply.waited);
+          return reply.body;
+        }
         const plain = path.split("?")[0] ?? "";
         if (reply.status === 404) throw new ColabError(`${plain} isn't on the machine`, { status: 404, reason: "MISSING" });
         throw new Error(`${method} ${plain}: HTTP ${reply.status}`);
       } catch (error) {
         this.signal?.throwIfAborted();
+        failed?.(error);
         if (attempt >= tries || (error instanceof ColabError && (error.reason === "MISSING" || error.reason === "MACHINE_LOST"))) throw error;
       }
       await sleep(Math.min(20_000, 1000 * 2 ** attempt) * this.pace, undefined, { signal: this.signal });
