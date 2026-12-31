@@ -17,7 +17,7 @@ Follow repository-specific procedures first. Check for a local guide under `tool
 | Codex | Default for concept art, textures, sprites, reference images and edits | Native `imagegen` in Codex, `codex-image` elsewhere |
 | Gemini Neon (`agy`) | Raster art only when Jesse explicitly requests Neon | `neon-image` |
 | fal | Paid image-to-3D, text-to-3D, rigging and image models, only when the request explicitly asks for fal | `fal` |
-| game-stream | Showing the owner a game running in the sandbox, with input, only by explicit request | `game-stream` |
+| game-stream | Showing the owner a game running in the sandbox, with input, when you judge a live look useful | `game-stream` |
 | game-latency | Input latency and presentation of a game on the host's Hyprland | `game-latency` |
 | media-gallery | Presenting three or more renders, screenshots or clips, or anything the owner must choose between | `media-gallery` |
 | local-models | Locally stored model weights for generation or analysis | `local-models` |

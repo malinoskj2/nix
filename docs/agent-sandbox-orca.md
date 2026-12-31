@@ -1082,8 +1082,10 @@ display is read-write: the pointer and keyboard reach the sandbox. Below it,
 in a browser tab. Every sandbox serves that page on preview port 8084 from
 startup and starts the display, capture and encoder only when the page is
 opened with its key, so the menu offers **Open game stream** alone for a
-sandbox whose display isn't serving yet, without the monitor icon. Agents run
-`game-stream start` only when you explicitly request a stream.
+sandbox whose display isn't serving yet, without the monitor icon. Agents
+start a stream when they judge it useful, and send you its URL with the sandbox
+and display it shows and what is on screen. They stop it when you're done or
+their task ends.
 
 Terminals are matched by their container report. A Native Chat is matched by
 its provider process: the launcher's ancestors include the process Orca

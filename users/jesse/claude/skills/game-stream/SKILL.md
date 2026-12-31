@@ -1,6 +1,6 @@
 ---
 name: game-stream
-description: Stream a game or window with sound and input from the sandbox display only when the owner explicitly asks to watch or play.
+description: Stream the sandbox display (a game, app or desktop) to the owner's browser with sound, input, clipboard and files. Use when the owner asks to watch, play or take over, or when you judge that a live look would help them.
 ---
 
 # Game stream
@@ -12,7 +12,9 @@ game-stream stop
 ```
 
 - Every sandbox serves the stream page on preview port 8084 from the moment it starts, so leave 8084 to it. Idle it runs nothing else. Opening the page with its key starts what the stream needs (the display if it is down, MediaMTX, the capture and encoder, the input bridge); they stop about 30 seconds after the last page closes, and the output's mode goes back to what the first viewer found.
-- Only on an explicit owner request, run `game-stream start` and share the Owner URL privately with the owner. `start` marks a game as running, so the page stops saying none is, records the output and audio to stream from the next opening (by default sway's focused output, `HEADLESS-1`, and the default sink's monitor; `--output NESTED-1` streams the nested Hyprland) and prints the URLs. It restarts the listener if it isn't running.
+- You decide whether to start it: when the owner asks, or when seeing or trying the thing live helps more than a picture, such as a sign-in only they can do, a feel or motion question, or a choice in a running app. Skip it when a screenshot or clip answers the question. For QA, recorded clips in the demo gallery stay the default.
+- When you run `game-stream start`, send the owner the Owner URL together with which sandbox it is (its workspace or bot), which display it shows (`HEADLESS-1` or `NESTED-1`) and what is on screen now. Send it only to the owner: never to another agent, a group room, an item, a commit, a file or a log.
+- `start` marks a game as running, so the page stops saying none is, records the output and audio to stream from the next opening (by default sway's focused output, `HEADLESS-1`, and the default sink's monitor; `--output NESTED-1` streams the nested Hyprland) and prints the URLs. It restarts the listener if it isn't running.
 - The **Owner URL** is `$AGENT_PREVIEW_URL_8084/#<key>`; give the whole URL, key included. **Open game stream** on your tab in Orca opens the same page, with or without a running display. Use the **Local URL** (`http://127.0.0.1:8084/#<key>`) for your own Playwright checks.
 - The key lasts until `game-stream stop` or a sandbox restart. Whoever holds it can start the stream and, while their page holds the pointer lock, send input, so treat it as a secret. Run `stop` as soon as the owner is done, the game exits or your task ends: it ends any stream, closes every page and changes the key, so the URL you gave out stops working; the page itself stays up for the next game, and Orca's menu follows the new key.
 - The owner clicks the video or presses F8 to lock the mouse, for games and the desktop alike; Esc or F8 releases it, and held keys and buttons are released on unlock, tab switch or disconnect. Every button and scrolling work while it is locked, and nothing reaches the sandbox while it isn't. The newest page takes input over from an older one.

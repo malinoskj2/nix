@@ -43,4 +43,5 @@ Run s&box only in an agent sandbox, never on the host.
   own network; don't expose it beyond the preview ports.
 - An editor or game that needs Steam ownership or sign-in can't get it here without the owner:
   ask rather than working around it.
-- Stream only on an explicit owner request. Follow the `game-stream` skill for access and cleanup.
+- Stream to the owner when you judge a live look useful. Follow the `game-stream` skill for what to
+  send with the URL and for cleanup.

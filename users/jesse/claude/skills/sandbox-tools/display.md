@@ -6,6 +6,8 @@ A headless sway Wayland session serves `$WAYLAND_DISPLAY` with a single 1280x800
 
 The host's display, clipboard and screenshots aren't available to sandboxes; use this sandbox display.
 
+To let the human watch or use the display live, start a stream when you judge it useful, and send them its Owner URL with which sandbox and display it shows and what is on screen; the `game-stream` skill covers it. While their page is open the output takes their window's size and scale.
+
 Save screenshots, recordings and other development images or videos in the current
 repository or worktree root's `.tmp/` directory, which is globally Git-ignored.
 The repository mounts make these files available at the same absolute host paths.
