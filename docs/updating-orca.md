@@ -184,12 +184,12 @@ upstream fallback behavior rather than automatically preferring their local defa
 ## `sandbox-display.patch`
 
 Rebase [`sandbox-display.patch`](../pkgs/orca-ade/sandbox-display.patch), which shows a sandbox's
-serving display on its tabs and agent rows and opens it through noVNC ([Sandbox
+serving display on its tabs and agent rows and opens its game stream ([Sandbox
 displays](agent-sandbox-orca.md#sandbox-displays)). It records a chat's provider pid beside
 `noteAgentProcessChat`, so follow that call if upstream moves it, and check that the icon and **Open
-display** still appear for a sandboxed terminal and a sandboxed Native Chat after `sandbox-display
-up`, that **Open game stream** opens the sandbox's stream page, and opens it with the new key after
-`game-stream stop`, and that a sandbox without a display offers **Open game stream** alone. It goes
+game stream** still appear for a sandboxed terminal and a sandboxed Native Chat after
+`sandbox-display up`, that the item opens the sandbox's stream page, and opens it with the new key
+after `game-stream stop`, and that a sandbox without a display offers it without the icon. It goes
 last but one, since it edits files earlier patches add.
 
 ## `antigravity-sandbox-chat.patch`

@@ -110,7 +110,7 @@ def main() -> None:
         else:
             url = os.environ.get("AGENT_SANDBOX_VNC_URL", "the sandbox's VNC port")
             log(
-                "no saved Steam login, so Steam starts online; ask the human to sign in through Open display "
+                "no saved Steam login, so Steam starts online; ask the human to sign in through Open game stream "
                 f"on this sandbox's Orca tab, or a VNC client at {url}, with Remember me checked, then restart it with `sandbox-steam -shutdown` and sandbox-steam to go offline"
             )
 

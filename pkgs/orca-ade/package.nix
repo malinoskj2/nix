@@ -23,7 +23,6 @@
   git,
   gsettings-desktop-schemas,
   gtk3,
-  novnc,
   python3,
   rustPlatform,
   cargo,
@@ -581,8 +580,7 @@ stdenv.mkDerivation (finalAttrs: {
       --set CHROME_DEVEL_SANDBOX ${electron}/libexec/electron/chrome-sandbox \
       --set ORCA_HOST_GIT_PATH ${hostGitPath} \
       --set ORCA_HOST_GIT_SANDBOX_REPOS ${lib.escapeShellArg (lib.concatStringsSep ":" sandboxRepos)} \
-      --set ORCA_HOST_GIT_REFLINK_REPOS ${lib.escapeShellArg (lib.concatStringsSep ":" reflinkRepos)} \
-      --set ORCA_NOVNC_DIR ${novnc}/share/webapps/novnc
+      --set ORCA_HOST_GIT_REFLINK_REPOS ${lib.escapeShellArg (lib.concatStringsSep ":" reflinkRepos)}
     ${lib.optionalString nvidiaVideoDecode ''
       mv $out/libexec/orca-ade/orca-ide $out/libexec/orca-ade/.orca-ide-env
       printf %s ${lib.escapeShellArg nvidiaVideoDecodeLauncher} > $out/libexec/orca-ade/orca-ide

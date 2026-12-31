@@ -213,7 +213,6 @@ class SandboxDisplayTests(unittest.TestCase):
         self.assertTrue((display / "vnc.sock").is_socket())
         self.assertEqual(self.vnc_greeting(), b"RFB 003.008\n")
         self.assertEqual(self.listen_address(), "127.0.0.1")
-        self.assertNotIn("noVNC", result.stdout)
 
         # wayvnc leaves a stale socket when it dies, which up replaces.
         self.kill("wayvnc")

@@ -209,7 +209,7 @@ is_browser() {
 }
 
 is_display_service() {
-  [[ $1 =~ ^(sway|\.?swaybg(-wrapped)?|Xwayland|wayvnc|novnc|\.?websockify(-wra)?|agent-sandbox-n|\.?Hyprland(-wrapp)?|hyprctl|jq|sleep)$ ]]
+  [[ $1 =~ ^(sway|\.?swaybg(-wrapped)?|Xwayland|wayvnc|agent-sandbox-n|\.?Hyprland(-wrapp)?|hyprctl|jq|sleep)$ ]]
 }
 
 # Prints why the container's network namespace may hold a server on one of the
@@ -274,7 +274,7 @@ container_work() {
   done
   for child in ${children[$init]:-}; do
     case ${name[$child]} in
-      dbus-daemon | wayvnc | novnc | sway | sccache) ;;
+      dbus-daemon | wayvnc | sway | sccache) ;;
       *)
         if is_codex_daemon "${name[$child]}" "${cmdline[$child]}"; then
           daemons+="$child "
@@ -287,7 +287,7 @@ container_work() {
   for child in ${children[$init]:-}; do
     case ${name[$child]} in
       dbus-daemon) ;;
-      wayvnc | novnc | sway)
+      wayvnc | sway)
         stack=${children[$child]:-}
         while read -r pid stack <<<"$stack" && [[ -n $pid ]]; do
           if ! is_display_service "${name[$pid]}"; then
