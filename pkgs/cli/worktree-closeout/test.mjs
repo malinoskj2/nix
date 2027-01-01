@@ -34,9 +34,58 @@ const otherUid = uid === 0 ? 1000 : 0
 const uids = mode.startsWith('unreadable-setuid') ? [uid, otherUid, otherUid, otherUid] : [uid, uid, uid, uid]
 const race = mode.startsWith('unreadable-race-') && mode.slice('unreadable-race-'.length)
 const zword = mode.startsWith('unreadable-zword')
-const pids = zword ? Array.from({ length: 9 }, (_, i) => String(990000001 + i)) : race ? ['999999997'] : ['999999997', '999999998']
+const login = mode.startsWith('unreadable-login') && loginProcesses(mode.slice('unreadable-login-'.length))
+const pids = login ? Object.keys(login) : zword ? Array.from({ length: 9 }, (_, i) => String(990000001 + i)) : race ? ['999999997'] : ['999999997', '999999998']
 const directories = pids.map(pid => '/proc/' + pid)
 let attempts = 0
+function loginProcesses(variant) {
+  const user = (id, unit) => '0::/user.slice/user-' + id + '.slice/user@' + id + '.service/' + unit + '\\n'
+  const store = '/nix/store/00000000000000000000000000000000-'
+  const agent = [store + 'openssh/bin/ssh-agent', '-t', '24h', '-a', '/run/user/' + uid + '/ssh-agent']
+  const manager = { name: 'systemd', parent: '1', cgroup: user(uid, 'init.scope'), args: [store + 'systemd/lib/systemd/systemd', '--user'] }
+  const pam = { name: '(sd-pam)', parent: '999999991', cgroup: user(uid, 'init.scope'), args: ['(sd-pam)', '', ''] }
+  const ssh = { name: 'ssh-agent', parent: '999999991', cgroup: user(uid, 'app.slice/ssh-agent.service'), args: agent }
+  const checkout = process.argv[3]
+  const changes = {
+    'reexec': () => { manager.args.push('--deserialize=42') },
+    'reexec-older': () => { manager.args.push('--deserialize', '42') },
+    'manager-cgroup': () => { manager.cgroup = user(uid, 'app.slice/other.service') },
+    'manager-uid': () => { manager.cgroup = user(uid + 1, 'init.scope') },
+    'manager-parent': () => { manager.parent = '4242' },
+    'manager-system': () => { manager.args[1] = '--system' },
+    'manager-args': () => { manager.args.push(checkout) },
+    'manager-program': () => { manager.args[0] = checkout + '/systemd' },
+    'manager-name': () => { manager.name = 'bash' },
+    'manager-zword': () => { manager.name = 'zword-mcp' },
+    'pam-cgroup': () => { pam.cgroup = user(uid, 'app.slice/ssh-agent.service') },
+    'pam-uid': () => { pam.cgroup = user(uid + 1, 'init.scope') },
+    'pam-parent': () => { pam.parent = '1' },
+    'pam-args': () => { pam.args = ['(sd-pam)', 'x'] },
+    'pam-name': () => { pam.name = 'sd-pam' },
+    'agent-cgroup': () => { ssh.cgroup = user(uid, 'app.slice/other.service') },
+    'agent-init-scope': () => { ssh.cgroup = user(uid, 'init.scope') },
+    'agent-below': () => { ssh.cgroup = user(uid, 'app.slice/ssh-agent.service/child') },
+    'agent-session': () => { ssh.cgroup = '0::/user.slice/user-' + uid + '.slice/session-2.scope\\n' },
+    'agent-uid': () => { ssh.cgroup = user(uid + 1, 'app.slice/ssh-agent.service') },
+    'agent-effective-uid': () => { ssh.uids = [uid, uid, uid, otherUid] },
+    'agent-name': () => { ssh.name = 'node' },
+    'agent-zword': () => { ssh.name = 'zword-mcp' },
+    'agent-parent': () => { ssh.parent = '1' },
+    'agent-other-parent': () => { ssh.parent = '999999992' },
+    'agent-program': () => { ssh.args[0] = checkout + '/ssh-agent' },
+    'agent-other-program': () => { ssh.args[0] = '/usr/bin/node' },
+    'agent-inside': () => { ssh.args[4] = checkout + '/agent.sock' },
+    'agent-attached': () => { ssh.args.splice(3, 2, '-a' + checkout + '/agent.sock') },
+    'agent-relative': () => { ssh.args[4] = 'agent.sock' },
+    'agent-climbs': () => { ssh.args[4] = '/run/../' + checkout },
+    'agent-providers': () => { ssh.args.push('-P', checkout + '/provider.so') },
+    'agent-command': () => { ssh.args.push(checkout + '/run.sh') },
+    'agent-foreground': () => { ssh.args.push('-D') },
+    'agent-reference': () => {},
+  }
+  if (variant) changes[variant]()
+  return { 999999991: manager, 999999992: pam, 999999993: ssh }
+}
 function missing(path) {
   throw Object.assign(new Error('ENOENT: no such file or directory, readlink ' + path), { code: 'ENOENT' })
 }
@@ -55,6 +104,7 @@ fs.readdirSync = (path, ...args) => {
     if (mode === 'unreadable-passt-fd-eacces') {
       throw Object.assign(new Error('permission denied for ' + path), { code: 'EACCES' })
     }
+    if (login) return mode.endsWith('-reference') && path.startsWith('/proc/999999993/') ? ['9'] : []
     return mode.endsWith('-reference') ? ['9'] : []
   }
   return readdirSync(path, ...args)
@@ -62,6 +112,13 @@ fs.readdirSync = (path, ...args) => {
 fs.readFileSync = (path, ...args) => {
   if (path === '/proc/stat') return 'btime 1700000000\\n'
   for (const directory of directories) {
+    const member = login && login[directory.slice(6)]
+    if (member && path === directory + '/status') {
+      return 'Name:\\t' + member.name + '\\nState:\\tS (sleeping)\\nPPid:\\t' + member.parent + '\\nUid:\\t' +
+        (member.uids ?? uids).join('\\t') + '\\nNSpid:\\t' + directory.slice(6) + '\\nThreads:\\t1\\n'
+    }
+    if (member && path === directory + '/cgroup') return member.cgroup
+    if (member && path === directory + '/cmdline') return member.args.join('\\0') + '\\0'
     if (path === directory + '/status') {
       if ((race === 'unknown' && attempts) || (race === 'exit' && attempts > 1)) missing(path)
       const namespacePids = mode === 'unreadable-sandbox' || (zword && directory.endsWith('9')) ? directory.slice(6) + '\\t1' : directory.slice(6)
@@ -73,7 +130,7 @@ fs.readFileSync = (path, ...args) => {
         uids.join('\\t') + '\\nNSpid:\\t' + namespacePids + '\\nThreads:\\t' + (race === 'threads' ? 2 : 1) + '\\n' + seccomp
     }
     if (path === directory + '/stat') {
-      const start = mode === 'unreadable-zword' || mode.startsWith('unreadable-new') || mode === 'unreadable-sandbox' || mode.startsWith('unreadable-passt') ? 120 : 10
+      const start = mode === 'unreadable-zword' || mode.startsWith('unreadable-new') || mode === 'unreadable-sandbox' || mode.startsWith('unreadable-passt') || login ? 120 : 10
       return directory.slice(6) + ' (private ) process) S ' + Array(18).fill('0').join(' ') + ' ' +
         start * Number(process.env.CLOCK_TICKS) + ' 0\\n'
     }
@@ -728,6 +785,45 @@ test('isolated passt/pasta helpers are skipped without --allow-uninspectable unl
   assert.equal(ref.result.status, 1)
   assert.match(ref.result.stderr, /PID 999999997 \(passt\.avx2\) holds fd 9 /u)
   assert(!existsSync(ref.removal))
+})
+
+test('the three processes a login starts are skipped and listed though they are newer than the checkout', (t) => {
+  for (const mode of ['unreadable-login', 'unreadable-login-reexec', 'unreadable-login-reexec-older']) {
+    const { result, work, backup } = fixture(t, mode)
+    assert.equal(result.status, 0, `${mode}: ${result.stderr}`)
+    for (const line of [
+      '999999991 ("systemd", systemd user manager)',
+      '999999992 ("(sd-pam)", login helper of the systemd user manager)',
+      '999999993 ("ssh-agent", ssh-agent of the login session)',
+    ]) assert(result.stdout.includes(line), `${mode}: ${result.stdout}`)
+    assert(!existsSync(work), mode)
+    assert.equal(readFileSync(backup, 'utf8'), 'original\n', mode)
+  }
+})
+
+test('an unreadable process that only resembles a login process blocks closeout', (t) => {
+  const all = [999999991, 999999992, 999999993]
+  for (const [pids, variants] of [
+    [all, ['manager-cgroup', 'manager-uid', 'manager-parent', 'manager-system', 'manager-args', 'manager-program',
+      'manager-name', 'manager-zword']],
+    [[999999992], ['pam-cgroup', 'pam-uid', 'pam-parent', 'pam-args', 'pam-name']],
+    [[999999993], ['agent-cgroup', 'agent-init-scope', 'agent-below', 'agent-session', 'agent-uid', 'agent-effective-uid',
+      'agent-name', 'agent-zword', 'agent-parent', 'agent-other-parent', 'agent-program', 'agent-other-program',
+      'agent-inside', 'agent-attached', 'agent-relative', 'agent-climbs', 'agent-providers', 'agent-command',
+      'agent-foreground']],
+  ]) {
+    for (const variant of variants) {
+      const { result, work, backup } = fixture(t, 'unreadable-login-' + variant, ['--dry-run'])
+      assert.equal(result.status, 1, variant)
+      const blocked = [...result.stderr.matchAll(/cannot inspect PID (\d+) /gu)].map(match => Number(match[1]))
+      assert.deepEqual(blocked, pids, `${variant}: ${result.stderr}`)
+      assert(existsSync(work) && !existsSync(backup), variant)
+    }
+  }
+
+  const held = fixture(t, 'unreadable-login-agent-reference', ['--dry-run'])
+  assert.equal(held.result.status, 1)
+  assert.match(held.result.stderr, /PID 999999993 \(ssh-agent\) holds fd 9 /u)
 })
 
 test('attached agents and terminals prevent closeout even with the legacy bypass', (t) => {

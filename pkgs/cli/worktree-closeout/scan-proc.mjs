@@ -35,11 +35,13 @@ function processStatus(directory) {
   // Effective and filesystem UIDs reflect the process's access, even for setuid helpers.
   // Proc inode ownership can be root even for a nondumpable process running as this user.
   const owned = uids.slice(1).some(uid => callerUids.has(Number(uid)))
+  const ownedOnly = callerUids.size === 1 && uids.slice(1).every(uid => callerUids.has(Number(uid)))
+  const parent = /^PPid:\t(\d+)$/mu.exec(status)?.[1]
   const exited = /^State:\t[ZX]\b/mu.test(status) && /^Threads:\t1$/mu.test(status)
   const noNewPrivs = /^NoNewPrivs:\t1$/mu.test(status)
   const seccomp = /^Seccomp:\t2$/mu.test(status)
   const nested = /^NSpid:\s+\d+\s+\d+/mu.test(status)
-  return { name, owned, exited, noNewPrivs, seccomp, nested }
+  return { name, owned, ownedOnly, parent, exited, noNewPrivs, seccomp, nested }
 }
 
 function commandName(directory, fallback) {
@@ -210,6 +212,45 @@ function isolatedPasst(directory, status) {
   )
 }
 
+// Every login starts these three, and not even their own user can read them, so after a restart
+// they are newer than every checkout. A name alone proves nothing, as any process can take it.
+const loginUnits = new Map([
+  ['systemd', 'init.scope'],
+  ['(sd-pam)', 'init.scope'],
+  ['ssh-agent', 'app.slice/ssh-agent.service'],
+])
+
+function loginProcess(directory, status) {
+  const uid = process.getuid()
+  const unit = loginUnits.get(status.name)
+  if (unit === undefined || !status.ownedOnly) return undefined
+  try {
+    const cgroup = readFileSync(`${directory}/cgroup`, 'utf8')
+    if (cgroup !== `0::/user.slice/user-${uid}.slice/user@${uid}.service/${unit}\n`) return undefined
+    const [program, ...args] = readFileSync(`${directory}/cmdline`, 'utf8').replace(/\0+$/u, '').split('\0')
+    if (status.name === 'systemd') {
+      // It restarts itself with --deserialize when systemd is updated.
+      const manager = status.parent === '1' && basename(program) === 'systemd' && pathOutsideRoots(program) &&
+        /^--user(?: --deserialize[= ]\d+)?$/u.test(args.join(' '))
+      return manager ? 'systemd user manager' : undefined
+    }
+    const parent = `/proc/${status.parent}`
+    const manager = processStatus(parent)
+    if (manager?.name !== 'systemd' || loginProcess(parent, manager) === undefined) return undefined
+    if (status.name === '(sd-pam)') {
+      return program === '(sd-pam)' && args.length === 0 ? 'login helper of the systemd user manager' : undefined
+    }
+    if (basename(program) !== 'ssh-agent' || !pathOutsideRoots(program)) return undefined
+    for (let i = 0; i < args.length; i += 2) {
+      const value = args[i + 1]
+      if (!(args[i] === '-a' && pathOutsideRoots(value)) && !(args[i] === '-t' && /^\w+$/u.test(value))) return undefined
+    }
+    return 'ssh-agent of the login session'
+  } catch {
+    return undefined
+  }
+}
+
 function helperName(directory) {
   try {
     const name = basename(readlinkSync(`${directory}/exe`))
@@ -258,7 +299,7 @@ for (const pid of readdirSync('/proc')) {
     if (!status) continue
     command = status.name
     let older
-    let passt
+    let helper
     const reference = status.exited ? undefined : findReference(directory, status, error => {
       if (!status.owned) {
         skipped.set(pid, pid)
@@ -273,8 +314,8 @@ for (const pid of readdirSync('/proc')) {
         if (error.code !== 'EACCES' && error.code !== 'EPERM') return false
         older ??= predatesCheckout(directory)
         if (!older) {
-          passt ??= isolatedPasst(directory, status)
-          if (!passt) return false
+          helper ??= isolatedPasst(directory, status) ? 'isolated passt helper' : loginProcess(directory, status)
+          if (!helper) return false
         }
       }
       if (!skipped.has(pid)) {
@@ -282,7 +323,7 @@ for (const pid of readdirSync('/proc')) {
           ? '--allow-uninspectable'
           : older
             ? 'older than the worktree'
-            : 'isolated passt helper'
+            : helper
         skipped.set(pid, `${pid} (${JSON.stringify(commandName(directory, command))}, ${reason})`)
       }
       return true

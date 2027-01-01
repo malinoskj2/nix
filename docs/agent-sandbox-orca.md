@@ -742,8 +742,11 @@ mapping in the checkout. Closeout skips unreadable entries for processes
 whose effective and filesystem UIDs differ from the caller's UID. It
 reports how many of those processes it skipped. For the caller's UID,
 permission errors block closeout unless the process clearly started before
-the checkout's `.git` file was created. Closeout lists the same-UID processes
-it skipped. `--allow-uninspectable` also skips unreadable entries for newer
+the checkout's `.git` file was created, is an isolated passt or pasta network
+helper, or is one of the three processes a login starts: the caller's systemd
+user manager, its `(sd-pam)` helper and the `ssh-agent` of `ssh-agent.service`.
+Those three must match by name, cgroup, parent process and command line.
+Closeout lists the same-UID processes it skipped. `--allow-uninspectable` also skips unreadable entries for newer
 processes even if they still hold files in the checkout. Never use this override
 for managed closeout. Unreadable same-user `zword-mcp` processes always block,
 including older servers and those in nested PID namespaces. Their parent
