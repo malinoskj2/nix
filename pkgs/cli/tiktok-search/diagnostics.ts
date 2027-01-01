@@ -1,6 +1,6 @@
 import { integer, sorts } from "./records.ts";
 
-const program = "search.py";
+const program = "tiktok-search";
 const prefix = "usage: ";
 const description = "Collect TikTok's normal browser search responses; never replay signed requests.";
 const options = [
@@ -80,7 +80,7 @@ export function formatHelp(): string {
     const heading = label.length <= helpColumn - 2 ? [`${label.padEnd(helpColumn)}${first}`] : [label, `${indent}${first}`];
     return [...heading, ...rest.map((line) => `${indent}${line}`)];
   });
-  return [usage(width), ...wrapWords(description, width), "", "positional arguments:", "  query", "", "options:", ...entries, ""].join("\n");
+  return [usage(width), ...wrapWords(description, width), "", "positional arguments:", "  query", "", "options:", ...entries, "", "exit codes:", "  0  collected", "  1  collection failed; results.json says why", "  2  wrong arguments", ""].join("\n");
 }
 
 export function formatError(message: string): string {
