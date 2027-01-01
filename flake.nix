@@ -229,6 +229,8 @@
           "wallpaper-randomize"
           "web-mcp"
           "worktree-closeout"
+          "youtube-captions"
+          "youtube-shorts"
           "zsh-claude-command"
           "zword"
         ];

@@ -194,6 +194,8 @@
   xwayland,
   xz,
   zlib,
+  youtube-captions,
+  youtube-shorts,
   yt-dlp,
   zip,
   zoxide,
@@ -842,6 +844,7 @@ let
       wtype
       xwayland
       xz
+      youtube-shorts
       zip
       zoxide
       zsh
@@ -872,6 +875,7 @@ let
       source2viewer-cli
       tiktok-search
       unreal.tools
+      youtube-captions
       yt-dlp
     ]
     ++ lib.optionals full artcraft.packages;

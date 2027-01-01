@@ -9,18 +9,18 @@ Read `video-download` for access and storage rules. Use the supplied single vide
 
 ## Get timed speech
 
-1. Set `skill_dir` to the absolute directory containing this SKILL.md. Run the helper from a fresh directory. It reads metadata once, tries creator tracks before original automatic tracks and writes timed JSON without fetching audio or video. Pass an optional second argument for a known speech language code. Otherwise it prefers the video's language and accepts any language.
+1. Run `youtube-captions` from a fresh directory. It reads metadata once, tries creator tracks before original automatic tracks and writes timed JSON without fetching audio or video. Pass an optional second argument for a known speech language code. Otherwise it prefers the video's language and accepts any language.
 
    ```sh
    root=$(git rev-parse --show-toplevel 2>/dev/null || pwd)
    mkdir -p "$root/.tmp/video-download"
    captions=$(mktemp -d "$root/.tmp/video-download/captions.XXXXXXXX")
-   (cd "$captions" && node "$skill_dir/captions.mjs" "$url")
+   (cd "$captions" && youtube-captions "$url")
    ```
 
 2. Check `transcript.json` against the title, duration and requested scope. Look for actual intelligible speech, plausible timestamps and coverage through the relevant sections. Allow silence and instrumental passages. If usable, skip audio download and ASR entirely. If a track is mislabeled, garbled or incomplete, retry another relevant creator track, then original auto captions using `yt-dlp --ignore-config --no-playlist --skip-download --write-auto-subs --sub-langs 'LANG-orig' --sub-format json3 -- "$url"` in a fresh directory with the actual track code. Use `--write-subs` instead for creator tracks. Check available languages with `--list-subs` as needed. If only WebVTT or SRT is available, use its timed cues and remove repeated rolling text. Read raw JSON3 event start and duration in milliseconds and concatenate `segs[].utf8` within each cue.
 
-3. If captions are missing, unusable or fail (including exit 2), report any actual error and continue with audio. Follow `video-download` for audio only with `-f bestaudio --extract-audio`. Use its final filepath and info JSON for title, ID and duration. Follow `audio-transcribe` with `HF_HUB_OFFLINE=1` and the default CPU workflow. Pass the source language code when known. Otherwise omit `--language` for detection. Parakeet transcribes supported languages and Whisper handles the rest. Never force English or silently translate. Keep model downloads disabled and report missing dependencies.
+3. If captions are missing, unusable or fail (exit 3 means no usable captions), report any actual error and continue with audio. Follow `video-download` for audio only with `-f bestaudio --extract-audio`. Use its final filepath and info JSON for title, ID and duration. Follow `audio-transcribe` with `HF_HUB_OFFLINE=1` and the default CPU workflow. Pass the source language code when known. Otherwise omit `--language` for detection. Parakeet transcribes supported languages and Whisper handles the rest. Never force English or silently translate. Keep model downloads disabled and report missing dependencies.
 
 4. Read `transcript.json` in order. Use each segment's `start`, `end` (seconds) and `text`. For long transcripts, read consecutive windows and record each section's essential points and source times before synthesizing the whole video.
 

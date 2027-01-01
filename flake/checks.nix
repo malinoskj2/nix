@@ -237,25 +237,8 @@
             blood-kit = self'.packages.blood-kit;
             broker-client = self'.packages.broker-client;
             zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
-            youtube-skills =
-              pkgs.runCommand "youtube-skills-tests"
-                {
-                  nativeBuildInputs = [
-                    pkgs.nodejs-slim
-                    pkgs.python3
-                    pkgs.yt-dlp
-                  ];
-                }
-                ''
-                  mkdir -p claude/skills/youtube-video-summary
-                  cp ${../users/jesse/claude/skills/youtube-video-summary/captions.mjs} claude/skills/youtube-video-summary/captions.mjs
-                  cp ${../users/jesse/test-youtube-captions.mjs} test-youtube-captions.mjs
-                  node --test test-youtube-captions.mjs
-                  cp ${../users/jesse/claude/skills/youtube-search/scripts/search_shorts.py} search_shorts.py
-                  cp ${../users/jesse/test_search_shorts.py} test_search_shorts.py
-                  python3 -B -m unittest -v test_search_shorts
-                  touch "$out"
-                '';
+            youtube-captions = self'.packages.youtube-captions.tests.unit;
+            youtube-shorts = self'.packages.youtube-shorts.tests.unit;
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
             agent-memory = self'.packages.agent-memory.tests.unit;
