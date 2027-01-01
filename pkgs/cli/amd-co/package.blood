@@ -1,0 +1,6 @@
+Package {
+    name: "amd-co"
+    entry: "offsets.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+}

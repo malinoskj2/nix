@@ -1,0 +1,230 @@
+namespace offsets
+
+const TOOL: str = "amd-co"
+const CORES: u64 = 16
+
+@derive(cli.Command)
+pub enum Action {
+    @cli.Command(root: true)
+    Overview
+    @cli.Command(help: "Show each core's BIOS and current offset")
+    Show
+    @cli.Command(help: "Record the 16 offsets read in BIOS, once per boot, in core order")
+    VerifyBios {
+        @cli.Command(positional: true, allow_hyphen_values: true, value_name: "OFFSET", help: "All 16 offsets, from core 0 to core 15")
+        offsets: Vec<str>
+    }
+    @cli.Command(help: "Set every core to -10")
+    Minus10
+    @cli.Command(help: "Restore the verified BIOS offsets")
+    Bios
+    @cli.Command(help: "Set every core to one offset")
+    All {
+        @cli.Command(positional: true, allow_hyphen_values: true, help: "An integer from -50 to +10")
+        offset: str
+    }
+    @cli.Command(help: "Set some cores and leave the others as they are")
+    Core {
+        @cli.Command(positional: true, allow_hyphen_values: true, value_name: "ID OFFSET", help: "Pairs of a physical core (0-15) and its offset (-50 to +10)")
+        pairs: Vec<str>
+    }
+}
+
+@derive(Copy, cli.Command)
+@cli.Command(
+    about: "Manage runtime Curve Optimizer offsets on the Ryzen 9 9950X3D. Run it with sudo.\n\nPhysical cores are 0-15 and offsets are integers from -50 to +10. Changes are previewed unless you pass --apply, which changes runtime offsets only. Unstable offsets can cause crashes or data loss. Stop other SMU tools first.\n\nOnce per boot, enter all 16 offsets independently checked in BIOS with verify-bios. The SMU only reports current values, which may already be overridden, so never copy 'show' as proof of BIOS settings. If values disagree, reboot with runtime tuners disabled and check BIOS again.",
+    after_help: "Exit codes:\n  0 success, 1 failure, 2 refused command line, 128+N stopped by signal N while applying\n\nExamples:\n  sudo amd-co show\n  sudo amd-co verify-bios -10 -10 -10 -10 -10 -10 -10 -10 -5 -5 -5 -5 -5 -5 -5 -5\n  sudo amd-co all -15\n  sudo amd-co --apply core 0 -20 8 +5\n  sudo amd-co --apply bios",
+)
+priv struct Options {
+    @cli.Command(help: "Change the runtime offsets instead of previewing them")
+    apply: bool
+}
+
+pub struct Args { pub apply: bool, pub action: Action }
+
+impl cli.Command for Args {
+    fn header() -> cli.Header { Options.header() }
+    fn spec(mut s: cli.Spec, cmd: cli.CmdId) {
+        Options.spec(mut s, cmd)
+        Action.spec(mut s, cmd)
+    }
+    fn decode(m: cli.Matches, cmd: cli.CmdId) -> Args fails { cli.Usage } {
+        Args { apply: Options.decode(m, cmd)?.apply, action: Action.decode(m, cmd)? }
+    }
+}
+
+pub enum Request {
+    Show
+    Verify { bios: Vec<i64> }
+    Restore
+    Every { offset: i64 }
+    Some { cores: Vec<(u64, i64)> }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Signals, std.sys.Stdio } {
+    kit.run<Args>(TOOL) { args => try tune(args, std.os.current_euid()) }
+}
+
+fn tune(args: Args, user: Option<u32>)
+    needs { std.sys.Fs, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let .Some(request) = request_of(args)? else {
+        kit.print(cli.help(cli.describe<Args>(TOOL), cli.ROOT_CMD, .Long))?
+        return
+    }
+    if user != .Some(0) { fail kit.failed("run with sudo to access ryzen_smu") }
+    require_processor()?
+    let state = open_state()?
+    defer std.sys.Fs.close_quiet(move state)
+    let boot = boot_id()?
+    if request is .Verify(bios) {
+        record_bios(boot, bios)?
+        return
+    }
+    let bios = read_baseline(boot)?
+    if bios.is_none() && !(request is .Show) {
+        fail kit.failed("no verified BIOS baseline for this boot. Current offsets may be overrides. Use verify-bios with values checked in BIOS.")
+    }
+    let current = read_cores()?
+    let proposed = propose(request, bios, current)
+    kit.print(table(bios, current, proposed))?
+    if request is .Show { return }
+    if !args.apply {
+        kit.print("Preview only. Use --apply to change runtime offsets.\n")?
+        return
+    }
+    apply(mut current, proposed)?
+    kit.print("Verified all 16 runtime offsets.\n")?
+}
+
+/// What the command line asks for, or `.None` for a bare command, which shows help.
+fn request_of(args: Args) -> Option<Request> fails { kit.Failed } {
+    if args.apply && args.action is .Overview | .Show | .VerifyBios {
+        fail kit.usage("--apply requires a change: minus10, bios, all or core")
+    }
+    match args.action {
+        .Overview => .None,
+        .Show => .Some(.Show),
+        .VerifyBios { offsets } => {
+            if offsets.len() != CORES {
+                fail kit.usage("enter 16 independently verified BIOS offsets in core order")
+            }
+            let bios: Vec<i64> = []
+            for text in offsets { bios.push(offset_of(text)?) }
+            .Some(.Verify { bios })
+        },
+        .Minus10 => .Some(.Every { offset: -10 }),
+        .Bios => .Some(.Restore),
+        .All { offset } => .Some(.Every { offset: offset_of(offset)? }),
+        .Core { pairs } => .Some(.Some { cores: cores_of(pairs)? }),
+    }
+}
+
+fn cores_of(pairs: [str]) -> Vec<(u64, i64)> fails { kit.Failed } {
+    if pairs.is_empty() || pairs.len() % 2 != 0 { fail kit.usage("expected core ID OFFSET [ID OFFSET ...]") }
+    let cores: Vec<(u64, i64)> = []
+    for i in 0..pairs.len() / 2 {
+        let id = core_of(pairs[2 * i])?
+        for earlier in cores { if earlier.0 == id { fail kit.usage("duplicate core $id") } }
+        cores.push((id, offset_of(pairs[2 * i + 1])?))
+    }
+    cores
+}
+
+fn core_of(text: str) -> u64 fails { kit.Failed } {
+    for id in 0..CORES { if text == "$id" { return id } }
+    fail kit.usage("invalid physical core '$text' (expected 0-15)")
+}
+
+fn offset_of(text: str) -> i64 fails { kit.Failed } {
+    let .Some(offset) = parse_offset(text) else {
+        fail kit.usage("invalid offset '$text' (expected -50 to +10)")
+    }
+    offset
+}
+
+fn parse_offset(text: str) -> Option<i64> {
+    let signed = text.starts_with("-") || text.starts_with("+")
+    let digits: str = if signed { text[1..text.len()].clone() } else { text.clone() }
+    for size in 0i64..=50 {
+        if digits == "$size" {
+            let offset = if text.starts_with("-") { -size } else { size }
+            return if in_range(offset) { .Some(offset) } else { .None }
+        }
+    }
+    .None
+}
+
+fn in_range(offset: i64) -> bool { offset >= -50 && offset <= 10 }
+
+fn propose(request: Request, bios: Option<Vec<i64>>, current: Vec<i64>) -> Vec<i64> {
+    match request {
+        .Every { offset } => Vec.filled<i64>(CORES, offset),
+        .Restore => bios.clone().unwrap_or(current.clone()),
+        .Some { cores } => {
+            let proposed = current.clone()
+            for core in cores { proposed[core.0] = core.1 }
+            proposed
+        },
+        .Show | .Verify => current.clone(),
+    }
+}
+
+fn table(bios: Option<Vec<i64>>, current: [i64], proposed: [i64]) -> str {
+    let text: str = "Core    BIOS Current Proposed\n"
+    for core in 0..CORES {
+        let verified = if bios is .Some(offsets) { "${offsets[core]}" } else { "?" }
+        text.push("${right("$core", 4)} ${right(verified, 7)} ${right(signed(current[core]), 7)} ${right(signed(proposed[core]), 8)}\n")
+    }
+    text
+}
+
+fn signed(n: i64) -> str { if n < 0 { "$n" } else { "+$n" } }
+
+fn right(text: str, width: u64) -> str {
+    let gap = if text.len() < width { width - text.len() } else { 0 }
+    "${" ".repeat(gap)}$text"
+}
+
+/// Writes the offsets that differ, checking each one, then checks all 16. A signal stops it
+/// between two cores, never inside a mailbox exchange.
+fn apply(mut current: Vec<i64>, proposed: [i64])
+    needs { std.sys.Fs, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let signals = try { std.sys.Signals.open([.Hup, .Int, .Term])? } catch {
+        e => fail kit.failed("cannot watch for signals, so nothing was changed: $e"),
+    }
+    let applied = try write_changes(mut current, proposed, signals)
+    std.sys.Signals.close(move signals) ?? ()
+    if applied is .Err(failure) {
+        fail kit.Failed {
+            kind: failure.kind.clone(),
+            message: "${failure.message}. Update incomplete. Offsets may have changed. Check with sudo amd-co show before continuing.",
+            code: failure.code,
+        }
+    }
+}
+
+fn write_changes(mut current: Vec<i64>, proposed: [i64], signals: std.sys.SignalWatcher)
+    needs { std.sys.Fs, std.sys.Signals }
+    fails { kit.Failed }
+{
+    for core in 0..CORES {
+        if current[core] == proposed[core] { continue }
+        if (std.sys.Signals.try_recv(signals) ?? .None) is .Some(signal) {
+            let code = 128 + signal.number()
+            fail kit.Failed { kind: "failed", message: "stopped by signal ${signal.number()} before core $core", code: code.to_u8() }
+        }
+        write_core(core, proposed[core])?
+        current[core] = read_core(core)?
+        require_offset(core, current[core], proposed[core])?
+    }
+    current = read_cores()?
+    for core in 0..CORES { require_offset(core, current[core], proposed[core])? }
+}
+
+fn require_offset(core: u64, actual: i64, expected: i64) fails { kit.Failed } {
+    if actual != expected { fail kit.failed("core $core readback mismatch: expected $expected, got $actual") }
+}

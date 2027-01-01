@@ -1,0 +1,99 @@
+namespace offsets
+
+const SMU: str = "/sys/kernel/ryzen_smu_drv"
+const READ_OFFSET: u8 = 0xd5
+const WRITE_OFFSET: u8 = 0x06
+const PROCESSOR: str = "AMD Ryzen 9 9950X3D 16-Core Processor"
+const THREADS: u64 = 32
+
+/// Only full, two-CCD parts have an unambiguous slot map without reading SMN fuses.
+fn require_processor() needs { std.sys.Fs } fails { kit.Failed } {
+    let registers = (std.sys.Fs.exists("$SMU/smu_args") ?? false) && (std.sys.Fs.exists("$SMU/rsmu_cmd") ?? false)
+    if !registers || first_line("$SMU/codename") != .Some("23") {
+        fail kit.failed("Granite Ridge ryzen_smu mailbox unavailable")
+    }
+    if !is_full_9950x3d(read_text("/proc/cpuinfo") ?? "") {
+        fail kit.failed("expected a 9950X3D with all 16 cores and SMT online")
+    }
+}
+
+fn is_full_9950x3d(cpuinfo: str) -> bool {
+    let wanted = [
+        ("vendor_id", "AuthenticAMD"),
+        ("cpu family", "26"),
+        ("model", "68"),
+        ("model name", PROCESSOR),
+        ("physical id", "0"),
+    ]
+    let matching: Vec<u64> = [0, 0, 0, 0, 0]
+    let cores: u64 = 0
+    let core: Option<u64> = .None
+    let threads: Vec<u64> = []
+    for line in cpuinfo.lines() {
+        let .Ok(field) = try std.text.split_once(line, ":") else { continue }
+        let name = field.before.trim()
+        let text = field.after.trim()
+        for i in 0..wanted.len() { if name == wanted[i].0 && text == wanted[i].1 { matching[i] += 1 } }
+        if name == "core id" {
+            core = try std.num.parse_u64(text)
+            cores += 1
+        }
+        if name == "apicid" {
+            let thread: Option<u64> = try std.num.parse_u64(text)
+            let .Some(id) = thread else { return false }
+            if id >= THREADS || threads.contains(id) || core != .Some(id / 2) { return false }
+            threads.push(id)
+        }
+    }
+    for count in matching { if count != THREADS { return false } }
+    cores == THREADS && threads.len() == THREADS
+}
+
+fn read_cores() -> Vec<i64> needs { std.sys.Fs } fails { kit.Failed } {
+    let offsets: Vec<i64> = []
+    for core in 0..CORES { offsets.push(read_core(core)?) }
+    offsets
+}
+
+fn read_core(core: u64) -> i64 needs { std.sys.Fs } fails { kit.Failed } {
+    exchange(core, READ_OFFSET, 0)?
+    let response = read_register("smu_args")?
+    if response.len() != 24 { fail kit.failed("invalid SMU response length for core $core") }
+    let word = response[0].to_i64() + response[1].to_i64() * 256
+    let offset = if word >= 32_768 { word - 65_536 } else { word }
+    if !in_range(offset) { fail kit.failed("invalid offset '$offset' from core $core (expected -50 to +10)") }
+    offset
+}
+
+fn write_core(core: u64, offset: i64) needs { std.sys.Fs } fails { kit.Failed } {
+    exchange(core, WRITE_OFFSET, offset)?
+}
+
+/// RSMU takes six little-endian words in one write. CCD is bits 31:28, slot 23:20 and the signed
+/// offset 15:0 of the first word.
+fn exchange(core: u64, opcode: u8, offset: i64) needs { std.sys.Fs } fails { kit.Failed } {
+    let word = ((core / 8) << 28) | ((core % 8) << 20) | (offset & 0xffff).to_u64()
+    let packet = std.bytes.Bytes.new()
+    packet.push_u32_le(word.to_u32())
+    for _ in 0..5 { packet.push_u32_le(0) }
+    write_register("smu_args", packet.view_of())?
+    write_register("rsmu_cmd", [opcode])?
+    let status = read_register("rsmu_cmd")?
+    if status != [1, 0, 0, 0] {
+        fail kit.failed("core $core SMU command 0x${std.enc.hex_str([opcode])} failed (status ${std.enc.hex_str(status)})")
+    }
+}
+
+fn read_register(name: str) -> Vec<u8> needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.read("$SMU/$name") catch { e => fail kit.failed("cannot read the SMU mailbox: $e") }
+}
+
+fn write_register(name: str, bytes: [u8]) needs { std.sys.Fs } fails { kit.Failed } {
+    try {
+        let register = std.sys.Fs.open("$SMU/$name", .WriteOnly)?
+        defer std.sys.Fs.close_quiet(move register)
+        std.sys.Fs.write_all(register, bytes)?
+    } catch {
+        e => fail kit.failed("cannot write the SMU mailbox: $e"),
+    }
+}
