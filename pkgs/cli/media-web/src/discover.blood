@@ -1,8 +1,9 @@
 namespace web
 
-const PROC_UNITS: str = "exec grep -H -o '[^/]*\\.service' /proc/[0-9]*/cgroup"
+const PROC_UNITS: str = "exec timeout 10 grep -H -o '[^/]*\\.service' /proc/[0-9]*/cgroup"
 const HOST_CADDY: str = "command -v caddy >/dev/null && exec timeout 8 curl -s --max-time 3 http://127.0.0.1:2019/config/"
 const CONTAINER_CADDY: str = "wget -q -T 3 -O- http://127.0.0.1:2019/config/ 2>/dev/null || caddy adapt --config /etc/caddy/Caddyfile 2>/dev/null"
+const LONGEST_COMMAND: u64 = 10
 const TIMED_OUT: i32 = 124
 const NOT_FOUND: i32 = 127
 
@@ -41,11 +42,11 @@ pub struct Binding {
 
 fn discover(host: str) -> Discovery needs { Machines, std.sys.Stdio } fails { kit.Failed } {
     let ran = Machines.run(.There, [
-        ["ss", "-ltnpH"],
+        ["timeout", "10", "ss", "-ltnpH"],
         ["sh", "-c", PROC_UNITS],
         ["timeout", "10", "docker", "ps", "--format", "{{.Names}}\t{{.Image}}\t{{.Ports}}"],
         ["sh", "-c", HOST_CADDY],
-    ])?
+    ], LONGEST_COMMAND)?
     if ran[0].code != 0 && ran[2].code != 0 { fail kit.failed("neither ss nor docker lists the ports of $host") }
     if ran[0].code == NOT_FOUND { std.sys.Stdio.eprintln("$TOOL: ss is missing on $host") }
     let bindings = listeners(text_of(ran[0]))
@@ -55,7 +56,7 @@ fn discover(host: str) -> Discovery needs { Machines, std.sys.Stdio } fails { ki
     let proxies = caddy_containers(containers)
     let asked: Vec<Vec<str>> = []
     for name in proxies { asked.push(["timeout", "8", "docker", "exec", name.clone(), "sh", "-c", CONTAINER_CADDY]) }
-    let configs = Machines.run(.There, asked)?
+    let configs = Machines.run(.There, asked, LONGEST_COMMAND)?
     for i in 0..proxies.len() { add_sites(mut sites, proxies[i], configs[i]) }
     add_sites(mut sites, "caddy", ran[3])
     Discovery { candidates: candidates(bindings, units(text_of(ran[1]))), sites: by_url(sites) }

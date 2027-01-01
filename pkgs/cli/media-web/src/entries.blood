@@ -123,10 +123,10 @@ priv fn host_of(url: str) -> str {
 
 priv fn cells(entry: Entry) -> Vec<str> {
     [
-        entry.label.clone(),
+        with_spaces(entry.label),
         "${entry.port}",
         if entry.title.is_empty() { "-" } else { entry.title.clone() },
-        if entry.via == "ssh" { "${entry.url} (ssh)" } else { entry.url.clone() },
+        if entry.via == "ssh" { "${with_spaces(entry.url)} (ssh)" } else { with_spaces(entry.url) },
     ]
 }
 

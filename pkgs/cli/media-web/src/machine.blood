@@ -1,30 +1,37 @@
 namespace web
 
+/// The most commands that run at the same time in one place.
 const WIDTH: u64 = 64
+const CONNECT_SECONDS: u64 = 10
+/// For signing in, starting the shell and sending the answers back.
+const SESSION_SECONDS: u64 = 20
 
 @derive(Copy, Eq)
 pub enum Place { Here, There }
 
 pub struct Ran { pub code: i32, pub stdout: Vec<u8> }
 
-/// Runs commands at the same time on this computer or on the inspected host, and answers them in
-/// order. A program that isn't installed exits 127, as in a shell.
+/// Runs commands, `WIDTH` at a time, on this computer or on the inspected host, and answers them in
+/// order. A program that isn't installed exits 127, as in a shell. Each command has to end by itself
+/// within `seconds`, which bounds how long the SSH session may take.
 pub service Machines {
-    fn run(place: Place, commands: Vec<Vec<str>>) -> Vec<Ran> fails { kit.Failed }
+    fn run(place: Place, commands: Vec<Vec<str>>, seconds: u64) -> Vec<Ran> fails { kit.Failed }
 }
 
 pub layer Reached(move host: str): Machines needs { std.sys.Process } {
-    fn run(place: Place, commands: Vec<Vec<str>>) -> Vec<Ran> fails { kit.Failed } {
+    fn run(place: Place, commands: Vec<Vec<str>>, seconds: u64) -> Vec<Ran> fails { kit.Failed } {
         if commands.is_empty() { return [] }
         match place {
             .Here => run_here(commands)?,
-            .There => run_there(host, commands)?,
+            .There => run_there(host, commands, seconds)?,
         }
     }
 }
 
+/// `BatchMode` makes ssh fail where it would ask for a password or about an unknown host key.
 fn ssh(rest: Vec<str>) -> Vec<str> {
-    let argv = ["ssh", "-T", "-o", "RequestTTY=no", "-o", "LogLevel=ERROR"]
+    let argv = ["ssh", "-T", "-o", "RequestTTY=no", "-o", "LogLevel=ERROR", "-o", "BatchMode=yes"]
+    argv.append_cloned(["-o", "ConnectTimeout=$CONNECT_SECONDS"])
     argv.append_cloned(rest)
     argv
 }
@@ -45,7 +52,13 @@ priv fn run_here(commands: Vec<Vec<str>>) -> Vec<Ran> needs { std.sys.Process } 
     answers
 }
 
-priv fn run_there(host: str, commands: Vec<Vec<str>>) -> Vec<Ran> needs { std.sys.Process } fails { kit.Failed } {
+priv fn run_there(host: str, commands: Vec<Vec<str>>, seconds: u64) -> Vec<Ran>
+    needs { std.sys.Process }
+    fails { kit.Failed }
+{
+    let limit = session_limit(commands.len(), seconds)
+    let command = std.sys.argv_command(ssh([host.clone(), "sh -s"]))
+    std.sys.timeout(mut command, limit * 1_000_000_000)
     let options = std.sys.SpawnOptions {
         stdin: .Pipe,
         stdout: .Capture,
@@ -55,17 +68,22 @@ priv fn run_there(host: str, commands: Vec<Vec<str>>) -> Vec<Ran> needs { std.sy
         detached: false,
     }
     let text = try {
-        let child = std.sys.spawn_io(std.sys.argv_command(ssh([host.clone(), "sh -s"])), options)?
+        let child = std.sys.spawn_io(command, options)?
         // An ssh that stopped reading reports why itself, and its missing answers fail below.
         child.write_all(script(commands)) ?? ()
         child.close_stdin()
         child.close()?.stdout
     } catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail kit.failed("ssh to $host did not finish within $limit s"),
         std.sys.IoError { kind, .. } => fail kit.failed("cannot run ssh: ${kind.message()}"),
     }
     let answers = read_answers(text)
     if answers.len() != commands.len() { fail kit.failed("ssh to $host failed; check that 'ssh $host' works") }
     answers
+}
+
+fn session_limit(commands: u64, seconds: u64) -> u64 {
+    CONNECT_SECONDS + SESSION_SECONDS + (commands + WIDTH - 1) / WIDTH * seconds
 }
 
 const SCRIPT_START: str = r#"d=$(mktemp -d) || exit 1
@@ -82,10 +100,11 @@ while [ -e "$d/$i.status" ]; do
 done
 "#
 
-/// A shell script that runs every command at once and prints `status base64-output` for each.
+/// A shell script that runs the commands, `WIDTH` at a time, and prints `status base64-output` for each.
 fn script(commands: Vec<Vec<str>>) -> str {
     let text = SCRIPT_START.clone()
     for i in 0..commands.len() {
+        if i > 0 && i % WIDTH == 0 { text.push("wait\n") }
         text.push("r $i ${std.text.join([quoted(word) for word in commands[i]], " ")} &\n")
     }
     text.push(SCRIPT_END)

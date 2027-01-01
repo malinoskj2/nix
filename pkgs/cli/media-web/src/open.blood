@@ -82,6 +82,7 @@ priv fn tunnel(host: str, candidate: Candidate, local: u16)
     let command = std.sys.argv_command(ssh(["-f", "-N", "-o", "ExitOnForwardFailure=yes", "-L", forward, host.clone()]))
     command.stdout = .Null
     command.stderr = .Inherit
+    std.sys.timeout(mut command, (CONNECT_SECONDS + SESSION_SECONDS) * 1_000_000_000)
     let output = std.sys.Process.run_status(command) catch {
         std.sys.IoError { kind, .. } => fail kit.failed("cannot run ssh: ${kind.message()}"),
     }

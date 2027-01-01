@@ -4,7 +4,7 @@ priv struct Reaction { place: Place, holds: str, code: i32, stdout: str }
 
 /// Answers a command with the first reaction whose text its words hold, and 127 without one.
 priv layer Staged(move reactions: Vec<Reaction>): Machines {
-    fn run(place: Place, commands: Vec<Vec<str>>) -> Vec<Ran> fails { kit.Failed } {
+    fn run(place: Place, commands: Vec<Vec<str>>, _seconds: u64) -> Vec<Ran> fails { kit.Failed } {
         let answers: Vec<Ran> = []
         for argv in commands {
             let words = "${std.text.join(argv, " ")} "
@@ -165,4 +165,35 @@ test "a tunnel takes the port's own number unless something listens there" {
         std.sys.Net.close_quiet(move listener)
         assert other is .Ok(port) && port != spare
     }
+}
+
+test "nothing a page or a Caddy configuration says reaches the terminal as a control character" {
+    let escape = std.text.from_scalar(27)
+    let typed = "text/html;$escape]0;owned${std.text.from_scalar(7)} charset=x"
+    let page = Reaction { place: .Here, holds: "http://10.0.0.1:81/", code: 0, stdout: says("200", typed, "<title>t</title>") }
+    let shown = provide { Staged([page]), std.sys.Stdio.Capture } {
+        let loud = Search { api: false, timeout: 2, debug: true }
+        let answers = probe_ports(.Here, [Target { address: "10.0.0.1", port: 81 }], loud)?
+        assert answers[0].outcome is .Answered { page: kept } && kept.content_type == "text/html; ]0;owned charset=x"
+        std.sys.Stdio.Capture.stderr_text()?
+    }
+    assert shown.contains("type=text/html; ]0;owned charset=x") && !shown.contains(escape)
+
+    let entry = entry_of(Page { url: "http://a/${escape}c\t\n/x", status: 200, content_type: "", title: "T", hash: "" }, 80, "a\n${escape}b\tc")
+    assert table([entry.clone()]) == "a b c  80  T  http://a/ c /x\n"
+    entry.via = "ssh"
+    assert cells(entry)[3] == "http://a/ c /x (ssh)"
+}
+
+priv fn waits(count: u64) -> u64 {
+    let commands: Vec<Vec<str>> = []
+    for _ in 0..count { commands.push(["true"]) }
+    script(commands).split("\nwait\n").len() - 1
+}
+
+test "the remote script runs at most WIDTH commands at once and the session has a limit" {
+    assert waits(1) == 1 && waits(WIDTH) == 1 && waits(WIDTH + 1) == 2 && waits(WIDTH * 3) == 3
+    assert session_limit(1, 4) == 34 && session_limit(WIDTH, 4) == 34 && session_limit(WIDTH + 1, 4) == 38
+    let argv = " ${std.text.join(ssh(["media"]), " ")} "
+    assert argv.contains(" -o BatchMode=yes ") && argv.contains(" -o ConnectTimeout=10 ") && argv.ends_with(" media ")
 }

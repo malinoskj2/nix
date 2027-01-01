@@ -31,7 +31,7 @@ fn probe_ports(place: Place, targets: Vec<Target>, search: Search) -> Vec<PortAn
     let waiting = targets.clone()
     for scheme in ["http", "https"] {
         let urls = ["$scheme://${in_url(t.address)}:${t.port}/" for t in waiting]
-        let ran = Machines.run(place, [curl(url, "", search.timeout) for url in urls])?
+        let ran = Machines.run(place, [curl(url, "", search) for url in urls], longest(search))?
         let next: Vec<Target> = []
         for i in 0..waiting.len() {
             let reply = read_reply(ran[i])
@@ -62,9 +62,9 @@ fn probe_sites(sites: Vec<Site>, lan: str, search: Search) -> Vec<Option<Page>>
 {
     let commands: Vec<Vec<str>> = []
     for s in sites {
-        commands.push(curl(s.url, if is_numeric(lan) { "${s.host}:${s.port}:$lan" } else { "" }, search.timeout))
+        commands.push(curl(s.url, if is_numeric(lan) { "${s.host}:${s.port}:$lan" } else { "" }, search))
     }
-    let ran = Machines.run(.Here, commands)?
+    let ran = Machines.run(.Here, commands, longest(search))?
     let pages: Vec<Option<Page>> = []
     for i in 0..sites.len() {
         let reply = read_reply(ran[i])
@@ -82,11 +82,13 @@ fn is_numeric(address: str) -> bool {
     address.contains(":") || std.text.skip_bytes(address, 0) { b => b == '.' || (b >= '0' && b <= '9') } == address.len()
 }
 
-priv fn curl(url: str, resolve: str, timeout: u64) -> Vec<str> {
+priv fn longest(search: Search) -> u64 { search.timeout * 2 }
+
+priv fn curl(url: str, resolve: str, search: Search) -> Vec<str> {
     let argv = ["curl"]
     if !resolve.is_empty() { argv.append_cloned(["--resolve", resolve.clone()]) }
     argv.append_cloned([
-        "-ks", "-L", "--max-redirs", "5", "--connect-timeout", "$timeout", "--max-time", "${timeout * 2}",
+        "-ks", "-L", "--max-redirs", "5", "--connect-timeout", "${search.timeout}", "--max-time", "${longest(search)}",
         "--max-filesize", "1048576",
         "-H", "Accept: text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.5",
         "-o", "-", "-w", "${std.text.from_scalar(MARK.to_u32())}%{http_code}\\t%{time_connect}\\t%{content_type}",
@@ -109,7 +111,7 @@ fn read_reply(ran: Ran) -> Reply {
         exit: ran.code,
         status: std.text.parse_u64(facts[0]) ?? 0,
         connected: std.text.find_byte_from(time, 0) { b => b >= '1' && b <= '9' }.is_some(),
-        content_type: if facts.len() > 2 { facts[2].trim() } else { "" },
+        content_type: if facts.len() > 2 { with_spaces(facts[2]) } else { "" },
         body,
     }
 }
@@ -152,7 +154,8 @@ fn title_of(body: [u8]) -> str {
     line[0..end].clone()
 }
 
-priv fn with_spaces(text: str) -> str {
+/// `text` on one line, with each run of blanks and control characters as one space.
+fn with_spaces(text: str) -> str {
     let line: str = ""
     for c in text.chars() {
         let blank = c == 32 || c < 32 || (c >= 127 && c < 160)

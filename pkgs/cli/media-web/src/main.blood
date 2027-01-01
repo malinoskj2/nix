@@ -99,5 +99,5 @@ priv fn lan_address(host: str) -> str needs { std.sys.Process } fails { kit.Fail
 }
 
 fn note(search: Search, message: str) needs { std.sys.Stdio } {
-    if search.debug { std.sys.Stdio.eprintln("$TOOL: $message") }
+    if search.debug { std.sys.Stdio.eprintln("$TOOL: ${with_spaces(message)}") }
 }
