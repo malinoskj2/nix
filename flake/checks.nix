@@ -521,6 +521,7 @@
               pkgs.writeText "host-check-mapping" "";
             repo-land = self'.packages.repo-land.tests.landing;
             bot-sandbox-refresh = self'.packages.bot-sandbox-refresh.tests.notify;
+            bot-sandbox-refresh-unit = self'.packages.bot-sandbox-refresh.tests.unit;
             orca-host-git = self'.packages.orca-ade.tests.hostGit;
             sandbox-display = self'.packages.agent-sandbox.displayTests;
             sandbox-steam = self'.packages.agent-sandbox.steamTests;
