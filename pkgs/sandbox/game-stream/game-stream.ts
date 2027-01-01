@@ -3,7 +3,7 @@ import { chmodSync, closeSync, mkdirSync, openSync, readFileSync, rmSync, writeF
 import http from "node:http";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { parseListenArgs, parseStartArgs, STREAM_PORT, UsageError } from "./config.ts";
+import { parseListenArgs, parseStartArgs, parseStatusArgs, STREAM_PORT, UsageError } from "./config.ts";
 import { encode, parseEncodeInputs } from "./encode.ts";
 import { acquireLock, LockHeld } from "./lock.ts";
 import { displayDir, unpublishStream } from "./orca.ts";
@@ -172,10 +172,11 @@ async function start(argv: string[]) {
 }
 
 async function status(argv: string[]) {
+  const { json } = parseStatusArgs(argv);
   const dir = stateDir();
   const s = await control<ControlStatus>(dir, "GET", "/status");
   if (!s) {
-    if (argv.includes("--json")) console.log(JSON.stringify({ running: false }));
+    if (json) console.log(JSON.stringify({ running: false }));
     else console.log("game-stream: the listener is not running; `game-stream start` starts it");
     process.exitCode = 3;
     return;
@@ -201,7 +202,7 @@ async function status(argv: string[]) {
     log: paths(dir).log,
     pid: s.pid,
   };
-  if (argv.includes("--json")) {
+  if (json) {
     console.log(JSON.stringify(report, null, 2));
     return;
   }
@@ -219,7 +220,8 @@ async function status(argv: string[]) {
   console.log(`  Log:        ${report.log}`);
 }
 
-async function stop(_argv: string[]) {
+async function stop(argv: string[]) {
+  if (argv.length) throw new UsageError(`stop takes no arguments, got ${argv[0]}`);
   const dir = stateDir();
   const done = await control<{ ok: boolean }>(dir, "POST", "/stop", 20_000);
   if (done?.ok) {
@@ -271,6 +273,10 @@ async function encodeCommand(argv: string[]) {
 
 async function main() {
   const [command, ...rest] = process.argv.slice(2);
+  if (command !== "encode" && rest.some((arg) => arg === "-h" || arg === "--help")) {
+    console.log(USAGE);
+    return;
+  }
   switch (command) {
     case "start":
       return start(rest);

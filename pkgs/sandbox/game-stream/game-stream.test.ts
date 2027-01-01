@@ -21,6 +21,7 @@ import {
   originAllowed,
   parseListenArgs,
   parseStartArgs,
+  parseStatusArgs,
   outputHz,
   pickOutput,
   publishArgs,
@@ -317,6 +318,10 @@ describe("config", () => {
     assert.equal(parseStartArgs(["--fps", "144"]).fps, 144);
     assert.throws(() => parseStartArgs(["--fps", "145"]), UsageError);
     assert.throws(() => parseStartArgs(["--bogus"]), UsageError);
+    assert.throws(() => parseStartArgs(["--output", "--no-audio"]), UsageError);
+    assert.deepEqual(parseStatusArgs(["--json"]), { json: true });
+    assert.deepEqual(parseStatusArgs([]), { json: false });
+    assert.throws(() => parseStatusArgs(["--bogus"]), UsageError);
   });
 
   test("private addresses", () => {

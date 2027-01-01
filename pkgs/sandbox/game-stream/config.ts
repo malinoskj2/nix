@@ -7,7 +7,7 @@ export const STREAM = "game";
 // Audio travels on its own path and peer connection: muxed with the video, every video packet waited
 // for audio of a later timestamp, and the browser held video back to lip-sync it with audio's deeper buffer.
 export const AUDIO_STREAM = "game-audio";
-export const NAME = /^[A-Za-z0-9._:@-]{1,128}$/;
+export const NAME = /^(?!-)[A-Za-z0-9._:@-]{1,128}$/;
 const IPV4 = /^(\d{1,3})\.(\d{1,3})\.(\d{1,3})\.(\d{1,3})$/;
 
 export type Codec = "av1" | "h264";
@@ -75,6 +75,12 @@ export function parseStartArgs(argv: string[]): Preferences {
     }
   }
   return options;
+}
+
+export function parseStatusArgs(argv: string[]): { json: boolean } {
+  const unknown = argv.find((arg) => arg !== "--json");
+  if (unknown !== undefined) throw new UsageError(`unknown option ${unknown}`);
+  return { json: argv.length > 0 };
 }
 
 export interface ListenOptions {
