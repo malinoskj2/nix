@@ -1,0 +1,19 @@
+namespace kit
+
+/// A hashed name for the repository a path belongs to, the same in every worktree of it. Tools that
+/// record a directory for timing use this, so their records join without naming the project.
+pub fn project_id(path: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(repository(path))))[0..24].clone() }
+
+priv fn repository(path: str) -> str {
+    let parts = path.split("/")
+    for i in 1..parts.len() {
+        let depth: u64 = if parts[i] == "projects" || parts[i] == "projects-archive" {
+            1
+        } else if parts[i] == "orca" && i + 1 < parts.len() && parts[i + 1] == "workspaces" {
+            2
+        } else { continue }
+        if i + depth < parts.len() && !parts[i + depth].is_empty() { return parts[i + depth].clone() }
+    }
+    let at_home = parts.len() > 3 && parts[0].is_empty() && parts[1] == "home" && !parts[2].is_empty()
+    if at_home && parts[3] == "nix" { "nix" } else { path.clone() }
+}

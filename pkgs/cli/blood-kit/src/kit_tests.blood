@@ -162,3 +162,12 @@ test "orca answers the result or Orca's own error" {
         assert silent is .Err(e) && e.message == "orca status gave no JSON answer: it exited with status 1: runtime is not running"
     }
 }
+
+test "a project ID is the same in every checkout of a repository" {
+    let nix = kit.project_id("/home/ana/orca/workspaces/nix/some-worktree/pkgs")
+    assert nix == "a0745f7ed88cfac6058d1d4c"
+    for path in ["/home/ana/nix", "/home/ana/nix/docs", "/home/ana/projects/nix", "/home/ana/projects-archive/nix/x"] {
+        assert kit.project_id(path) == nix
+    }
+    for path in ["/home/ana/nixpkgs", "/home/ana/projects/", "/srv/nix", "projects/nix"] { assert kit.project_id(path) != nix }
+}
