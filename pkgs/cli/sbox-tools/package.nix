@@ -1,12 +1,11 @@
 {
   alsa-lib,
   bash,
+  blood-kit,
   bubblewrap,
   coreutils,
   findutils,
-  gawk,
   rsync,
-  util-linux,
   dbus,
   fontconfig,
   freetype,
@@ -43,7 +42,7 @@
   symlinkJoin,
   vulkan-loader,
   wayland,
-  writeShellApplication,
+  writeShellScriptBin,
   zlib,
   zstd,
 }:
@@ -89,25 +88,24 @@ let
     ]
     + ":/run/opengl-driver/lib";
 
+  launch = blood-kit.buildTool {
+    pname = "sbox-launch";
+    directory = ./.;
+    description = "Start a program of a shared, read-only s&box SDK through a per-process overlay";
+    runtimeInputs = [
+      bubblewrap
+      coreutils
+      findutils
+      patchelf
+      rsync
+    ];
+  };
+
   tool =
     name:
-    writeShellApplication {
-      inherit name;
-      runtimeInputs = [
-        bubblewrap
-        coreutils
-        findutils
-        gawk
-        rsync
-        util-linux
-        patchelf
-      ];
-      runtimeEnv = {
-        SBOX_TOOL = name;
-        SBOX_LIBRARY_PATH = libraryPath;
-      };
-      text = builtins.readFile ./sbox.sh;
-    };
+    writeShellScriptBin name ''
+      exec ${lib.getExe launch} --tool ${name} --library-path ${lib.escapeShellArg libraryPath} -- "$@"
+    '';
 
   skill = runCommand "sbox-skill" { } ''
     install -Dm644 ${./skill/SKILL.md} $out/SKILL.md
@@ -123,6 +121,7 @@ symlinkJoin {
   ];
   passthru = {
     inherit libraryPath skill;
+    tests.unit = launch.tests.unit;
     tests.cache =
       runCommand "sbox-tools-cache-tests"
         {
@@ -130,13 +129,11 @@ symlinkJoin {
             bash
             coreutils
             findutils
-            gawk
             rsync
-            util-linux
           ];
         }
         ''
-          bash ${./test.sh} ${./sbox.sh}
+          bash ${./test.sh} ${launch}/bin/.sbox-launch-wrapped
           touch "$out"
         '';
   };

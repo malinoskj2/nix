@@ -250,6 +250,7 @@
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
             game-latency-check = self'.packages.game-latency-check.tests.unit;
+            sbox-launch = self'.packages.sbox-tools.tests.unit;
             sbox-tools = self'.packages.sbox-tools.tests.cache;
             wallpaper-autopause = self'.packages.wallpaper-autopause.tests.unit;
             basalt-a3b = self'.packages.basalt-a3b.tests.profile;

@@ -1,0 +1,175 @@
+namespace sbox
+
+const CACHED: [str; 5] = ["borealisoffline", "borealispasses", "borealissurfaces", "borealispipelines", "precompile"]
+const MAX_AGE_DAYS: i64 = 30
+const MAX_BYTES: u64 = 107_374_182_400
+const TRIM_SECONDS: i64 = 900
+const DAY_SECONDS: i64 = 86_400
+
+/// Compiled shaders, Vulkan pipeline caches and C# assemblies outlive the overlay in one cache
+/// every sandbox shares. s&box checks each entry on read (compiler identity, source text and the
+/// hash of every file the compile read, or the GPU, driver and cache UUID) and writes it through a
+/// temporary file and a rename, so concurrent processes only ever see whole entries and anything
+/// stale is a miss that compiles again. Finished shaders (borealisoffline/archives) are named by the
+/// project's path, so every copy of a project adds its own set of about 170 MB.
+///
+/// Answers the bwrap options that put it over the SDK's own folders.
+fn prepare_cache(sdk: Sdk, words: [str]) -> Vec<str>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed }
+{
+    let cache = setting("SBOX_CACHE") ?? "${setting("XDG_CACHE_HOME") ?? "${setting("HOME") ?? ""}/.cache"}/sbox"
+    if cache == "off" { return [] }
+    try {
+        for name in CACHED { std.sys.Fs.make_dir_all("$cache/$name")? }
+        std.sys.Fs.with_lock("$cache/.lock", .Exclusive) {
+            seed_cache(sdk, cache)?
+            keep_used(cache, words)
+            if (try prune_cache(cache)) is .Err(problem) {
+                std.sys.Stdio.eprintln("${sdk.tool}: could not trim $cache: ${problem.message}")
+            }
+        }?
+    } catch {
+        std.sys.IoError { kind, path, .. } => fail kit.failed("${sdk.tool}: cannot prepare $cache: $path: ${kind.message()}"),
+        kit.Failed { message, .. } => fail kit.failed("${sdk.tool}: cannot prepare $cache: $message"),
+    }
+    let binds: Vec<str> = []
+    for name in CACHED { for word in ["--bind", "$cache/$name", "${sdk.game}/.source2/$name"] { binds.push(word.clone()) } }
+    binds
+}
+
+/// The SDK's build left entries of its own in these folders; the shared copies take them once per
+/// SDK build. rsync renames each file into place.
+priv fn seed_cache(sdk: Sdk, cache: str) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed, std.sys.IoError } {
+    let identity = "${std.sys.Fs.resolve(sdk.game)?} "
+    let built: Vec<str> = []
+    for name in CACHED {
+        let found = std.sys.Fs.stat("${sdk.game}/.source2/$name") ?? continue
+        if found.kind != .Dir { continue }
+        identity.push("$name:${found.dev}:${found.inode}:${found.modified.ns / 1_000_000_000} ")
+        built.push(name.clone())
+    }
+    let stamp = "$cache/.seeded/${sha256(identity).lower()}"
+    if std.sys.Fs.exists(stamp)? { return }
+    for name in built {
+        let _ = kit.capture(["rsync", "-rlt", "--update", "--exclude", "*.tmp", "${sdk.game}/.source2/$name/", "$cache/$name/"], 3600)?
+    }
+    std.sys.Fs.make_dir_all("$cache/.seeded")?
+    std.sys.Fs.write(stamp, [])?
+}
+
+fn sha256(text: str) -> str {
+    let digest = std.bytes.Bytes.new()
+    for byte in std.crypto.sha256(std.bytes.of_str(text).view_of()) { digest.push_hex(byte.to_u64(), 2, .Upper) }
+    digest.into_str_lossy()
+}
+
+/// The engine never rewrites a finished shader or a pipeline's SPIR-V that is still good, so without
+/// a new write time those in daily use would be trimmed as the oldest. It names a finished shader by
+/// the SHA-256 of its .shader_c path, and deletes SPIR-V its manifest no longer lists.
+priv fn keep_used(cache: str, words: [str]) needs { std.sys.Fs } {
+    let pipelines = "$cache/borealispipelines"
+    let newest = ""
+    let newest_at: i64 = 0
+    for entry in std.sys.Fs.list(pipelines) ?? [] {
+        let path = "$pipelines/${entry.name}"
+        if entry.name.ends_with(".txt") { refresh(path) }
+        if !entry.name.ends_with(".bin") { continue }
+        let found = std.sys.Fs.stat(path) ?? continue
+        if found.kind == .File && (newest.is_empty() || found.modified.ns > newest_at) {
+            newest = path
+            newest_at = found.modified.ns
+        }
+    }
+    if !newest.is_empty() {
+        refresh(newest)
+        refresh("$newest.menu")
+    }
+    for entry in std.sys.Fs.list("$pipelines/spirv") ?? [] {
+        if entry.name.ends_with(".spv") { refresh("$pipelines/spirv/${entry.name}") }
+    }
+    if project_folder(words) is .Some(project) {
+        for shader in project_shaders(project) {
+            let archive = "$cache/borealisoffline/archives/${sha256("${shader}_c")}.slangcache"
+            refresh(archive)
+            refresh("$archive.runtime")
+        }
+    }
+}
+
+/// A file that isn't there stays missing.
+priv fn refresh(path: str) needs { std.sys.Fs } { std.sys.Fs.set_times(path, .Now, .Now) ?? () }
+
+@derive(Eq, Show)
+pub struct Entry { pub path: str, pub bytes: u64, pub modified: std.time.Timestamp }
+
+/// Entries neither written nor refreshed for a month go (the home is mounted noatime), then the
+/// oldest until the cache fits its cap. A process that loses an entry compiles it again. Running
+/// games replace files during the scan, so one that has gone is no failure.
+priv fn prune_cache(cache: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let now = std.sys.Clock.wall()
+    let stamp = "$cache/.pruned"
+    let last: Option<std.sys.Stat> = try std.sys.Fs.stat(stamp)
+    if last is .Some(found) && age(found.modified, now) <= TRIM_SECONDS { return }
+    try {
+        std.sys.Fs.write(stamp, [])?
+        std.sys.Fs.set_times(stamp, .Now, .Now)?
+        for path in to_trim(entries_in(cache)?, now, MAX_BYTES) { remove_entry(path)? }
+    } catch { std.sys.IoError { kind, path, .. } => fail kit.failed("$path: ${kind.message()}") }
+    // A game may be about to write into a folder that just became empty, so those stay for a day.
+    let sweep: Vec<str> = ["find"]
+    for name in CACHED { sweep.push("$cache/$name") }
+    for word in ["-ignore_readdir_race", "-mindepth", "1", "-type", "d", "-empty", "-mmin", "+1440", "-delete"] { sweep.push(word.clone()) }
+    let _ = kit.capture(sweep, 600)?
+}
+
+priv fn age(modified: std.time.Timestamp, now: std.time.Timestamp) -> i64 { (now.ns - modified.ns) / 1_000_000_000 }
+
+/// The files to remove, each finished shader with its .runtime stamp, because project tools take
+/// the stamp to mean the shader is there.
+fn to_trim(entries: Vec<Entry>, now: std.time.Timestamp, cap: u64) -> Vec<str> {
+    let gone: Vec<str> = []
+    let kept: Vec<Entry> = []
+    for entry in entries {
+        let old = age(entry.modified, now)
+        if old / DAY_SECONDS > MAX_AGE_DAYS || (entry.path.ends_with(".tmp") && old > DAY_SECONDS) {
+            gone.push(entry.path.clone())
+        } else {
+            kept.push(entry.clone())
+        }
+    }
+    kept.sort_by { a, b => b.modified.cmp(a.modified) }
+    let total: u64 = 0
+    for entry in kept {
+        total += entry.bytes
+        if total <= cap { continue }
+        gone.push(entry.path.clone())
+        if entry.path.ends_with(".slangcache") { gone.push("${entry.path}.runtime") }
+    }
+    gone
+}
+
+priv fn entries_in(cache: str) -> Vec<Entry> needs { std.sys.Fs } fails { std.sys.IoError } {
+    let entries: Vec<Entry> = []
+    let waiting: Vec<str> = ["$cache/$name" for name in CACHED]
+    while (try waiting.pop()) is .Ok(folder) {
+        for entry in unless_gone(try std.sys.Fs.list(folder))? ?? [] {
+            let path = "$folder/${entry.name}"
+            if entry.kind == .Dir { waiting.push(path.clone()) }
+            if entry.kind != .File { continue }
+            let found = unless_gone(try std.sys.Fs.lstat(path))? ?? continue
+            entries.push(Entry { path, bytes: found.len, modified: found.modified })
+        }
+    }
+    entries
+}
+
+priv fn unless_gone<T>(move answer: Result<T, std.sys.IoError>) -> Option<T> fails { std.sys.IoError } {
+    match move answer {
+        .Ok(value) => .Some(value),
+        .Err(problem) => if problem.kind == .NotFound { .None } else { fail problem },
+    }
+}
+
+priv fn remove_entry(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let _ = unless_gone(try std.sys.Fs.remove(path))?
+}
