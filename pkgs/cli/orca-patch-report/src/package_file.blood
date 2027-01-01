@@ -1,0 +1,70 @@
+namespace report
+
+/// What the report needs from a package.nix.
+@derive(Eq, Show)
+pub struct PackageFile { pub version: str, pub owner: str, pub repo: str, pub patches: Vec<str> }
+
+fn read_package(path: str) -> PackageFile needs { std.sys.Fs } fails { kit.Failed } {
+    let text = try { std.sys.Fs.read_text(path)? } catch {
+        std.sys.IoError { kind, .. } => fail stopped("cannot read $path: ${kind.message()}"),
+        std.Malformed => fail stopped("$path is not text"),
+    }
+    parse_package(text, std.path.parent(path) ?? ".") catch { e => fail stopped("$path: ${e.reason}") }
+}
+
+@derive(Eq, Show)
+pub struct Unreadable { pub reason: str }
+
+/// Reads the package from the first `pname` on, and its patches as files in `folder`.
+fn parse_package(text: str, folder: str) -> PackageFile fails { Unreadable } {
+    let lines = text.lines()
+    let start = line_starting(lines, 0, "pname = \"") catch { _ => fail Unreadable { reason: "no pname = \"...\"" } }
+    let src = line_starting(lines, start, "src = fetchFromGitHub {") catch {
+        _ => fail Unreadable { reason: "no src = fetchFromGitHub { ... };" }
+    }
+    let end = line_starting(lines, src, "};") catch {
+        _ => fail Unreadable { reason: "no src = fetchFromGitHub { ... };" }
+    }
+    PackageFile {
+        version: field(lines, start, lines.len(), "version")?,
+        owner: field(lines, src, end, "owner")?,
+        repo: field(lines, src, end, "repo")?,
+        patches: patches(lines, start, folder)?,
+    }
+}
+
+priv fn line_starting(lines: Vec<str>, from: u64, prefix: str) -> u64 fails { std.NotFound } {
+    for i in from..lines.len() { if lines[i].trim().starts_with(prefix) { return i } }
+    fail std.NotFound {}
+}
+
+priv fn field(lines: Vec<str>, from: u64, to: u64, name: str) -> str fails { Unreadable } {
+    for i in from..to {
+        let line = lines[i].trim()
+        if !line.starts_with("$name = \"") { continue }
+        let value = line[name.len() + 4..line.len()].clone().split("\";")[0].clone()
+        if !value.is_empty() && !value.contains("\"") { return value }
+    }
+    fail Unreadable { reason: "no $name = \"...\"" }
+}
+
+priv fn patches(lines: Vec<str>, from: u64, folder: str) -> Vec<str> fails { Unreadable } {
+    let missing = Unreadable { reason: "no multi-line patches = [ ... ]; list" }
+    let start = from
+    while start < lines.len() && lines[start].trim() != "patches = [" { start += 1 }
+    let found: Vec<str> = []
+    for i in start + 1..lines.len() {
+        let line = lines[i].trim()
+        if line == "];" { return found }
+        if line.is_empty() || line.starts_with("#") { continue }
+        if !is_patch(line) { fail Unreadable { reason: "unsupported patches entry: $line" } }
+        found.push("$folder/${line[2..line.len()]}")
+    }
+    fail missing
+}
+
+priv fn is_patch(entry: str) -> bool {
+    if !entry.starts_with("./") || !entry.ends_with(".patch") || entry.len() <= "./.patch".len() { return false }
+    let name = entry[2..entry.len()]
+    !name.contains("/") && !name.contains(" ") && !name.contains("$") && !name.contains("#")
+}

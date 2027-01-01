@@ -1,0 +1,121 @@
+namespace report
+
+const TOOL: str = "orca-patch-report"
+const PACKAGE: str = "pkgs/vendor/orca-ade/package.nix"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Apply orca-ade's patches, in package.nix order, to an Orca release and report each one as clean, moved (offset or fuzz) or FAILED, then a summary.\n\nA release's source comes from the GitHub archive that fetchFromGitHub uses.",
+    after_help: "Exit codes: 0 every patch applies, 1 a patch fails, 2 refused command line or any other error.\n\nExamples:\n  orca-patch-report 1.4.20\n  orca-patch-report --rev main --json\n  orca-patch-report --src ~/src/orca",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "VERSION", help: "Release to try [default: the package's current version]")
+    version: Option<str>
+    @cli.Command(value_name: "REV", help: "Use a commit or ref instead of a release tag")
+    rev: Option<str>
+    @cli.Command(value_name: "PATH", help: "Use an unpacked source directory or a .tar.gz instead")
+    src: Option<str>
+    @cli.Command(value_name: "FILE", help: "orca-ade's package.nix [default: pkgs/vendor/orca-ade/package.nix in the current Git checkout]")
+    package: Option<str>
+    @cli.Command(help: "Print the results as JSON")
+    json: bool
+}
+
+@derive(std.Json)
+pub struct Report { pub source: str, pub package: str, pub results: Vec<Applied> }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    kit.run<Args>(TOOL) { args => try report(args) }
+}
+
+/// Exit 1 means a patch failed, so anything that stops the report is a 2.
+fn stopped(message: str) -> kit.Failed { kit.Failed { code: 2, ..kit.failed(message) } }
+
+/// Runs a program that has to succeed, and answers what it printed.
+fn output_of(argv: Vec<str>, seconds: u64) -> str needs { std.sys.Process } fails { kit.Failed } {
+    kit.capture(argv, seconds) catch { failure => fail stopped(failure.message) }
+}
+
+fn report(args: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let sources: u64 = 0
+    for given in [args.version.is_some(), args.rev.is_some(), args.src.is_some()] { if given { sources += 1 } }
+    if sources > 1 { fail kit.usage("give only one of VERSION, --rev and --src") }
+
+    let package = read_package(package_file(args.package)?)?
+    let (label, source) = match args.src {
+        .Some(path) => (path.clone(), absolute(path)?),
+        .None => {
+            let version = args.version.clone() ?? package.version.clone()
+            let tag = if version.starts_with("v") { version } else { "v$version" }
+            let label = args.rev.clone() ?? tag
+            let ref = if args.rev.is_some() { label.clone() } else { "refs/tags/$label" }
+            (label, fetch("https://github.com/${package.owner}/${package.repo}/archive/$ref.tar.gz")?)
+        },
+    }
+
+    let work = output_of(["mktemp", "-d", "--tmpdir", "$TOOL-XXXXXXXXXX"], 10)?.trim().clone()
+    let applied = try apply_all(package, source, "$work/source")
+    std.sys.Fs.remove_tree(work) catch { e => std.sys.Stdio.eprintln("$TOOL: cannot remove $work: ${e.kind.message()}") }
+    let results = applied?
+
+    let failed = count(results, .Failed)
+    let found = Report { source: label, package: package.version.clone(), results }
+    if args.json { kit.print_json(found)? } else { kit.print(found.text())? }
+    if failed > 0 { std.sys.Process.exit(1) }
+}
+
+priv fn package_file(given: Option<str>) -> str needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let path = match given {
+        .Some(path) => absolute(path)?,
+        .None => {
+            let top = kit.capture(["git", "rev-parse", "--show-toplevel"], 30) catch {
+                _ => fail kit.usage("not in a Git checkout; pass --package"),
+            }
+            "${top.trim()}/$PACKAGE"
+        },
+    }
+    if !(std.sys.Fs.exists(path) ?? false) { fail kit.usage("$path does not exist; pass --package") }
+    path
+}
+
+priv fn absolute(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    if std.path.is_abs(path) { return path.clone() }
+    let here = std.sys.Fs.resolve(".") catch { e => fail stopped("cannot find the current folder: ${e.kind.message()}") }
+    std.path.normalize(std.path.join(here, path))
+}
+
+priv fn fetch(url: str) -> str needs { std.sys.Process } fails { kit.Failed } {
+    let printed = output_of(["nix-prefetch-url", "--unpack", "--print-path", "--name", "source", url.clone()], 1800)?
+    let lines = printed.trim().lines()
+    if lines.len() < 2 { fail stopped("nix-prefetch-url printed no path for $url") }
+    lines[1].clone()
+}
+
+priv fn apply_all(package: PackageFile, source: str, tree: str) -> Vec<Applied>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    output_of(["mkdir", tree.clone()], 10)?
+    let found = std.sys.Fs.stat(source) catch { e => fail stopped("cannot read $source: ${e.kind.message()}") }
+    if found.kind == .Dir {
+        output_of(["cp", "-a", "--", "$source/.", tree.clone()], 600)?
+    } else {
+        output_of(["tar", "-xzf", source.clone(), "-C", tree.clone(), "--strip-components=1"], 600)?
+    }
+    output_of(["chmod", "-R", "u+w", tree.clone()], 600)?
+    let results: Vec<Applied> = []
+    for patch in package.patches { results.push(apply(patch, tree)?) }
+    results
+}
+
+priv fn apply(patch: str, tree: str) -> Applied needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    let command = std.sys.argv_command([
+        "patch", "-d", tree.clone(), "-p1", "--batch", "--forward", "--no-backup-if-mismatch", "--reject-file=-",
+        "-i", patch.clone(),
+    ])
+    command.stdout = .Capture
+    command.env = .Some(["LC_ALL=C", "TMPDIR=${std.sys.Env.var("TMPDIR") ?? "/tmp"}"])
+    std.sys.timeout(mut command, 600_000_000_000)
+    let ran = std.sys.Process.run_status(command) catch { e => fail stopped("cannot run patch: ${e.kind.message()}") }
+    read_patch_output(std.path.file_name(patch) ?? patch, ran)
+}

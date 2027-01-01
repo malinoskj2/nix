@@ -1,0 +1,153 @@
+namespace report
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Status { Clean, Moved, Failed }
+
+/// A hunk that applied somewhere else than its patch says.
+@derive(Eq, Show, std.Json)
+pub struct Hunk { pub file: str, pub hunk: u64, pub line: u64, pub offset: i64, pub fuzz: u64 }
+
+@derive(Eq, Show, std.Json)
+pub struct Failure {
+    pub file: str
+    @std.Json(omit_empty)
+    pub hunk: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub line: Option<u64> = .None
+    pub message: str
+}
+
+@derive(Eq, Show, std.Json)
+pub struct Applied { pub patch: str, pub status: Status, pub moved: Vec<Hunk>, pub failures: Vec<Failure> }
+
+const PROBLEMS: [str; 9] = [
+    "can't find file", "reversed (or previously applied)", "no file to patch", "malformed", "only garbage",
+    "doesn't exist", "already exists", "refusing", "skipping patch",
+]
+
+/// Reads what GNU patch printed for one patch file.
+fn read_patch_output(patch: str, ran: std.sys.Output) -> Applied {
+    let moved: Vec<Hunk> = []
+    let failures: Vec<Failure> = []
+    let file: str = ""
+    for line in "${ran.stdout}\n${ran.stderr}".lines() {
+        if patched_file(line) is .Some(name) {
+            file = name
+        } else if line.starts_with("Hunk #") {
+            read_hunk(line, file, mut moved, mut failures)
+        } else if is_problem(line) {
+            failures.push(Failure { file: file.clone(), message: line.trim().clone() })
+        }
+    }
+    let worked = ran.status is .Code(0)
+    if !worked && failures.is_empty() {
+        let printed = if ran.stderr.trim().is_empty() { ran.stdout.trim().lines() } else { ran.stderr.trim().lines() }
+        let last = if printed.is_empty() { "" } else { printed[printed.len() - 1].clone() }
+        let code = if ran.status is .Code(number) { "$number" } else { "abnormally" }
+        failures.push(Failure { file, message: "patch exited $code: $last" })
+    }
+    let status: Status = if !failures.is_empty() { .Failed } else if !moved.is_empty() { .Moved } else { .Clean }
+    Applied { patch: patch.clone(), status, moved, failures }
+}
+
+priv fn patched_file(line: str) -> Option<str> {
+    for verb in ["patching file ", "checking file "] {
+        if (try std.text.strip_prefix(line, verb)) is .Ok(name) {
+            let bare = std.text.strip_prefix(name, "'") ?? name
+            return .Some(std.text.strip_suffix(bare, "'") ?? bare)
+        }
+    }
+    .None
+}
+
+priv fn is_problem(line: str) -> bool {
+    let lower = line.lower()
+    for problem in PROBLEMS { if lower.contains(problem) { return true } }
+    false
+}
+
+/// Reads "Hunk #1 succeeded at 7 with fuzz 2 (offset -3 lines)." and its FAILED and ignored forms.
+priv fn read_hunk(line: str, file: str, mut moved: Vec<Hunk>, mut failures: Vec<Failure>) {
+    let words = std.text.split_whitespace(line)
+    if words.len() < 5 || words[3] != "at" { return }
+    let hunk = leading_number(words[1][1..words[1].len()])
+    let at = leading_number(words[4])
+    if words[2] != "succeeded" {
+        failures.push(Failure { file: file.clone(), hunk: .Some(hunk.unsigned_abs()), line: .Some(at.unsigned_abs()), message: words[2].clone() })
+        return
+    }
+    let fuzz = number_after(words, "fuzz")
+    let offset = number_after(words, "(offset")
+    if fuzz == 0 && offset == 0 { return }
+    moved.push(Hunk { file: file.clone(), hunk: hunk.unsigned_abs(), line: at.unsigned_abs(), offset, fuzz: fuzz.unsigned_abs() })
+}
+
+priv fn number_after(words: Vec<str>, name: str) -> i64 {
+    for i in 1..words.len() { if words[i - 1] == name { return leading_number(words[i]) } }
+    0
+}
+
+/// The number a word such as "12." or "-3" starts with.
+priv fn leading_number(word: str) -> i64 {
+    let digits = std.text.strip_prefix(word, "-") ?? word
+    let end: u64 = 0
+    while end < digits.len() && digit(digits, end) { end += 1 }
+    let size = std.num.parse_i64(digits[0..end]) ?? 0
+    if digits.len() < word.len() { -size } else { size }
+}
+
+priv fn digit(text: str, at: u64) -> bool { "0123456789".contains(text[at..at + 1]) }
+
+fn count(results: Vec<Applied>, status: Status) -> u64 {
+    let found: u64 = 0
+    for each in results { if each.status == status { found += 1 } }
+    found
+}
+
+fn Report.text(report: Report) -> str {
+    let width: u64 = 0
+    for each in report.results { if each.patch.len() > width { width = each.patch.len() } }
+    let text: str = ""
+    for each in report.results {
+        text.push(match each.status { .Clean => "clean   ", .Moved => "moved   ", .Failed => "FAILED  " })
+        text.push(each.patch)
+        let detail = each.detail()
+        if !detail.is_empty() {
+            for _ in each.patch.len()..width + 2 { text.push(" ") }
+            text.push(detail)
+        }
+        text.push("\n")
+    }
+    let failed = count(report.results, .Failed)
+    text.push("\n${report.source} (package at ${report.package}): ${report.results.len()} patches, ${count(report.results, .Clean)} clean, ${count(report.results, .Moved)} moved, $failed failed\n")
+    if failed > 0 { text.push("A failed patch leaves its other hunks applied, so later results can follow from it.\n") }
+    text
+}
+
+/// The hunks that moved or failed, grouped by file.
+fn Applied.detail(applied: Applied) -> str {
+    let files: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+    if applied.status == .Failed {
+        for failure in applied.failures {
+            let shown = if failure.hunk is .Some(hunk) { "#$hunk at ${failure.line ?? 0}" } else { failure.message.clone() }
+            note(mut files, failure.file, shown)
+        }
+    } else {
+        for hunk in applied.moved {
+            let offset = if hunk.offset > 0 { " offset +${hunk.offset}" } else if hunk.offset < 0 { " offset ${hunk.offset}" } else { "" }
+            note(mut files, hunk.file, "#${hunk.hunk}$offset${if hunk.fuzz > 0 { " fuzz ${hunk.fuzz}" } else { "" }}")
+        }
+    }
+    let parts: Vec<str> = []
+    for (file, shown) in files.entries() {
+        parts.push("${if file.is_empty() { "" } else { "$file: " }}${std.text.join(shown, ", ")}")
+    }
+    std.text.join(parts, "; ")
+}
+
+priv fn note(mut files: std.OrderedMap<str, Vec<str>>, file: str, move shown: str) {
+    let known = files.get_cloned(file) ?? []
+    known.push(shown)
+    files.insert(file.clone(), known)
+}

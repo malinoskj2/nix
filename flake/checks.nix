@@ -229,7 +229,8 @@
             tmp-sweep-unit = self'.packages.tmp-sweep.tests.unit;
             main-checkout-report = self'.packages.main-checkout-report.tests.report;
             nixos-mcp = pkgs.callPackage ../pkgs/mcp/mcp-nixos/test.nix { };
-            orca-patch-report = self'.packages.orca-patch-report.tests.report;
+            orca-patch-report = self'.packages.orca-patch-report.tests.unit;
+            orca-patch-report-patches = self'.packages.orca-patch-report.tests.report;
             orca-reconcile =
               pkgs.runCommand "orca-reconcile-test"
                 { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.inotify-simple ])) ]; }

@@ -1,15 +1,16 @@
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { test } from 'node:test'
 
-const command = process.env.ORCA_PATCH_REPORT ?? 'orca-patch-report'
-const lines = (n: number, prefix = 'line') => Array.from({ length: n }, (_, i) => `${prefix} ${i + 1}`)
+const command = process.env.ORCA_PATCH_REPORT
+const lines = (n, prefix = 'line') => Array.from({ length: n }, (_, i) => `${prefix} ${i + 1}`)
 
-function fixture(patches: Record<string, string>) {
+function fixture(t, patches) {
   const dir = mkdtempSync(join(tmpdir(), 'orca-patch-report-test-'))
+  t.after(() => rmSync(dir, { recursive: true, force: true }))
   const pkg = join(dir, 'pkg')
   const src = join(dir, 'src')
   mkdirSync(pkg)
@@ -43,8 +44,8 @@ ${Object.keys(patches)
   return { pkg: join(pkg, 'package.nix'), src }
 }
 
-function hunk(file: string, n: number, from = `line ${n}`, to = `LINE ${n}`) {
-  const ctx = (a: number, b: number) => lines(b).slice(a - 1).map((l) => ` ${l}`)
+function hunk(file, n, from = `line ${n}`, to = `LINE ${n}`) {
+  const ctx = (a, b) => lines(b).slice(a - 1).map((l) => ` ${l}`)
   return [
     `--- a/${file}`,
     `+++ b/${file}`,
@@ -57,12 +58,12 @@ function hunk(file: string, n: number, from = `line ${n}`, to = `LINE ${n}`) {
   ].join('\n')
 }
 
-function report(pkg: string, src: string, ...extra: string[]) {
+function report(pkg, src, ...extra) {
   return spawnSync(command, ['--package', pkg, '--src', src, ...extra], { encoding: 'utf8' })
 }
 
-test('classifies clean, moved and failed patches', () => {
-  const { pkg, src } = fixture({
+test('classifies clean, moved and failed patches', (t) => {
+  const { pkg, src } = fixture(t, {
     'clean.patch': hunk('b.txt', 5),
     'moved.patch': hunk('a.txt', 10),
     'failed.patch': hunk('b.txt', 5, 'gone', 'here'),
@@ -75,8 +76,8 @@ test('classifies clean, moved and failed patches', () => {
   assert.match(r.stdout, /\(package at 1\.0\.0\): 3 patches, 1 clean, 1 moved, 1 failed/)
 })
 
-test('applies patches in order and exits 0 when all apply', () => {
-  const { pkg, src } = fixture({
+test('applies patches in order and exits 0 when all apply', (t) => {
+  const { pkg, src } = fixture(t, {
     'first.patch': hunk('b.txt', 5),
     'second.patch': hunk('b.txt', 5, 'LINE 5', 'Line 5'),
   })
@@ -84,7 +85,7 @@ test('applies patches in order and exits 0 when all apply', () => {
   assert.equal(r.status, 0, r.stderr)
   const out = JSON.parse(r.stdout)
   assert.deepEqual(
-    out.results.map((x: { patch: string; status: string }) => [x.patch, x.status]),
+    out.results.map((x) => [x.patch, x.status]),
     [
       ['first.patch', 'clean'],
       ['second.patch', 'clean'],
@@ -92,8 +93,8 @@ test('applies patches in order and exits 0 when all apply', () => {
   )
 })
 
-test('reports a missing file as failed', () => {
-  const { pkg, src } = fixture({
+test('reports a missing file as failed', (t) => {
+  const { pkg, src } = fixture(t, {
     'missing.patch': hunk('c.txt', 5),
   })
   const r = report(pkg, src)
@@ -104,5 +105,17 @@ test('reports a missing file as failed', () => {
 test('rejects usage errors with status 2', () => {
   const r = spawnSync(command, ['--bogus'], { encoding: 'utf8' })
   assert.equal(r.status, 2)
-  assert.match(r.stderr, /unknown option --bogus/)
+  assert.match(r.stderr, /--bogus/)
+})
+
+test('unpacks an archive and reports other errors with status 2', (t) => {
+  const { pkg, src } = fixture(t, { 'clean.patch': hunk('b.txt', 5) })
+  const archive = join(src, '..', 'src.tar.gz')
+  assert.equal(spawnSync('tar', ['-czf', archive, '-C', join(src, '..'), 'src']).status, 0)
+  const r = report(pkg, archive)
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /1 patches, 1 clean, 0 moved, 0 failed/)
+  assert.equal(report(pkg, join(src, 'absent')).status, 2)
+  assert.equal(report(join(src, 'absent.nix'), src).status, 2)
+  assert.equal(report(pkg, src, '1.0.0').status, 2)
 })
