@@ -166,7 +166,6 @@
             dev-bin = self'.packages.dev-bin.tests.install;
             drive-writes = self'.packages.drive-writes.tests.drives;
             target-sweep = self'.packages.target-sweep.tests.sweep;
-            sbox-tools = self'.packages.sbox-tools.tests.cache;
             nix-health = self'.packages.nix-health.tests.sweep;
             game-stream = self'.packages.game-stream.tests.unit;
             betterleaks-allowlist = self'.packages.betterleaks-push-gate.tests.allowlist;
@@ -239,6 +238,7 @@
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
             game-latency-check = self'.packages.game-latency-check.tests.unit;
+            sbox-tools = self'.packages.sbox-tools.tests.cache;
             basalt-a3b = self'.packages.basalt-a3b.tests.profile;
             basalt-a3b-ffmpeg = self'.packages.basalt-a3b.tests.ffmpeg;
             basalt-a3b-media = self'.packages.basalt-a3b.tests.media;
