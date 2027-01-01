@@ -1,37 +1,43 @@
 {
   bash,
+  blood-kit,
   coreutils,
   findutils,
   git,
-  jq,
   nodejs-slim,
+  orca-json,
   runCommand,
-  writeShellApplication,
 }:
 
-writeShellApplication {
-  name = "target-sweep";
+let
   runtimeInputs = [
     coreutils
     findutils
-    jq
+    orca-json
   ];
-  text = builtins.readFile ./target-sweep.sh;
-  passthru.tests.sweep =
-    runCommand "target-sweep-tests"
-      {
-        nativeBuildInputs = [
-          coreutils
-          findutils
-          git
-          jq
-          nodejs-slim
-        ];
-      }
-      ''
-        ulimit -v 4194304
-        TEST_BASH=${bash}/bin/bash node ${./test.mjs} ${./target-sweep.sh}
-        touch "$out"
-      '';
-  meta.description = "Remove Cargo target directories of Orca worktrees idle for two weeks";
-}
+  target-sweep = blood-kit.buildTool {
+    pname = "target-sweep";
+    directory = ./.;
+    description = "Remove Cargo target directories of Orca worktrees idle for two weeks";
+    inherit runtimeInputs;
+  };
+in
+target-sweep.overrideAttrs (old: {
+  passthru.tests = old.passthru.tests // {
+    # The unwrapped program, so the tests can put their own du and Orca first on PATH.
+    sweep =
+      runCommand "target-sweep-tests"
+        {
+          nativeBuildInputs = runtimeInputs ++ [
+            bash
+            git
+            nodejs-slim
+          ];
+        }
+        ''
+          ulimit -v 4194304
+          TEST_BASH=${bash}/bin/bash node ${./test.mjs} ${target-sweep}/bin/.target-sweep-wrapped
+          touch "$out"
+        '';
+  };
+})

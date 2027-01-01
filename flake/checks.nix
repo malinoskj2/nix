@@ -174,6 +174,7 @@
             dev-bin = self'.packages.dev-bin.tests.install;
             drive-writes = self'.packages.drive-writes.tests.drives;
             target-sweep = self'.packages.target-sweep.tests.sweep;
+            target-sweep-unit = self'.packages.target-sweep.tests.unit;
             nix-health = self'.packages.nix-health.tests.sweep;
             game-stream = self'.packages.game-stream.tests.unit;
             betterleaks-allowlist = self'.packages.betterleaks-push-gate.tests.allowlist;

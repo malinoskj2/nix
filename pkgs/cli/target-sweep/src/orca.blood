@@ -1,0 +1,148 @@
+namespace sweep
+
+/// One reply each of `repo list` and `worktree ps`, checked to be complete.
+pub struct Orca { repositories: Vec<str>, worktrees: Vec<std.json.Value> }
+
+/// Orca is often not up yet when the timer catches up after boot.
+fn wait_for_orca() -> Orca
+    needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let wait = seconds_from("TARGET_SWEEP_ORCA_WAIT", 300)?
+    let retry = seconds_from("TARGET_SWEEP_ORCA_RETRY", 15)?
+    let started = std.time.Timer.start()
+    loop {
+        match try read_replies() {
+            .Ok(replies) => return checked(replies)?,
+            .Err(failure) => std.sys.Stdio.eprintln("$TOOL: ${failure.message}"),
+        }
+        if started.elapsed_ms() / 1000 + retry > wait {
+            fail not_yet("cannot read Orca after $wait s; nothing removed")
+        }
+        std.time.sleep(std.time.seconds(retry.to_i64()))
+    }
+}
+
+priv fn seconds_from(name: str, fallback: u64) -> u64 needs { std.sys.Env } fails { kit.Failed } {
+    let .Some(text) = std.sys.Env.var_non_empty(name) else { return fallback }
+    let seconds: Option<u64> = try std.num.parse_u64(text)
+    let .Some(n) = seconds else { fail kit.failed("$name must be a whole number of seconds, not '$text'; nothing removed") }
+    if n > 86_400 { fail kit.failed("$name must be at most 86400 seconds; nothing removed") }
+    n
+}
+
+priv struct Replies { repositories: std.json.Value, worktrees: std.json.Value }
+
+priv fn read_replies() -> Replies needs { std.sys.Process } fails { kit.Failed } {
+    Replies {
+        repositories: accepted("repo list", kit.orca_reply(["repo", "list"], 60)?)?,
+        worktrees: accepted("worktree ps", kit.orca_reply(["worktree", "ps", "--limit", "1000"], 120)?)?,
+    }
+}
+
+priv fn accepted(command: str, reply: kit.OrcaReply) -> std.json.Value fails { kit.Failed } {
+    if !reply.ok {
+        let reason = if reply.error is .Some(error) { error.message.clone() } else { "no reason given" }
+        fail kit.failed("orca $command was refused: $reason")
+    }
+    reply.result.clone()
+}
+
+priv fn checked(replies: Replies) -> Orca fails { kit.Failed } {
+    if (replies.worktrees.get_view("truncated") is .Some(cut)) && !is_falsy(cut) {
+        fail kit.failed("orca worktree ps was truncated; nothing removed")
+    }
+    let .Some(rows) = items(replies.worktrees, "worktrees") else {
+        fail kit.failed("orca worktree ps reply is malformed; nothing removed")
+    }
+    for row in rows {
+        if !is_complete(row) { fail kit.failed("orca worktree ps reply is malformed; nothing removed") }
+    }
+    let .Some(listed) = items(replies.repositories, "repos") else {
+        fail kit.failed("orca repo list reply is malformed; nothing removed")
+    }
+    let repositories: Vec<str> = []
+    for repo in listed {
+        if text_of(repo, "kind") != .Some("git") { continue }
+        let .Some(path) = text_of(repo, "path") else { fail kit.failed("orca repo list reply is malformed; nothing removed") }
+        repositories.push(path)
+    }
+    Orca { repositories, worktrees: rows }
+}
+
+/// Whether the row names its worktree and every time in it is a number or absent.
+priv fn is_complete(row: std.json.Value) -> bool {
+    if text_of(row, "path").is_none() || !is_time(row, "lastActivityAt") { return false }
+    let .Some(agents) = row.get_view("agents") else { return true }
+    if agents.is_null() { return true }
+    if !agents.is_array() { return false }
+    for i in 0..agents.len() {
+        let .Some(agent) = agents.at_view(i) else { return false }
+        if !agent.is_object() || !is_time(agent, "updatedAt") { return false }
+    }
+    true
+}
+
+priv fn is_time(row: std.json.Value, key: str) -> bool {
+    let .Some(time) = row.get_view(key) else { return true }
+    time.is_null() || time.is_number()
+}
+
+priv fn is_falsy(value: std.json.Value) -> bool { value.is_null() || value.as_bool() == .Some(false) }
+
+fn text_of(row: std.json.Value, key: str) -> Option<str> {
+    let .Some(value) = row.get_view(key) else { return .None }
+    value.as_str()
+}
+
+fn items(parent: std.json.Value, key: str) -> Option<Vec<std.json.Value>> {
+    let .Some(list) = parent.get_view(key) else { return .None }
+    if !list.is_array() { return .None }
+    let found: Vec<std.json.Value> = []
+    for i in 0..list.len() { if list.at_view(i) is .Some(item) { found.push(item.to_owned()) } }
+    .Some(found)
+}
+
+/// Why Orca counts the worktree as active, or `.None`. A worktree it doesn't list is active: its
+/// activity can't be established. An agent's state alone doesn't count: an interrupted or
+/// unreleased agent keeps a state other than done long after anything ran there.
+fn orca_reason(orca: Orca, path: str, cutoff: i64) -> Option<str> {
+    for row in orca.worktrees {
+        if text_of(row, "path") != .Some(path.clone()) { continue }
+        let .Ok(shown) = (try read_row(row)) else { return .Some("cannot read Orca row") }
+        return shown.reason(cutoff.to_f64())
+    }
+    .Some("not listed by Orca")
+}
+
+@derive(std.Json)
+priv struct Agent {
+    state: Option<str> = .None
+    hasLivePty: Option<bool> = .None
+    updatedAt: Option<f64> = .None
+}
+
+@derive(std.Json)
+priv struct Row {
+    isMainWorktree: Option<bool> = .None
+    botHome: Option<bool> = .None
+    liveTerminalCount: Option<f64> = .None
+    terminalVerdict: Option<str> = .None
+    lastActivityAt: Option<f64> = .None
+    agents: Option<Vec<Agent>> = .None
+}
+
+priv fn read_row(row: std.json.Value) -> Row fails { std.json.Bad } { std.json.decode<Row>(row.encode())? }
+
+priv fn Row.reason(row: Row, cutoff: f64) -> Option<str> {
+    if row.isMainWorktree == .Some(true) || row.botHome == .Some(true) { return .Some("main checkout or bot home") }
+    if (row.liveTerminalCount ?? 0.0) > 0.0 || row.terminalVerdict == .Some("live") { return .Some("live terminal") }
+    if row.terminalVerdict == .Some("unverifiable") { return .Some("terminals unverifiable") }
+    for agent in row.agents ?? [] {
+        if agent.hasLivePty == .Some(true) { return .Some("live agent") }
+        if agent.state != .Some("done") && agent.updatedAt.is_none() { return .Some("agent with unknown activity") }
+        if (agent.updatedAt ?? 0.0) / 1000.0 >= cutoff { return .Some("recent agent activity") }
+    }
+    if (row.lastActivityAt ?? 0.0) / 1000.0 >= cutoff { return .Some("Orca activity") }
+    .None
+}

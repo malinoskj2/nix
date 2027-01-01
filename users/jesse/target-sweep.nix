@@ -13,7 +13,7 @@
     Service = {
       Type = "oneshot";
       Environment = "ORCA_CLI_COMMAND=${config.home.profileDirectory}/bin/orca-ide";
-      ExecStart = "${pkgs.target-sweep}/bin/target-sweep";
+      ExecStart = "${pkgs.target-sweep}/bin/target-sweep --yes";
       Restart = "on-failure";
       RestartSec = "30min";
       RestartPreventExitStatus = "1 2";
