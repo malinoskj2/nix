@@ -1,0 +1,144 @@
+namespace latency
+
+/// The physical Hyprland session under test, as `hyprctl instances` describes it.
+struct Session {
+    instance: std.json.Value
+    signature: str
+    pid: u64
+    bus: str
+}
+
+@derive(Eq)
+enum Target { AnySteamGame, App(str), Pid(u64) }
+
+fn Session.hyprctl(s: Session, words: Vec<str>) -> Option<std.json.Value> needs { std.sys.Process } {
+    hyprctl(s.signature, words)
+}
+
+fn hyprctl(signature: str, words: Vec<str>) -> Option<std.json.Value> needs { std.sys.Process } {
+    let argv: Vec<str> = ["hyprctl", "-i", signature.clone(), "-j"]
+    for word in words { argv.push(word.clone()) }
+    probe_json(argv)
+}
+
+/// A call on the session's user bus that never starts the service it asks.
+fn Session.bus_call(s: Session, words: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let argv: Vec<str> = [
+        "env",
+        "DBUS_SESSION_BUS_ADDRESS=${s.bus}",
+        "busctl",
+        "--user",
+        "--auto-start=no",
+        "call",
+    ]
+    for word in words { argv.push(word.clone()) }
+    probe(argv)
+}
+
+fn Session.gamemode(s: Session, words: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let call: Vec<str> = [
+        "com.feralinteractive.GameMode",
+        "/com/feralinteractive/GameMode",
+        "com.feralinteractive.GameMode",
+    ]
+    for word in words { call.push(word.clone()) }
+    s.bus_call(call)
+}
+
+fn open_session(wanted: str) -> Session needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let instance = choose_instance(wanted)?
+    let pid = number_at(instance, "pid") ?? 0
+    let bus = user_bus(pid)?
+    Session { signature: text_at(instance, "instance"), pid, bus, instance: move instance }
+}
+
+fn choose_instance(wanted: str) -> std.json.Value needs { std.sys.Process } fails { kit.Failed } {
+    let .Some(text) = probe(["hyprctl", "instances", "-j"]) else {
+        fail kit.failed("Cannot list Hyprland instances")
+    }
+    let .Some(instances) = list_of(text) else { fail kit.failed("Unsupported Hyprland instance response") }
+    let physical: Vec<std.json.Value> = []
+    for instance in move instances {
+        let signature = text_at(instance, "instance")
+        if !wanted.is_empty() && signature != wanted { continue }
+        if hyprctl(signature, ["monitors"]) is .Some(monitors) && has_physical_output(monitors) {
+            physical.push(instance)
+        }
+    }
+    let count = physical.len()
+    if (try physical.pop()).ok() is .Some(instance) && count == 1 {
+        instance
+    } else {
+        fail kit.failed(
+            "Found $count matching physical sessions. Use --instance with an exact signature; nested/headless sessions are excluded."
+        )
+    }
+}
+
+fn has_physical_output(monitors: std.json.Value) -> bool {
+    for monitor in elements(monitors) {
+        if flag_at(monitor, "disabled") is .Some(true) { continue }
+        let name = text_at(monitor, "name")
+        for connector in ["DP-", "HDMI-A-", "eDP-", "DVI-D-", "DVI-I-", "VGA-", "LVDS-"] {
+            if suffix(name, connector) is .Some(number) && is_number(number) { return true }
+        }
+    }
+    false
+}
+
+fn user_bus(compositor: u64) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let .Some(uid) = status_field(read_or_empty("/proc/$compositor/status"), "Uid") else {
+        fail kit.failed("Cannot inspect the physical compositor process")
+    }
+    if status_field(read_or_empty("/proc/self/status"), "Uid") != .Some(uid.clone()) {
+        fail kit.failed("Run this as the physical desktop user")
+    }
+    let variables = environment(compositor) ?? []
+    if variable(variables, "DBUS_SESSION_BUS_ADDRESS") is .Some(address) { return address }
+    "unix:path=${variable(variables, "XDG_RUNTIME_DIR") ?? "/run/user/$uid"}/bus"
+}
+
+struct Game {
+    window: std.json.Value
+    pid: u64
+    app: Option<str>
+    start: Option<str> = .None
+}
+
+fn select_games(clients: std.json.Value, target: Target) -> Vec<Game> {
+    let games: Vec<Game> = []
+    for window in elements(clients) {
+        let pid = number_at(window, "pid") ?? 0
+        if pid == 0 || flag_at(window, "mapped") is .Some(false) || flag_at(window, "hidden") is .Some(true) {
+            continue
+        }
+        let app = steam_app(window)
+        let selected = match target {
+            .AnySteamGame => app.is_some(),
+            .App(id) => app == .Some(id.clone()),
+            .Pid(wanted) => pid == wanted,
+        }
+        if selected { games.push(Game { window: window.clone(), pid, app }) }
+    }
+    games
+}
+
+fn steam_app(window: std.json.Value) -> Option<str> {
+    for key in ["class", "initialClass"] {
+        if suffix(text_at(window, key), "steam_app_") is .Some(id) && is_positive(id) { return .Some(id) }
+    }
+    .None
+}
+
+fn Game.describe(game: Game) -> std.json.Value {
+    let described = std.json.object()
+    for key in [
+        "address", "pid", "class", "initialClass", "title", "monitor", "workspace", "fullscreen",
+        "xwayland", "size", "at", "contentType", "tearingHint",
+    ] {
+        described.push(key, at_or_null(game.window, key))
+    }
+    described.push("app_id", to_value(game.app))
+    described.push("process_start", .Str(game.start.clone() ?? ""))
+    described.finish()
+}

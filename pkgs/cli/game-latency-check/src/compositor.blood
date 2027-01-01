@@ -1,0 +1,75 @@
+namespace latency
+
+const OPTIONS: [str; 9] = [
+    "general:allow_tearing", "render:direct_scanout", "cursor:no_hardware_cursors",
+    "cursor:no_break_fs_vrr", "input:accel_profile", "input:force_no_accel", "input:sensitivity",
+    "input:follow_mouse", "misc:vrr",
+]
+
+fn report_compositor(mut checks: Checks, session: Session) needs { std.sys.Fs, std.sys.Process } {
+    checks.probe("Hyprland build", ["hyprctl", "-i", session.signature.clone(), "version"])
+    checks.add(.Info, "Running compositor executable", link_target("/proc/${session.pid}/exe"))
+    for option in OPTIONS {
+        if session.hyprctl(["getoption", option.clone()]) is .Some(value) && has_option_value(value) {
+            checks.add_value(.Info, option, value)
+        } else {
+            checks.add(.Unknown, option, "Unsupported option or inaccessible instance")
+        }
+    }
+    for query in ["devices", "layers"] {
+        if session.hyprctl([query.clone()]) is .Some(value) && !value.is_null() && !(value.as_bool() is .Some(false)) {
+            checks.add_value(.Info, query, value)
+        } else {
+            checks.add(.Unknown, query, "Query unavailable")
+        }
+    }
+    checks.add(.Unknown, "Effective mouse overrides", "Global settings and device defaultSpeed do not establish effective per-device acceleration/sensitivity; review the mouse rules")
+}
+
+fn has_option_value(value: std.json.Value) -> bool {
+    for key in ["int", "bool", "str", "float"] { if value.get_view(key).is_some() { return true } }
+    false
+}
+
+/// A program's whole output as one check.
+fn Checks.probe(mut checks: Checks, check: str, argv: Vec<str>) needs { std.sys.Process } {
+    match probe(argv) {
+        .Some(output) => checks.add(.Info, check, if output.is_empty() { "No output" } else { output }),
+        .None => checks.add(.Unknown, check, "Unavailable, insufficient permissions or timed out"),
+    }
+}
+
+fn report_xwayland(mut checks: Checks, session: Session, games: [Game]) needs { std.sys.Fs, std.sys.Process } {
+    let used = false
+    for game in games { if flag_at(game.window, "xwayland") is .Some(true) { used = true } }
+    if !used { return }
+    let .Some(display) = xwayland_display(session.pid) else {
+        checks.add(.Unknown, "XWayland primary output", "Cannot identify this compositor's XWayland display; inherited DISPLAY is not trusted")
+        return
+    }
+    let authority = variable(environment(session.pid) ?? [], "XAUTHORITY") ?? ""
+    let query: Vec<str> = ["env", "DISPLAY=$display", "XAUTHORITY=$authority", "xrandr", "--listmonitors"]
+    let .Some(output) = probe(query) else {
+        checks.add(.Unknown, "XWayland primary output", "X display query unavailable")
+        return
+    }
+    let primary = false
+    for line in output.lines() {
+        let words = std.text.split_whitespace(line)
+        if words.len() > 1 && words[1].contains("*") { primary = true }
+    }
+    checks.add(if primary { .Info } else { .Warn }, "XWayland primary output", output)
+    checks.add(.Info, "Wine display selection", "An unset/unexpected XWayland primary can affect cached resolution. Outer window size does not prove the inner render surface fills it.")
+}
+
+fn xwayland_display(compositor: u64) -> Option<str> needs { std.sys.Fs } {
+    for child in std.text.split_whitespace(read_or_empty("/proc/$compositor/task/$compositor/children")) {
+        if read_or_empty("/proc/$child/comm") != "Xwayland" { continue }
+        let display: Option<str> = .None
+        for argument in read_or_empty("/proc/$child/cmdline").split("\0") {
+            if suffix(argument, ":") is .Some(number) && is_number(number) { display = .Some(argument.clone()) }
+        }
+        if display.is_some() { return display }
+    }
+    .None
+}

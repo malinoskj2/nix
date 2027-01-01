@@ -91,7 +91,7 @@ of AION's `GameThread` process. The host Nix daemon retained `0-31`.
 
 ## Running the diagnostic
 
-`game-latency-check` is a Bash script with `jq` and standard Linux diagnostic
+`game-latency-check` is a Blood program that runs standard Linux diagnostic
 tools, installed on `home` by `hosts/home/gaming.nix` after Nix
 activation. It discovers mapped `steam_app_<id>` windows on the physical Hyprland
 session; it excludes nested/headless sessions and requires explicit selection
@@ -104,7 +104,7 @@ game-latency-check 730 --delay 5            # CS2; return to gameplay before sam
 game-latency-check steam_app_3393110        # select AION by its Steam class
 game-latency-check --pid 12345 --seconds 10 # native/custom-class game window PID
 game-latency-check 730 --delay 5 --json      # structured findings and samples
-nix run .#game-latency-check -- --help      # use the package before activation
+nix run '.#game-latency-check' -- --help    # use the package before activation
 ```
 
 The default presentation sample lasts about five seconds; `--seconds` accepts
@@ -122,10 +122,12 @@ mouse USB intervals/power, DRM capabilities and an optional NVIDIA snapshot.
 `OK`, `WARN`, `INFO` and `UNKNOWN` distinguish observed state from unavailable
 evidence. A background or obscured game cannot receive a successful gameplay
 presentation check; another window's scanout is not attributed to it. Warnings
-need context and do not cause a nonzero exit status. Exit 2 means the diagnostic
-could not select a session/game or encountered an operational error.
+need context and do not cause a nonzero exit status. Exit 1 means the diagnostic
+could not select a session or game, or a query it depends on failed. Exit 2 means
+it refused the command line. With `--json` either prints
+`{"error": {"kind", "message"}}` on stdout.
 
-The script uses read-only queries and does not activate GameMode, change policy,
+The diagnostic uses read-only queries and does not activate GameMode, change policy,
 capture screens, read mouse events, or stop a game. It prints only selected
 process environment keys and names/paths for ancestors, not full command lines
 or environments. In-game VSync/Reflex/frame generation/caps, effective mouse

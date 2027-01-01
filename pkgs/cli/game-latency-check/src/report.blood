@@ -1,0 +1,52 @@
+namespace latency
+
+const LIMITATIONS: [str; 4] = [
+    "In-game VSync, Reflex, frame generation, FPS caps and raw/relative input require game-specific verification.",
+    "Effective mouse overrides, Wine child render geometry and measured input delivery are not established by these checks.",
+    "GameMode registration does not prove every optimisation succeeded; exit-time cleanup/restoration is not exercised.",
+    "GPU clocks/utilisation and USB intervals are snapshots/specifications, not frame-time or click-to-photon measurements. These checks do not prove zero added latency.",
+]
+
+@derive(std.Json)
+struct GameReport {
+    window: std.json.Value
+    app_id: Option<str>
+    checks: Vec<Check>
+    samples: Vec<std.json.Value>
+}
+
+@derive(std.Json)
+struct Report {
+    instance: std.json.Value
+    games: Vec<GameReport>
+    compositor: Vec<Check>
+    system: Vec<Check>
+    limitations: Vec<str>
+}
+
+fn Report.as_text(report: Report) -> str {
+    let out = ""
+    for game in report.games {
+        out.push("\nGame ${game.app_id.clone() ?? "(PID selection)"} — PID ${at_or_null(game.window, "pid").encode()} — ${at_or_null(game.window, "title").encode()}\n")
+        out.push("  Window: ${game.window.encode()}\n")
+        push_checks(mut out, game.checks)
+        out.push("  Latest presentation: ${game.samples[game.samples.len() - 1].encode()}\n")
+    }
+    out.push("\nCompositor\n")
+    push_checks(mut out, report.compositor)
+    out.push("\nLinux, GameMode and mouse\n")
+    push_checks(mut out, report.system)
+    out.push("\nStill requires verification\n")
+    for limitation in report.limitations { out.push("  - $limitation\n") }
+    out
+}
+
+fn push_checks(mut out: str, checks: [Check]) {
+    for check in checks {
+        let detail = match check.detail {
+            .Str(text) => text.clone(),
+            other => other.encode(),
+        }
+        out.push("  [${text_at(to_value(check), "status")}] ${check.check}: $detail\n")
+    }
+}

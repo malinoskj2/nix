@@ -238,6 +238,7 @@
           // lib.optionalAttrs (system == "x86_64-linux") {
             blood = self'.packages.blood.tests.program;
             blood-kit = self'.packages.blood-kit;
+            game-latency-check = self'.packages.game-latency-check.tests.unit;
             basalt-a3b = self'.packages.basalt-a3b.tests.profile;
             basalt-a3b-ffmpeg = self'.packages.basalt-a3b.tests.ffmpeg;
             basalt-a3b-media = self'.packages.basalt-a3b.tests.media;

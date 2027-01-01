@@ -1,0 +1,185 @@
+namespace latency
+
+/// What one query says about one game window. A query that failed has only an error.
+fn sample_window(session_reply: Option<Reply>, game: Game, now: std.time.Timestamp) -> std.json.Value {
+    let .Some(reply) = session_reply else { return error_sample("Presentation query unavailable or timed out") }
+    if !(reply.clients.is_array() && reply.monitors.is_array() && reply.active.is_object()) {
+        return error_sample("Unsupported presentation response")
+    }
+    let address = address_at(game.window, "address")
+    let out = std.json.object()
+    out.push("time", timestamp(now))
+    let window = find(reply.clients) { w =>
+        address_at(w, "address") == address && number_at(w, "pid") == .Some(game.pid)
+    }
+    let monitor: Option<std.json.Value> = match window {
+        .Some(w) => find(reply.monitors) { m => at_or_null(m, "id") == at_or_null(w, "monitor") },
+        .None => .None,
+    }
+    let (.Some(w), .Some(m)) = (window, monitor) else {
+        out.push("error", .Str("Window exited, changed identity or lost its output"))
+        return out.finish()
+    }
+
+    let workspace = at_or_null(at_or_null(w, "workspace"), "id")
+    let shown = at_or_null(at_or_null(m, "activeWorkspace"), "id")
+    let has_workspace = !workspace.is_null() && !shown.is_null()
+    let visible: Option<bool> = if has_workspace {
+        .Some(workspace == shown || workspace == at_or_null(at_or_null(m, "specialWorkspace"), "id"))
+    } else { .None }
+    let focused: Option<bool> = if at_or_null(reply.active, "address").is_null() { .None } else {
+        .Some(address_at(reply.active, "address") == address)
+    }
+    out.push("output", at_or_null(m, "name"))
+    out.push("focused", to_value(focused))
+    out.push("workspace_visible", to_value(visible))
+    out.push("fullscreen", at_or_null(w, "fullscreen"))
+    for key in ["tearingBlockedBy", "directScanoutBlockedBy", "solitaryBlockedBy", "hardwareCursorsInUse", "vrr"] {
+        out.push(key, at_or_null(m, key))
+    }
+    let mode = std.json.object()
+    for key in ["width", "height", "refreshRate", "scale", "transform", "dpmsStatus"] {
+        mode.push(key, at_or_null(m, key))
+    }
+    out.push("mode", mode.finish())
+    out.push("tearing", attribute(visible, tears(m, address)))
+    out.push("scanout", attribute(visible, scans_out(m, address)))
+    out.finish()
+}
+
+fn tears(monitor: std.json.Value, address: str) -> Option<bool> {
+    if monitor.get_view("activelyTearing").is_none() || monitor.get_view("solitary").is_none() { return .None }
+    .Some(flag_at(monitor, "activelyTearing") is .Some(true) && address_at(monitor, "solitary") == address)
+}
+
+fn scans_out(monitor: std.json.Value, address: str) -> Option<bool> {
+    if monitor.get_view("directScanoutTo").is_none() { return .None }
+    .Some(address_at(monitor, "directScanoutTo") == address)
+}
+
+/// What the output reports about this window: never true of a hidden workspace, and unknown when
+/// neither the workspace nor the output is known.
+fn attribute(visible: Option<bool>, reported: Option<bool>) -> std.json.Value {
+    match visible {
+        .Some(false) => .Bool(false),
+        .Some(true) => to_value(reported),
+        .None => .Null,
+    }
+}
+
+struct Reply { clients: std.json.Value, monitors: std.json.Value, active: std.json.Value }
+
+fn ask_presentation(session: Session) -> Option<Reply> needs { std.sys.Process } {
+    let .Some(monitors) = session.hyprctl(["monitors"]) else { return .None }
+    let .Some(active) = session.hyprctl(["activewindow"]) else { return .None }
+    let .Some(clients) = session.hyprctl(["clients"]) else { return .None }
+    .Some(Reply { clients, monitors, active })
+}
+
+/// Samples every game once a second for `seconds`, one list of samples a game.
+fn sample_presentation(session: Session, games: [Game], seconds: u64) -> Vec<Vec<std.json.Value>>
+    needs { std.sys.Clock, std.sys.Process }
+{
+    let samples: Vec<Vec<std.json.Value>> = [[] for _ in games]
+    let started = std.sys.Clock.now()
+    while true {
+        let reply = ask_presentation(session)
+        for i in 0..games.len() {
+            samples[i].push(sample_window(reply, games[i], std.sys.Clock.wall()))
+        }
+        if (std.sys.Clock.now() - started) / 1_000_000_000 >= seconds - 1 { break }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+    samples
+}
+
+fn summarise_presentation(mut checks: Checks, samples: [std.json.Value]) {
+    let focused = [s.clone() for s in samples if flag_at(s, "focused") is .Some(true) && flag_at(s, "workspace_visible") is .Some(true)]
+    checks.add(.Info, "Gameplay context", "${focused.len()}/${samples.len()} focused, visible observations. Menus, cursor visibility and normal gameplay cannot be distinguished automatically.")
+    let failed = [0u8 for s in samples if s.get_view("error").is_some()].len()
+    if failed > 0 {
+        checks.add(.Unknown, "Sample coverage", "$failed presentation queries/window observations were unavailable")
+    }
+    let in_play = !focused.is_empty()
+    let observed = if in_play { focused } else { samples.to_vec() }
+    check_attribution(mut checks, "Tearing", "tearing", observed, in_play)
+    check_attribution(mut checks, "Direct scanout", "scanout", observed, in_play)
+    for key in ["solitaryBlockedBy", "tearingBlockedBy", "directScanoutBlockedBy"] {
+        let blockers = distinct(observed, key)
+        if blockers.is_empty() {
+            checks.add(.Unknown, key, "Not exported by this build")
+        } else {
+            checks.add_json(.Info, key, blockers)
+        }
+    }
+    if mentions(observed, "directScanoutBlockedBy", "SW") {
+        checks.add(.Info, "Software-cursor/render blocker", "SW does not mean CPU rendering. A visible software cursor can block scanout while compositing still tears; hidden-cursor shooter gameplay can avoid this blocker.")
+    }
+    if mentions(observed, "tearingBlockedBy", "HW_CURSOR") {
+        checks.add(.Info, "Hardware-cursor blocker", "Cursor updates plus tearing are restricted on the inspected display path. Async-flip capability alone does not justify removing guards.")
+    }
+}
+
+fn check_attribution(mut checks: Checks, label: str, key: str, observed: [std.json.Value], in_play: bool) {
+    let known: u64 = 0
+    let active: u64 = 0
+    for sample in observed {
+        if flag_at(sample, key) is .Some(holds) {
+            known += 1
+            if holds { active += 1 }
+        }
+    }
+    let status: Status = if !in_play || known == 0 { .Unknown } else if active == known { .Ok } else { .Warn }
+    checks.add(status, label, "Active for this window in $active/$known attributable observations")
+}
+
+fn distinct(samples: [std.json.Value], key: str) -> Vec<std.json.Value> {
+    let found: Vec<std.json.Value> = []
+    for sample in samples {
+        let value = at_or_null(sample, key)
+        if !value.is_null() && !found.contains(value) { found.push(value) }
+    }
+    found.sort_by { a, b => sort_key(a).cmp(sort_key(b)) }
+    found
+}
+
+/// The encoding without its last byte, so a list sorts before a longer one it begins.
+fn sort_key(v: std.json.Value) -> str {
+    let text = v.encode()
+    text[0..text.len() - 1].clone()
+}
+
+fn mentions(samples: [std.json.Value], key: str, word: str) -> bool {
+    for sample in samples { if at_or_null(sample, key).encode().contains(word) { return true } }
+    false
+}
+
+fn find(values: std.json.Value, matches: std.json.Value -> bool) -> Option<std.json.Value> {
+    for value in elements(values) { if matches(value) { return .Some(value.clone()) } }
+    .None
+}
+
+/// Hyprland writes the same address with and without `0x` and leading zeros.
+fn address_at(v: std.json.Value, key: str) -> str {
+    let raw = match at_or_null(v, key) {
+        .Str(text) => text,
+        other => other.encode(),
+    }
+    let lower = std.text.ascii_lower_str(raw)
+    let digits = suffix(lower, "0x") ?? lower
+    let start: u64 = 0
+    while start < digits.len() && digits.byte(start) == '0' { start += 1 }
+    digits[start..digits.len()].clone()
+}
+
+fn timestamp(t: std.time.Timestamp) -> std.json.Value {
+    let nanos = "${t.ns % 1_000_000_000}"
+    let padded = "${"000000000"[0..9 - nanos.len()]}$nanos"
+    .Number(std.json.Number { text: "${t.ns / 1_000_000_000}.$padded" })
+}
+
+fn error_sample(reason: str) -> std.json.Value {
+    let out = std.json.object()
+    out.push("error", .Str(reason.clone()))
+    out.finish()
+}

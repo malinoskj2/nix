@@ -1,0 +1,30 @@
+namespace latency
+
+@derive(Copy, Eq, std.Json)
+@std.Json(rename_all: "UPPERCASE")
+pub enum Status { Ok, Warn, Info, Unknown }
+
+@derive(std.Json)
+pub struct Check {
+    pub status: Status
+    pub check: str
+    pub detail: std.json.Value
+}
+
+pub struct Checks { pub list: Vec<Check> = [] }
+
+pub fn Checks.add(mut checks: Checks, status: Status, check: str, detail: str) {
+    checks.add_value(status, check, .Str(detail.clone()))
+}
+
+pub fn Checks.add_json<T: std.Json>(mut checks: Checks, status: Status, check: str, detail: T) {
+    checks.add_value(status, check, to_value(detail))
+}
+
+fn Checks.add_value(mut checks: Checks, status: Status, check: str, move detail: std.json.Value) {
+    checks.list.push(Check { status, check: check.clone(), detail })
+}
+
+pub fn to_value<T: std.Json>(x: T) -> std.json.Value {
+    std.json.Value.parse(std.json.encode(x)) ?? std.json.Value.Null
+}

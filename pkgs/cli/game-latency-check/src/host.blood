@@ -1,0 +1,97 @@
+namespace latency
+
+const PROBE_SECONDS: u64 = 3
+
+fn probe(argv: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    let output: Option<str> = try kit.capture(argv, PROBE_SECONDS)
+    output.map { move text => without_newlines(text) }
+}
+
+/// A probe's JSON answer, null when it answered with something else.
+fn probe_json(argv: Vec<str>) -> Option<std.json.Value> needs { std.sys.Process } {
+    probe(argv).map { move text => std.json.Value.parse(text) ?? std.json.Value.Null }
+}
+
+fn without_newlines(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '\n' { end -= 1 }
+    text[0..end].clone()
+}
+
+fn read(path: str) -> Option<str> needs { std.sys.Fs } {
+    let bytes: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    bytes.map { move raw => without_newlines(std.text.from_utf8_lossy(raw)) }
+}
+
+fn read_or_empty(path: str) -> str needs { std.sys.Fs } { read(path) ?? "" }
+
+fn link_target(path: str) -> str needs { std.sys.Fs } { std.sys.Fs.read_link(path) ?? "" }
+
+fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// The paths in `dir` named `prefix` and a number, such as `cpu0`.
+fn numbered(dir: str, prefix: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    for entry in std.sys.Fs.list(dir) ?? [] {
+        let .Some(number) = suffix(entry.name, prefix) else { continue }
+        if is_number(number) { found.push("$dir/${entry.name}") }
+    }
+    found
+}
+
+fn suffix(text: str, prefix: str) -> Option<str> { try std.text.strip_prefix(text, prefix) }
+
+fn is_number(text: str) -> bool {
+    if text.is_empty() { return false }
+    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
+    true
+}
+
+fn is_positive(text: str) -> bool { is_number(text) && !text.starts_with("0") }
+
+fn base_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// The value of a `Name:  value` line in `/proc/PID/status`.
+fn status_field(status: str, name: str) -> Option<str> {
+    for line in status.lines() {
+        if suffix(line, "$name:") is .Some(value) {
+            let words = std.text.split_whitespace(value)
+            return words.get_cloned(0)
+        }
+    }
+    .None
+}
+
+fn environment(pid: u64) -> Option<Vec<(str, str)>> needs { std.sys.Fs } {
+    let .Some(text) = read("/proc/$pid/environ") else { return .None }
+    let entries: Vec<(str, str)> = []
+    for entry in text.split("\0") {
+        if (try std.text.split_once(entry, "=")).ok() is .Some(pair) {
+            entries.push((pair.before.clone(), pair.after.clone()))
+        }
+    }
+    .Some(entries)
+}
+
+/// A variable's value, or `.None` when it is unset or empty.
+fn variable(entries: [(str, str)], name: str) -> Option<str> {
+    for entry in entries {
+        if entry.0 == name && !entry.1.is_empty() { return .Some(entry.1.clone()) }
+    }
+    .None
+}
+
+/// When a process started, which tells it from a later one with the same PID.
+fn process_start(pid: u64) -> Option<str> needs { std.sys.Fs } {
+    let .Some(stat) = read("/proc/$pid/stat") else { return .None }
+    let after_name = stat.split(") ")
+    std.text.split_whitespace(after_name[after_name.len() - 1]).get_cloned(19)
+}
+
+fn one_of(text: str, words: [str]) -> bool {
+    for word in words { if word == text { return true } }
+    false
+}

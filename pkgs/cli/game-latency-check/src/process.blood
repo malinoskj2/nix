@@ -1,0 +1,218 @@
+namespace latency
+
+const THREAD_LIMIT: u64 = 4096
+const ANCESTRY_LIMIT: u64 = 12
+
+const REPORTED_VARIABLES: [str; 13] = [
+    "SteamAppId", "SteamGameId", "LD_PRELOAD", "DXVK_FRAME_RATE", "__GL_SYNC_TO_VBLANK",
+    "__GL_MaxFramesAllowed", "__GL_VRR_ALLOWED", "vblank_mode", "PROTON_ENABLE_WAYLAND",
+    "SDL_VIDEODRIVER", "MANGOHUD", "ENABLE_GAMESCOPE_WSI", "GAMESCOPE_WAYLAND_DISPLAY",
+]
+
+fn report_process(mut checks: Checks, session: Session, game: Game, topology: [Cache])
+    needs { std.sys.Fs, std.sys.Process }
+{
+    if game.start.is_none() || process_start(game.pid) != game.start {
+        checks.add(.Unknown, "Process", "Exited, PID reused or /proc inaccessible")
+        return
+    }
+    checks.add(.Info, "Executable", link_target("/proc/${game.pid}/exe"))
+    report_gamemode_client(mut checks, session, game.pid)
+    report_environment(mut checks, game.pid)
+    report_ancestry(mut checks, game.pid)
+    report_threads(mut checks, game.pid, topology)
+    if process_start(game.pid) != game.start {
+        checks.add(.Unknown, "Process identity changed", "Discard this process snapshot; the game exited or its PID was reused")
+    }
+}
+
+fn report_gamemode_client(mut checks: Checks, session: Session, pid: u64) needs { std.sys.Fs, std.sys.Process } {
+    let libraries: Vec<str> = []
+    if read("/proc/$pid/maps") is .Some(maps) {
+        for line in maps.lines() {
+            if !(line.contains("/libgamemode.so") || line.contains("/libgamemodeauto.so")) { continue }
+            let words = std.text.split_whitespace(line)
+            let path = words[words.len() - 1]
+            if !libraries.contains(path) { libraries.push(path.clone()) }
+        }
+        libraries.sort()
+        checks.add_json(.Info, "Mapped GameMode libraries", libraries)
+    } else {
+        checks.add(.Unknown, "Mapped GameMode libraries", "/proc maps inaccessible")
+    }
+    let .Some(status) = session.gamemode(["QueryStatus", "i", "$pid"]) else {
+        checks.add(.Unknown, "GameMode registration", "Daemon stopped, bus inaccessible, denied or timed out; this check does not activate it")
+        return
+    }
+    if status == "i 2" {
+        checks.add(.Ok, "GameMode registration", "This PID is directly registered")
+        if !libraries.is_empty() && !std.text.join(libraries, "\n").contains("/libgamemode.so") {
+            checks.add(.Warn, "GameMode companion library", "Auto loader is mapped without libgamemode.so")
+        }
+    } else if status == "i 1" {
+        checks.add(.Warn, "GameMode registration", "Active for another PID; this PID is not registered")
+    } else if status == "i 0" {
+        checks.add(.Warn, "GameMode registration", "Inactive")
+    } else {
+        checks.add(.Unknown, "GameMode registration", "Query failed or returned an unknown status")
+    }
+}
+
+fn report_environment(mut checks: Checks, pid: u64) needs { std.sys.Fs } {
+    let .Some(variables) = environment(pid) else {
+        checks.add(.Unknown, "Launch environment", "/proc environment inaccessible")
+        return
+    }
+    let reported = std.json.object()
+    for entry in variables {
+        let (name, value) = entry
+        if name == "MANGOHUD_CONFIG" {
+            let kept = [part.clone() for part in value.split(",") if part.starts_with("fps_limit=") || part.starts_with("no_display=")]
+            reported.push(name, .Str(std.text.join(kept, ",")))
+        } else if name == "DXVK_CONFIG" {
+            let kept = [part.clone() for part in value.split(";") if sets_max_frame_rate(part)]
+            reported.push(name, .Str(std.text.join(kept, ";")))
+        } else if one_of(name, REPORTED_VARIABLES) {
+            reported.push(name, .Str(value.clone()))
+        }
+    }
+    checks.add_value(.Info, "Selected launch/presentation environment", reported.finish())
+}
+
+fn sets_max_frame_rate(setting: str) -> bool {
+    let parts = setting.split("=")
+    parts.len() > 1 && std.text.trim_end(parts[0]).ends_with("maxFrameRate")
+}
+
+@derive(std.Json)
+struct Ancestor { pid: u64, name: str, executable: str }
+
+fn report_ancestry(mut checks: Checks, game: u64) needs { std.sys.Fs } {
+    let ancestors: Vec<Ancestor> = []
+    let pid = game
+    while ancestors.len() < ANCESTRY_LIMIT {
+        let .Some(status) = read("/proc/$pid/status") else { break }
+        let name = read_or_empty("/proc/$pid/comm")
+        let executable = link_target("/proc/$pid/exe")
+        if name == "gamescope" || executable.contains("gamescope") {
+            checks.add(.Warn, "Gamescope wrapper", "Nested Gamescope remains in the focused presentation path too")
+        }
+        ancestors.push(Ancestor { pid, name, executable })
+        pid = std.num.parse_u64(status_field(status, "PPid") ?? "") ?? 0
+        if pid <= 1 { break }
+    }
+    checks.add_json(.Info, "Launch ancestry", ancestors)
+}
+
+struct Thread { affinity: str, nice: str, scheduler: str, cpu: str, ioprio: str }
+
+@derive(std.Json)
+struct Count { value: str, threads: u64 }
+
+@derive(std.Json)
+struct ThreadSummary {
+    observed_threads: u64
+    inspected_threads: u64
+    affinity: Vec<Count>
+    nice: Vec<Count>
+    scheduler: Vec<Count>
+    cpu: Vec<Count>
+    ioprio: Vec<Count>
+}
+
+fn report_threads(mut checks: Checks, pid: u64, topology: [Cache]) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(listing) = probe(["ps", "-L", "-p", "$pid", "-o", "tid=,ni=,cls=,psr="]) else {
+        checks.add(.Unknown, "Thread scheduling", "Process exited or threads inaccessible")
+        return
+    }
+    let observed: u64 = 0
+    let threads: Vec<Thread> = []
+    for line in listing.lines() {
+        let words = std.text.split_whitespace(line)
+        if words.len() < 4 || !is_number(words[0]) { continue }
+        observed += 1
+        if threads.len() == THREAD_LIMIT { continue }
+        let status = read_or_empty("/proc/$pid/task/${words[0]}/status")
+        let .Some(affinity) = status_field(status, "Cpus_allowed_list") else { continue }
+        threads.push(Thread {
+            affinity,
+            nice: words[1].clone(),
+            scheduler: words[2].clone(),
+            cpu: words[3].clone(),
+            ioprio: probe(["ionice", "-p", words[0].clone()]) ?? "unavailable",
+        })
+    }
+    let summary = ThreadSummary {
+        observed_threads: observed,
+        inspected_threads: threads.len(),
+        affinity: count_by(threads) { t => t.affinity.clone() },
+        nice: count_by(threads) { t => t.nice.clone() },
+        scheduler: count_by(threads) { t => t.scheduler.clone() },
+        cpu: count_by(threads) { t => t.cpu.clone() },
+        ioprio: count_by(threads) { t => t.ioprio.clone() },
+    }
+    if threads.is_empty() {
+        checks.add(.Unknown, "Thread scheduling", "No thread could be inspected")
+    } else {
+        checks.add_json(.Info, "Thread scheduling", summary)
+    }
+    if threads.len() != observed {
+        checks.add(.Unknown, "Thread coverage", "Threads exited, were inaccessible or exceeded the $THREAD_LIMIT-thread inspection limit")
+    }
+    checks.add(.Info, "I/O priority interpretation", "none: prio 0 is unset and derives effective priority from niceness; best-effort: prio 0 is an explicit boost. Affinity includes logical CPUs/SMT threads.")
+    let idle = false
+    for thread in threads {
+        if thread.scheduler == "IDL" || thread.ioprio.starts_with("idle") { idle = true }
+    }
+    if idle { checks.add(.Warn, "Idle-priority threads", "Review whether idle CPU/I/O scheduling is intentional") }
+    report_cache_placement(mut checks, summary, topology)
+}
+
+fn count_by(threads: [Thread], key: Thread -> str) -> Vec<Count> {
+    let counts: Map<str, u64> = Map.new()
+    for thread in threads {
+        let value = key(thread)
+        let seen = counts.lookup(value) ?? 0
+        counts.insert(value, seen + 1)
+    }
+    let values = counts.keys()
+    values.sort()
+    [Count { threads: counts.lookup(value) ?? 0, value: value.clone() } for value in values]
+}
+
+fn report_cache_placement(mut checks: Checks, summary: ThreadSummary, topology: [Cache]) {
+    let largest: u64 = 0
+    let differ = false
+    for cache in topology {
+        if cache.bytes != topology[0].bytes { differ = true }
+        largest = std.num.max(largest, cache.bytes)
+    }
+    if !differ { return }
+    let larger: Vec<u64> = []
+    for cache in topology { if cache.bytes == largest { larger.append_move(cpus(cache.logical_cpus)) } }
+    larger.sort()
+    let excluded: u64 = 0
+    for mask in summary.affinity {
+        let reaches = false
+        for cpu in cpus(mask.value) { if larger.contains(cpu) { reaches = true } }
+        if !reaches { excluded += mask.threads }
+    }
+    let list = std.json.encode(larger)
+    if excluded > 0 {
+        checks.add(.Warn, "Larger L3 cache placement", "$excluded inspected thread masks exclude the larger-cache logical CPUs $list")
+    } else {
+        checks.add(.Info, "Larger L3 cache placement", "Larger-cache logical CPUs: $list. Eligibility does not prove actual V-Cache placement.")
+    }
+}
+
+/// The CPUs in a kernel list such as `0-7,16-23`.
+fn cpus(list: str) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for part in list.split(",") {
+        let ends = part.split("-")
+        let first = std.num.parse_u64(ends[0]) ?? continue
+        let last = std.num.parse_u64(ends[ends.len() - 1]) ?? continue
+        for cpu in first..=last { found.push(cpu) }
+    }
+    found
+}

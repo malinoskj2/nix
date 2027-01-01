@@ -12,7 +12,9 @@ read-only checks that can be automated. With no ID it discovers mapped Steam
 game windows; `--pid PID` selects a native/custom-class window. Use `--delay 5`
 to let the user return to gameplay, `--seconds 10` for a bounded sample and
 `--json` for structured output. `--instance` accepts an exact physical session
-signature. Before activation, run `nix run .#game-latency-check -- <arguments>`.
+signature. Exit 1 means it could not find the session or game, and exit 2 that it
+refused the arguments; with `--json` both print `.error.message` on stdout.
+Before activation, run `nix run '.#game-latency-check' -- <arguments>`.
 
 Use the report to select follow-up checks, not to claim zero latency or silently
 fix warnings. UNKNOWN is missing evidence; a background game's presentation is

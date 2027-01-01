@@ -1,0 +1,100 @@
+namespace latency
+
+const TOOL: str = "game-latency-check"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Read-only Hyprland and Linux latency diagnostics for a running game.\n\nOmit the ID to check every running steam_app_* window. Nothing is focused, captured, tuned, activated or stopped. Checks are observations, not measured input latency. Ctrl-C stops them.",
+    after_help: "Example:\n  game-latency-check 730 --delay 5 --json",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "STEAM_APP_ID", help: "Steam app ID or steam_app_ID window class")
+    app: Option<str>
+    @cli.Command(value_name: "PID", help: "Check this process's window instead, for native or custom-class games")
+    pid: Option<u64>
+    @cli.Command(value_name: "SIGNATURE", help: "Use this physical Hyprland instance")
+    instance: Option<str>
+    @cli.Command(value_name: "SECONDS", default: "5", help: "Sample presentation for 1-60 seconds")
+    seconds: u64
+    @cli.Command(value_name: "SECONDS", default: "0", help: "Wait 0-60 seconds first, so you can return to the game")
+    delay: u64
+    @cli.Command(help: "Print the findings and samples as JSON")
+    json: bool
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    kit.run<Args>(TOOL) { args => try check_games(args) }
+}
+
+fn check_games(args: Args)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let target = target_of(args)?
+    if args.seconds < 1 || args.seconds > 60 { fail kit.usage("--seconds must be 1–60") }
+    if args.delay > 60 { fail kit.usage("--delay must be 0–60") }
+    if args.delay > 0 {
+        std.sys.Stdio.eprintln("Starting in ${args.delay}s; return to gameplay. Ctrl-C stops the check.")
+        std.sys.Clock.sleep(std.time.seconds(args.delay.to_i64()))
+    }
+    let session = open_session(args.instance.clone() ?? "")?
+    let .Some(clients) = session.hyprctl(["clients"]) else { fail kit.failed("Cannot query game windows") }
+    if !clients.is_array() { fail kit.failed("Unsupported game window response") }
+    let games = select_games(clients, target)
+    if games.is_empty() {
+        fail kit.failed("No matching running game window. For native/custom classes, use --pid with the window PID.")
+    }
+    std.sys.Stdio.eprintln("Checking ${games.len()} window(s); sampling for about ${args.seconds}s.")
+    let report = examine(session, move games, args.seconds)
+    if args.json { kit.print_json(report)? } else { kit.print(report.as_text())? }
+}
+
+fn target_of(args: Args) -> Target fails { kit.Failed } {
+    match (args.app.clone(), args.pid) {
+        (.Some(_), .Some(_)) => fail kit.usage("Choose either an app ID or --pid"),
+        (.Some(app), .None) => {
+            let id = suffix(app, "steam_app_") ?? app
+            if !is_positive(id) { fail kit.usage("Use a positive Steam app ID or steam_app_ID") }
+            .App(id)
+        },
+        (.None, .Some(pid)) => {
+            if pid == 0 { fail kit.usage("PID must be positive") }
+            .Pid(pid)
+        },
+        (.None, .None) => .AnySteamGame,
+    }
+}
+
+fn examine(session: Session, move games: Vec<Game>, seconds: u64) -> Report
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process }
+{
+    for game in mut games { game.start = process_start(game.pid) }
+    let swapped = swapped_pages()
+    let samples = sample_presentation(session, games, seconds)
+    let topology = cache_topology()
+    let reports: Vec<GameReport> = []
+    for i in 0..games.len() {
+        let checks = Checks {}
+        summarise_presentation(mut checks, samples[i])
+        report_process(mut checks, session, games[i], topology)
+        reports.push(GameReport {
+            window: games[i].describe(),
+            app_id: games[i].app.clone(),
+            checks: checks.list,
+            samples: samples[i].clone(),
+        })
+    }
+    let compositor = Checks {}
+    report_compositor(mut compositor, session)
+    report_xwayland(mut compositor, session, games)
+    let system = Checks {}
+    report_system(mut system, session, topology)
+    report_activity(mut system, swapped)
+    Report {
+        instance: session.instance.clone(),
+        games: reports,
+        compositor: compositor.list,
+        system: system.list,
+        limitations: [text.clone() for text in LIMITATIONS],
+    }
+}

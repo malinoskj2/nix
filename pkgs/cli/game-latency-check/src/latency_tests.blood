@@ -1,0 +1,229 @@
+namespace latency
+
+const WINDOW: str = r#"{"address":"0xabc","class":"steam_app_730","pid":123,"workspace":{"id":5},"monitor":1,"title":"Fixture game","xwayland":true}"#
+const MONITOR: str = r#"{"id":1,"name":"DP-2","activeWorkspace":{"id":5},"solitary":"abc","directScanoutTo":"abc","activelyTearing":true,"tearingBlockedBy":[],"directScanoutBlockedBy":[]}"#
+const NESTED: str = r#"[{"name":"NESTED-1"}]"#
+
+priv fn json(text: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(text)? }
+
+priv fn sampled(monitor: str, active: str) -> std.json.Value fails { std.json.Bad } {
+    let reply = Reply { clients: json("[$WINDOW]")?, monitors: json("[$monitor]")?, active: json(active)? }
+    let game = Game { window: json(WINDOW)?, pid: 123, app: .Some("730") }
+    sample_window(.Some(reply), game, std.time.Timestamp { ns: 1_500_000_007 })
+}
+
+priv fn status_of(checks: [Check], name: str) -> Option<Status> {
+    for check in checks { if check.check == name { return .Some(check.status) } }
+    .None
+}
+
+test "windows are found by Steam ID or PID" {
+    let clients = json(r#"[
+        {"address":"1","class":"steam_app_730","pid":123},
+        {"address":"2","class":"cs2","pid":124},
+        {"address":"3","class":"other","initialClass":"steam_app_99","pid":125},
+        {"address":"4","class":"steam_app_730","pid":126,"hidden":true},
+        {"address":"5","class":"steam_app_730","pid":127,"mapped":false},
+        {"address":"6","class":"steam_app_0","pid":128}
+    ]"#)?
+    assert [g.pid for g in select_games(clients, .AnySteamGame)] == [123, 125]
+    assert [g.pid for g in select_games(clients, .App("730"))] == [123]
+    assert [g.pid for g in select_games(clients, .App("999"))].is_empty()
+    assert [g.pid for g in select_games(clients, .Pid(124))] == [124]
+}
+
+test "tearing and scanout belong to the window whose address matches" {
+    let ours = sampled(MONITOR, WINDOW)?
+    assert ours.get("time")?.encode() == "1.500000007"
+    assert flag_at(ours, "tearing") == .Some(true)
+    assert flag_at(ours, "scanout") == .Some(true)
+    let other = sampled(MONITOR.replace("\"abc\"", "\"0x0def\""), WINDOW)?
+    assert flag_at(other, "tearing") == .Some(false)
+    assert flag_at(other, "scanout") == .Some(false)
+    let cursor = sampled(MONITOR.replace("\"directScanoutTo\":\"abc\"", "\"directScanoutTo\":\"0\""), WINDOW)?
+    assert flag_at(cursor, "tearing") == .Some(true)
+    assert flag_at(cursor, "scanout") == .Some(false)
+}
+
+test "a hidden workspace never presents and missing telemetry is unknown" {
+    let hidden = sampled(MONITOR.replace("\"id\":5", "\"id\":6"), WINDOW)?
+    assert flag_at(hidden, "workspace_visible") == .Some(false)
+    assert flag_at(hidden, "tearing") == .Some(false)
+    let bare = sampled(r#"{"id":1,"name":"DP-2"}"#, WINDOW)?
+    for key in ["workspace_visible", "tearing", "scanout"] { assert bare.get(key)?.is_null() }
+    assert text_at(sampled(r#"{"id":2}"#, WINDOW)?, "error").starts_with("Window exited")
+}
+
+test "background observations cannot pass gameplay checks" {
+    let background = Checks {}
+    summarise_presentation(mut background, [sampled(MONITOR, r#"{"address":"0xdef"}"#)?])
+    assert status_of(background.list, "Tearing") == .Some(.Unknown)
+    assert status_of(background.list, "Direct scanout") == .Some(.Unknown)
+    let playing = Checks {}
+    summarise_presentation(mut playing, [sampled(MONITOR, WINDOW)?])
+    assert status_of(playing.list, "Tearing") == .Some(.Ok)
+}
+
+test "blockers are listed once, shortest first" {
+    let samples = [json(r#"{"b":["A","B"]}"#)?, json(r#"{"b":["A"]}"#)?, json(r#"{"b":["A","B"]}"#)?, json("{}")?]
+    assert to_value(distinct(samples, "b")).encode() == r#"[["A"],["A","B"]]"#
+}
+
+priv fn instance_chosen(wanted: str, second: str) -> Result<str, kit.Failed> {
+    provide { kit.Scripted([
+        .{ command: "hyprctl instances -j", stdout: r#"[{"instance":"one","pid":1},{"instance":"two","pid":2}]"# },
+        .{ command: "hyprctl -i one -j monitors", stdout: "[$MONITOR]" },
+        .{ command: "hyprctl -i two -j monitors", stdout: second.clone() },
+    ]) } {
+        match try choose_instance(wanted) {
+            .Ok(instance) => .Ok(text_at(instance, "instance")),
+            .Err(failure) => .Err(failure),
+        }
+    }
+}
+
+test "only one physical session may match" {
+    assert instance_chosen("", NESTED) is .Ok(name) && name == "one"
+    assert instance_chosen("two", "[$MONITOR]") is .Ok(name) && name == "two"
+    assert instance_chosen("", "[$MONITOR]") is .Err(failure) && failure.code == 1
+    assert instance_chosen("two", NESTED) is .Err(failure) && failure.message.starts_with("Found 0 matching")
+}
+
+test "CPU lists, cache sizes, GameMode replies and GPU errors are read" {
+    assert cpus("0-2,16,18-19") == [0, 1, 2, 16, 18, 19]
+    assert cache_bytes("98304K") == .Some(100_663_296)
+    assert cache_bytes("32M") == .Some(33_554_432)
+    assert cache_bytes("?").is_none()
+    assert client_pids("a(io) 2 11 \"/game/one\" 12 \"/game/two\"") == [11, 12]
+    assert is_gpu_failure("NVRM: Xid (PCI): 79")
+    assert is_gpu_failure("amdgpu: ring gfx timeout")
+    assert !is_gpu_failure("GPU fine")
+}
+
+priv struct Ran { code: u8, stdout: str, stderr: str }
+
+priv fn write_process(pid: u64, name: str, parent: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/proc/$pid/task/$pid")?
+    std.sys.write_text("/proc/$pid/stat", "$pid ($name) S $parent${" 0".repeat(17)} 4242 0\n")?
+    std.sys.write_text("/proc/$pid/status", "Name:\t$name\nPPid:\t$parent\nUid:\t1000\t1000\t1000\t1000\n")?
+    std.sys.write_text("/proc/$pid/comm", "$name\n")?
+}
+
+priv fn write_machine() needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_process(2, "Hyprland", 1)?
+    write_process(3, "Xwayland", 2)?
+    write_process(123, "game", 122)?
+    write_process(122, "gamescope", 1)?
+    std.sys.Fs.make_dir_all("/proc/self")?
+    std.sys.write_text("/proc/self/status", "Uid:\t1000\t1000\t1000\t1000\n")?
+    std.sys.write_text("/proc/2/environ", "XDG_RUNTIME_DIR=/run/user/1000\0XAUTHORITY=/x\0")?
+    std.sys.write_text("/proc/2/task/2/children", "3 ")?
+    std.sys.write_text("/proc/3/cmdline", "Xwayland\0:1\0-rootless\0")?
+    std.sys.write_text("/proc/123/environ", "SteamAppId=730\0API_TOKEN=private\0MANGOHUD_CONFIG=fps_limit=60,position=top\0")?
+    std.sys.write_text("/proc/123/maps", "7f00 r-xp 0 00:00 1 /lib/libgamemodeauto.so.0\n")?
+    std.sys.write_text("/proc/123/task/123/status", "Cpus_allowed_list:\t8-15\n")?
+    std.sys.write_text("/proc/vmstat", "pswpin 7\npswpout 9\n")?
+    for cache in [("cpu0", "0-7", "98304K"), ("cpu8", "8-15", "32768K")] {
+        let path = "/sys/devices/system/cpu/${cache.0}/cache/index3"
+        std.sys.Fs.make_dir_all(path)?
+        std.sys.write_text("$path/level", "3\n")?
+        std.sys.write_text("$path/shared_cpu_list", "${cache.1}\n")?
+        std.sys.write_text("$path/size", "${cache.2}\n")?
+    }
+}
+
+priv fn programs() -> Vec<kit.Answer> {
+    let bus = "env DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/1000/bus busctl --user --auto-start=no call"
+    let gamemode = "$bus com.feralinteractive.GameMode /com/feralinteractive/GameMode com.feralinteractive.GameMode"
+    [
+        .{ command: "hyprctl instances -j", stdout: r#"[{"instance":"nested","pid":1},{"instance":"desk","pid":2}]"# },
+        .{ command: "hyprctl -i nested -j monitors", stdout: NESTED.clone() },
+        .{ command: "hyprctl -i desk -j monitors", stdout: "[$MONITOR]" },
+        .{ command: "hyprctl -i desk -j activewindow", stdout: WINDOW.clone() },
+        .{ command: "hyprctl -i desk -j clients", stdout: "[$WINDOW]" },
+        .{ command: "hyprctl -i desk -j getoption misc:vrr", stdout: r#"{"option":"misc:vrr","int":1}"# },
+        .{ command: "env DISPLAY=:1 XAUTHORITY=/x xrandr --listmonitors", stdout: "Monitors: 1\n 0: +DP-2 1/1x1/1+0+0  DP-2\n" },
+        .{ command: "$gamemode QueryStatus i 123", stdout: "i 2\n" },
+        .{ command: "ps -L -p 123 -o tid=,ni=,cls=,psr=", stdout: "123   0 IDL  9\n" },
+        .{ command: "ionice -p 123", stdout: "idle\n" },
+        .{ command: "id -nG", code: 1, stdout: "users gamemode 984\n", stderr: "id: cannot find name for group ID 984\n" },
+    ]
+}
+
+priv fn run(words: [str]) -> Ran fails { std.Malformed, std.sys.IoError } {
+    provide {
+        std.sys.Clock.Test,
+        std.sys.Env.Test,
+        std.sys.MemFs,
+        kit.Scripted(programs()),
+        std.sys.Stdio.Capture,
+    } {
+        write_machine()?
+        for word in words { std.sys.Env.Test.push_arg(word) }
+        let code = kit.run<Args>(TOOL) { args => try check_games(args) }
+        Ran {
+            code,
+            stdout: std.sys.Stdio.Capture.stdout_text()?,
+            stderr: std.sys.Stdio.Capture.stderr_text()?,
+        }
+    }
+}
+
+test "the whole report comes from read-only probes" {
+    let ran = run(["steam_app_730", "--seconds", "3", "--json"])?
+    assert ran.code == 0
+    assert ran.stderr == "Checking 1 window(s); sampling for about 3s.\n"
+    let report = json(ran.stdout)?
+    let game = report.get("games")?.at(0)?
+    assert text_at(game, "app_id") == "730"
+    assert text_at(game.get("window")?, "process_start") == "4242"
+    assert game.get("samples")?.len() == 3
+    assert report.get("limitations")?.len() == 4
+    assert !ran.stdout.contains("private")
+}
+
+test "the text report carries each finding" {
+    let ran = run(["--delay", "2", "--seconds", "1"])?
+    assert ran.stderr.starts_with("Starting in 2s; return to gameplay.")
+    for line in [
+        "\nGame 730 — PID 123 — \"Fixture game\"\n",
+        "[OK] Tearing: Active for this window in 1/1",
+        "[OK] GameMode registration: This PID is directly registered",
+        "[WARN] GameMode companion library: ",
+        "environment: {\"SteamAppId\":\"730\",\"MANGOHUD_CONFIG\":\"fps_limit=60\"}",
+        "[WARN] Gamescope wrapper: ",
+        "[OK] GameMode group: users gamemode 984\n",
+        "[WARN] Idle-priority threads: ",
+        "[WARN] Larger L3 cache placement: 1 inspected thread masks exclude the larger-cache logical CPUs [0,1,2,3,4,5,6,7]",
+        "[INFO] misc:vrr: {\"option\":\"misc:vrr\",\"int\":1}",
+        "[WARN] XWayland primary output: ",
+        "[UNKNOWN] GameMode daemon executable: ",
+        "[INFO] Swap activity during check (pages): {\"pswpin\":0,\"pswpout\":0}",
+        "\nStill requires verification\n",
+    ] {
+        assert ran.stdout.contains(line)
+    }
+}
+
+test "a missing game is a failure, also in JSON" {
+    let plain = run(["999"])?
+    assert plain.code == 1
+    assert plain.stdout == ""
+    assert plain.stderr.starts_with("game-latency-check: No matching running game window.")
+    let structured = run(["999", "--json"])?
+    assert structured.code == 1
+    assert text_at(json(structured.stdout)?.get("error")?, "kind") == "failed"
+}
+
+test "contradictory and out-of-range arguments are refused before any probe" {
+    let refusals: Vec<Vec<str>> = [
+        ["--seconds", "0"], ["--seconds", "61"], ["--delay", "61"], ["730", "--pid", "123"],
+        ["--pid", "-1"], ["--pid", "0"], ["steam_app_0"], ["730", "731"],
+    ]
+    for words in refusals {
+        let refused = run(words)?
+        assert refused.code == 2
+        assert refused.stdout == ""
+        assert refused.stderr.starts_with("game-latency-check: ")
+    }
+}

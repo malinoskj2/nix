@@ -1,0 +1,331 @@
+namespace latency
+
+const CPU_ROOT: str = "/sys/devices/system/cpu"
+
+const STEAM_HELPERS: [str; 6] = [
+    "steam", "steamwebhelper", "steamservice", "steam_monitor", "steam-runtime-launcher-service",
+    "steam-runtime-supervisor",
+]
+
+@derive(Eq, std.Json)
+struct Cache { logical_cpus: str, bytes: u64 }
+
+fn cache_topology() -> Vec<Cache> needs { std.sys.Fs } {
+    let caches: Vec<Cache> = []
+    for cpu in numbered(CPU_ROOT, "cpu") {
+        for index in numbered("$cpu/cache", "index") {
+            if read_or_empty("$index/level") != "3" { continue }
+            let .Some(bytes) = cache_bytes(read_or_empty("$index/size")) else { continue }
+            let cache = Cache { logical_cpus: read_or_empty("$index/shared_cpu_list"), bytes }
+            if !caches.contains(cache) { caches.push(cache) }
+        }
+    }
+    caches.sort_by { a, b => a.logical_cpus.cmp(b.logical_cpus) }
+    caches
+}
+
+fn cache_bytes(size: str) -> Option<u64> {
+    for unit in [("K", 1024u64), ("M", 1024u64 * 1024)] {
+        if (try std.text.strip_suffix(size, unit.0)).ok() is .Some(count) {
+            let parsed: Option<u64> = try std.num.parse_u64(count)
+            return parsed.map { move n => n * unit.1 }
+        }
+    }
+    .None
+}
+
+fn report_system(mut checks: Checks, session: Session, topology: [Cache]) needs { std.sys.Fs, std.sys.Process } {
+    report_cpu(mut checks, topology)
+    report_gamemode_daemon(mut checks, session)
+    report_gamemode_clients(mut checks, session)
+    report_gamemode_log(mut checks)
+    report_gpu(mut checks)
+    report_mice(mut checks)
+    report_drm(mut checks)
+}
+
+@derive(std.Json)
+struct Policy { policy: str, driver: str, governor: str, epp: str, cpus: str }
+
+fn report_cpu(mut checks: Checks, topology: [Cache]) needs { std.sys.Fs, std.sys.Process } {
+    checks.probe("Linux kernel", ["uname", "-r"])
+    let flags = [
+        word.clone() for word in std.text.split_whitespace(read_or_empty("/proc/cmdline"))
+        if word.starts_with("preempt=") || word.starts_with("amd_pstate=")
+    ]
+    checks.add(.Info, "Kernel scheduling flags", std.text.join(flags, "\n"))
+    checks.add_json(.Info, "L3 cache topology", topology.to_vec())
+    let state = read_or_empty("/sys/kernel/sched_ext/state")
+    if state.is_empty() {
+        checks.add(.Unknown, "sched-ext state", "sched-ext state not accessible")
+    } else {
+        checks.add(.Info, "sched-ext state", "state=$state ops=${read_or_empty("/sys/kernel/sched_ext/root/ops")}")
+    }
+    let policies = [
+        Policy {
+            policy: base_name(path),
+            driver: read_or_empty("$path/scaling_driver"),
+            governor: read_or_empty("$path/scaling_governor"),
+            epp: read_or_empty("$path/energy_performance_preference"),
+            cpus: read_or_empty("$path/affected_cpus"),
+        } for path in numbered("$CPU_ROOT/cpufreq", "policy")
+    ]
+    if policies.is_empty() {
+        checks.add(.Unknown, "CPU frequency policy", "No accessible cpufreq policies")
+    } else {
+        checks.add_json(.Info, "CPU frequency policy", policies)
+    }
+    checks.add(.Info, "CPU policy interpretation", "powersave under active AMD P-state can still boost; governor/EPP alone does not establish a CPU bottleneck")
+}
+
+fn report_gamemode_daemon(mut checks: Checks, session: Session) needs { std.sys.Fs, std.sys.Process } {
+    // id exits 1 when one group has no name, but still prints the rest.
+    let answer: Option<std.sys.Output> = try kit.outcome(["id", "-nG"], PROBE_SECONDS)
+    let groups = if answer is .Some(output) { without_newlines(output.stdout) } else { "" }
+    if groups.split(" ").contains("gamemode") {
+        checks.add(.Ok, "GameMode group", groups)
+    } else {
+        checks.add(.Warn, "GameMode group", "Effective groups: $groups. New group membership requires a fresh login.")
+    }
+    let owner = session.bus_call([
+        "org.freedesktop.DBus",
+        "/org/freedesktop/DBus",
+        "org.freedesktop.DBus",
+        "GetConnectionUnixProcessID",
+        "s",
+        "com.feralinteractive.GameMode",
+    ])
+    let .Some(daemon) = suffix(owner ?? "", "u ") else {
+        checks.add(.Unknown, "GameMode daemon executable", "No accessible bus owner; daemon not started by this check")
+        return
+    }
+    let running = link_target("/proc/$daemon/exe")
+    let installed = "/run/current-system/sw/bin/gamemoded"
+    let deployed = if exists(installed) { std.sys.Fs.resolve(installed) ?? "" } else { "" }
+    let stale = !running.is_empty() && !deployed.is_empty() && running != deployed
+    checks.add(if stale { .Warn } else { .Info }, "GameMode daemon executable", "running=$running deployed=$deployed")
+}
+
+@derive(std.Json)
+struct Client { pid: u64, name: str }
+
+fn report_gamemode_clients(mut checks: Checks, session: Session) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(output) = session.gamemode(["ListGames"]) else {
+        checks.add(.Unknown, "Registered GameMode clients", "Query unavailable")
+        return
+    }
+    let clients: Vec<Client> = []
+    let helpers: Vec<str> = []
+    for pid in client_pids(output) {
+        let name = base_name(link_target("/proc/$pid/exe"))
+        if one_of(name, STEAM_HELPERS) { helpers.push("$pid:$name") }
+        clients.push(Client { pid, name })
+    }
+    checks.add_json(.Info, "Registered GameMode clients", clients)
+    if !helpers.is_empty() {
+        checks.add(.Warn, "Persistent Steam helper registration", std.text.join(helpers, " "))
+    }
+}
+
+/// The PIDs in a reply such as `a(io) 2 123 "/game/one" 456 "/game/two"`.
+fn client_pids(reply: str) -> Vec<u64> {
+    let parts = reply.split("\"")
+    let pids: Vec<u64> = []
+    for i in 1..parts.len() {
+        if !parts[i].starts_with("/") { continue }
+        let words = std.text.split_whitespace(parts[i - 1])
+        if words.is_empty() { continue }
+        pids.push(std.num.parse_u64(words[words.len() - 1]) ?? continue)
+    }
+    pids
+}
+
+fn report_gamemode_log(mut checks: Checks) needs { std.sys.Process } {
+    let query: Vec<str> = [
+        "journalctl", "--user", "-u", "gamemoded", "-b", "--since=-10min", "-n", "80", "--no-pager", "-o", "cat",
+    ]
+    let .Some(output) = probe(query) else {
+        checks.add(.Unknown, "Recent GameMode failures", "Journal inaccessible")
+        return
+    }
+    let notes = [line.clone() for line in output.lines() if line.contains("Skipping ioprio")]
+    let failures = [line.clone() for line in output.lines() if !line.contains("Skipping ioprio") && is_failure(line)]
+    if failures.is_empty() {
+        checks.add(.Info, "Recent GameMode failures", "No matching errors in bounded log window; journal access may be incomplete")
+    } else {
+        checks.add(.Warn, "Recent GameMode failures", std.text.join(failures, " "))
+    }
+    if !notes.is_empty() { checks.add(.Info, "Recent I/O priority notices", std.text.join(notes, " ")) }
+}
+
+fn is_failure(line: str) -> bool {
+    let lower = std.text.ascii_lower_str(line)
+    lower.contains("error") || lower.contains("failed") || lower.contains("denied")
+}
+
+fn report_gpu(mut checks: Checks) needs { std.sys.Fs, std.sys.Process } {
+    let query: Vec<str> = ["journalctl", "-k", "-b", "--since=-10min", "-n", "150", "--no-pager", "-o", "cat"]
+    if probe(query) is .Some(output) {
+        let failures = [line.clone() for line in output.lines() if is_gpu_failure(line)]
+        if failures.is_empty() {
+            checks.add(.Info, "Recent GPU/kernel failures", "No matching errors in bounded log window; journal access may be incomplete")
+        } else {
+            checks.add(.Warn, "Recent GPU/kernel failures", std.text.join(failures, "\n"))
+        }
+    } else {
+        checks.add(.Unknown, "Recent GPU/kernel failures", "Kernel journal inaccessible")
+    }
+    let driver = read_or_empty("/sys/module/nvidia/version")
+    if !driver.is_empty() {
+        checks.add(.Info, "NVIDIA driver", driver)
+        checks.probe("NVIDIA GPU snapshot", [
+            "nvidia-smi",
+            "--query-gpu=name,driver_version,pstate,utilization.gpu,clocks.gr,clocks.mem,power.draw",
+            "--format=csv,noheader",
+        ])
+    }
+}
+
+fn is_gpu_failure(line: str) -> bool {
+    let lower = std.text.ascii_lower_str(line)
+    for pair in [
+        ("nvrm", "xid"), ("gpu", "hang"), ("gpu", "reset"), ("gpu", "fault"), ("amdgpu", "timeout"),
+        ("amdgpu", "reset"), ("out of memory", ""), ("oom-kill", ""),
+    ] {
+        let at = lower.find(pair.0) ?? continue
+        if (try lower.find_from(pair.1, at + pair.0.len())).ok().is_some() { return true }
+    }
+    false
+}
+
+@derive(std.Json)
+struct Usb { speed_mbps: str, power_control: str, runtime_status: str }
+
+@derive(std.Json)
+struct Endpoint { interval: str, bInterval: str }
+
+@derive(std.Json)
+struct Mouse { event: str, name: str, sysfs: str, usb: Usb, interrupt_endpoints: Vec<Endpoint> }
+
+fn report_mice(mut checks: Checks) needs { std.sys.Fs, std.sys.Process } {
+    let mice: Vec<Mouse> = []
+    for event in numbered("/sys/class/input", "event") {
+        let properties = probe(["udevadm", "info", "--query=property", "--path=$event"]) ?? continue
+        if properties.lines().contains("ID_INPUT_MOUSE=1") { mice.push(describe_mouse(event)) }
+    }
+    if mice.is_empty() {
+        checks.add(.Unknown, "Mouse USB/power snapshot", "No accessible udev mouse devices")
+    } else {
+        checks.add_json(.Info, "Mouse USB/power snapshot", mice)
+    }
+    checks.add(.Info, "Mouse interpretation", "USB intervals are nominal, not delivered polling rate. auto power control with active runtime status is not proof of a delay. Match these devices to the mouse used to play.")
+}
+
+fn describe_mouse(event: str) -> Mouse needs { std.sys.Fs } {
+    let device = std.sys.Fs.resolve("$event/device") ?? ""
+    let usb = Usb { speed_mbps: "", power_control: "", runtime_status: "" }
+    let endpoints: Vec<Endpoint> = []
+    let ancestor = device.clone()
+    while ancestor.starts_with("/sys/") {
+        for entry in std.sys.Fs.list(ancestor) ?? [] {
+            if !entry.name.starts_with("ep_") { continue }
+            let endpoint = "$ancestor/${entry.name}"
+            if read_or_empty("$endpoint/type") == "Interrupt" && read_or_empty("$endpoint/direction") == "in" {
+                endpoints.push(Endpoint {
+                    interval: read_or_empty("$endpoint/interval"),
+                    bInterval: read_or_empty("$endpoint/bInterval"),
+                })
+            }
+        }
+        if exists("$ancestor/speed") && exists("$ancestor/busnum") {
+            usb = Usb {
+                speed_mbps: read_or_empty("$ancestor/speed"),
+                power_control: read_or_empty("$ancestor/power/control"),
+                runtime_status: read_or_empty("$ancestor/power/runtime_status"),
+            }
+            break
+        }
+        ancestor = std.path.parent(ancestor) ?? ""
+    }
+    Mouse {
+        event: base_name(event),
+        name: read_or_empty("$device/name"),
+        sysfs: device,
+        usb,
+        interrupt_endpoints: endpoints,
+    }
+}
+
+fn report_drm(mut checks: Checks) needs { std.sys.Fs, std.sys.Process } {
+    let connected = false
+    for card in numbered("/sys/class/drm", "card") {
+        if !has_connected_output(card) { continue }
+        connected = true
+        let name = base_name(card)
+        match probe_json(["drm_info", "-j", "/dev/dri/$name"]) {
+            .Some(answer) if answer.is_object() && answer.len() > 0 => {
+                checks.add_value(.Info, "DRM capabilities", drm_capabilities(answer))
+            },
+            _ => checks.add(.Unknown, "DRM capabilities", "$name: inaccessible or unsupported response"),
+        }
+    }
+    if !connected { checks.add(.Unknown, "DRM capabilities", "No connected DRM card found") }
+    checks.add(.Info, "DRM interpretation", "Capabilities advertise support, not current frame use or arbitrary cursor updates during tearing. drm_info opens its own read-only descriptor; it does not set display modes or DRM master.")
+}
+
+fn has_connected_output(card: str) -> bool needs { std.sys.Fs } {
+    for entry in std.sys.Fs.list("/sys/class/drm") ?? [] {
+        if entry.name.starts_with("${base_name(card)}-") && read_or_empty("/sys/class/drm/${entry.name}/status") == "connected" {
+            return true
+        }
+    }
+    false
+}
+
+fn drm_capabilities(answer: std.json.Value) -> std.json.Value {
+    let cards: Vec<std.json.Value> = []
+    if answer is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let driver = at_or_null(values[i], "driver")
+            let advertised = at_or_null(driver, "caps")
+            let caps = std.json.object()
+            for cap in ["ASYNC_PAGE_FLIP", "ATOMIC_ASYNC_PAGE_FLIP", "CURSOR_WIDTH", "CURSOR_HEIGHT"] {
+                caps.push(cap, at_or_null(advertised, cap))
+            }
+            let card = std.json.object()
+            card.push("card", .Str(keys[i].clone()))
+            card.push("driver", at_or_null(driver, "name"))
+            card.push("caps", caps.finish())
+            cards.push(card.finish())
+        }
+    }
+    to_value(cards)
+}
+
+@derive(Copy, std.Json)
+struct Swap { pswpin: i64, pswpout: i64 }
+
+fn swapped_pages() -> Swap needs { std.sys.Fs } {
+    let swap = Swap { pswpin: 0, pswpout: 0 }
+    for line in read_or_empty("/proc/vmstat").lines() {
+        let words = line.split(" ")
+        if words[0] == "pswpin" { swap.pswpin = std.num.parse_i64(words[1]) ?? 0 }
+        if words[0] == "pswpout" { swap.pswpout = std.num.parse_i64(words[1]) ?? 0 }
+    }
+    swap
+}
+
+fn report_activity(mut checks: Checks, before: Swap) needs { std.sys.Fs } {
+    let after = swapped_pages()
+    let moved = Swap { pswpin: after.pswpin - before.pswpin, pswpout: after.pswpout - before.pswpout }
+    let status: Status = if moved.pswpin > 0 || moved.pswpout > 0 { .Warn } else { .Info }
+    checks.add_json(status, "Swap activity during check (pages)", moved)
+    for resource in ["cpu", "memory", "io"] {
+        let stall = read_or_empty("/proc/pressure/$resource")
+        if stall.is_empty() {
+            checks.add(.Unknown, "$resource pressure stall snapshot", "Pressure telemetry inaccessible")
+        } else {
+            checks.add(.Info, "$resource pressure stall snapshot", stall)
+        }
+    }
+}
