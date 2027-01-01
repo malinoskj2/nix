@@ -396,6 +396,51 @@ void describe("the Colab broker", { concurrency: 6 }, () => {
     assert.equal(world.google.count("create"), 1);
   });
 
+  void it("holds and refuses nothing for units without a limit, and still counts them", async (t) => {
+    const now = Date.now();
+    const world = await World.open(t, {
+      config: { unitsPerDay: null },
+      setup: ({ state }) => {
+        writeFileSync(join(state, "state.json"), JSON.stringify({
+          version: 1, next: 1, jobs: [], machines: [], sessions: [{ id: "old", opened: now - 1000, closed: now, hourly: 3_600_000 }],
+        }));
+      },
+    });
+    assert.equal((await world.finished(await world.submit("true")))["state"], "done");
+    await world.gone();
+    const { units, cap } = object((await world.json("status"))["today"]);
+    assert.ok(Number(units) > 0);
+    assert.equal(cap, null);
+    assert.match((await world.run("status")).out, /^[\d.]+ compute units used today, 100 left on the account\n/);
+    assert.ok(world.ledger().some((line) => line["type"] === "machine" && typeof line["units"] === "number"));
+  });
+
+  void it("fails a job at once when the account is out of units", async (t) => {
+    const world = await World.open(t, { config: { unitsPerDay: null } });
+    for (const [refusal, balance] of [
+      [{ reason: "SOMETHING_NEW", message: "You have no compute units available" }, 100],
+      [{ reason: "NO_RUNTIMES", message: "refused" }, 0],
+    ] as const) {
+      Object.assign(world.google, { refusal, balance });
+      const before = world.google.count("create");
+      const { code, out } = await world.run("wait", await world.submit("true"), "--timeout", "30");
+      assert.equal(code, 4);
+      assert.match(out, /NO_UNITS, the Colab account is out of compute units \((?:100|0) left\)/);
+      assert.equal(world.google.count("create"), before + 3, "one request for each GPU");
+    }
+    assert.match((await world.run("status")).out, /, 0 left on the account/);
+    Object.assign(world.google, { refusal: null, balance: 100 });
+    assert.equal((await world.finished(await world.submit("true")))["state"], "done");
+  });
+
+  void it("gives up on a refusal it doesn't know", async (t) => {
+    const world = await World.open(t, { config: { pace: 0.008 } });
+    world.google.refusal = { reason: "SOMETHING_NEW", message: "not today" };
+    const job = await world.json("wait", await world.submit("true", "--gpu", "G4"), "--timeout", "60");
+    assert.deepEqual([job["state"], job["reason"]], ["failed", "NO_GPU"]);
+    assert.match(string(job["error"]), /SOMETHING_NEW not today/);
+  });
+
   void it("refuses hostile result names and sizes", async (t) => {
     const world = await World.open(t);
     const code = world.folder("code", { "run.sh": 'echo x > "$COLAB_OUT/x"; [ "$(cat "$COLAB_SETTINGS")" != "{}" ] || echo x > "$COLAB_OUT/bad name"' });

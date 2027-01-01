@@ -48,19 +48,46 @@ let
     blood test
   '';
 
+  membersOf =
+    libraries:
+    {
+      kit = withoutTests ./.;
+    }
+    // lib.listToAttrs (map (library: lib.nameValuePair library.name library.source) libraries);
+
+  buildLibrary =
+    {
+      pname,
+      directory,
+      description,
+    }:
+    stdenvNoCC.mkDerivation (
+      workspace pname (membersOf [ ] // { ${pname} = withTests directory; })
+      // {
+        name = pname;
+        buildPhase = testPhase;
+        installPhase = ''
+          cp -r . "$out"
+        '';
+        passthru.source = withoutTests directory;
+        meta = {
+          inherit description;
+          inherit (blood.meta) platforms;
+        };
+      }
+    );
+
   buildTool =
     {
       pname,
       directory,
       description,
       runtimeInputs ? [ ],
+      libraries ? [ ],
     }:
     let
       tool = stdenvNoCC.mkDerivation (
-        workspace pname {
-          kit = withoutTests ./.;
-          ${pname} = withoutTests directory;
-        }
+        workspace pname (membersOf libraries // { ${pname} = withoutTests directory; })
         // {
           name = pname;
           nativeBuildInputs = [
@@ -81,10 +108,7 @@ let
             runHook postInstall
           '';
           passthru.tests.unit = stdenvNoCC.mkDerivation (
-            workspace pname {
-              kit = withoutTests ./.;
-              ${pname} = withTests directory;
-            }
+            workspace pname (membersOf libraries // { ${pname} = withTests directory; })
             // {
               name = "${pname}-tests";
               nativeBuildInputs = [
@@ -116,7 +140,7 @@ stdenvNoCC.mkDerivation (
     installPhase = ''
       cp -r . "$out"
     '';
-    passthru = { inherit buildTool; };
+    passthru = { inherit buildLibrary buildTool; };
     meta = {
       description = "Shared library and Nix builder for our Blood command-line tools";
       inherit (blood.meta) platforms;

@@ -30,6 +30,8 @@ const PARALLEL = 4;
 const TOO_SMALL = 99;
 const NO_GPU = new Set(["NO_RUNTIMES", "NOT_ELIGIBLE"]);
 const FULL = "TOO_MANY_ACTIVE_RUNTIMES";
+// Google documents no reason for an account without units, so its words count as well as the balance.
+const UNITS = /compute[\s_-]*units?|(?<![a-z])ccus?(?![a-z])|insufficient[\s_-]*(?:balance|credits?|units?)/i;
 const ROOT = "/content/colab-job";
 const PROGRAM = "/content/colab-job.py";
 const TICKET = /^[\da-f]{8}(?:-[\da-f]{4}){3}-[\da-f]{12}$/;
@@ -45,6 +47,10 @@ interface Finding {
 
 function reasonOf(error: unknown): string | undefined {
   return error instanceof ColabError ? error.reason : undefined;
+}
+
+function deniesMachine(error: unknown): error is ColabError {
+  return error instanceof ColabError && (error.denied || NO_GPU.has(error.reason ?? "") || error.reason === FULL || UNITS.test(error.message));
 }
 
 function messageOf(error: unknown): string {
@@ -271,6 +277,7 @@ export class Runner {
       case "BAD_OUTPUT":
       case "TIME_LIMIT":
       case "NO_GPU":
+      case "NO_UNITS":
         this.store.finish(job, "failed", reason, message);
         return;
       case "GPU_TOO_SMALL":
@@ -307,25 +314,29 @@ export class Runner {
   private async choose(job: Job, signal: AbortSignal): Promise<Machine | null> {
     let refusal = "";
     let full = false;
+    let broke = true;
     for (const gpu of job.gpus) {
       try {
         return await this.open(job, gpu, signal);
       } catch (error) {
-        const reason = reasonOf(error);
         const { machine } = this.store;
-        if (reason === undefined || !(NO_GPU.has(reason) || reason === FULL)) throw error;
+        if (!deniesMachine(error)) throw error;
         if (machine !== undefined) {
           this.close(machine);
           await this.release(machine);
         }
         signal.throwIfAborted();
         refusal = messageOf(error);
-        full = reason === FULL;
+        full = reasonOf(error) === FULL;
         if (full) break;
+        broke &&= UNITS.test(refusal) || await this.outOfUnits();
       }
     }
     if (full) this.health.hold = "the account already has a machine open that isn't the broker's";
-    else {
+    else if (broke) {
+      const left = this.health.balance === null ? "" : ` (${this.health.balance.units} left)`;
+      throw new ColabError(`the Colab account is out of compute units${left}, so Google gave no machine. Submit again once it has units: ${refusal}`, { reason: "NO_UNITS" });
+    } else {
       job.refusedSince ??= Date.now();
       this.store.save();
       if (this.since(job.refusedSince) >= GPU_WAIT) throw new ColabError(`no ${job.gpus.join(", ")} was free: ${refusal}`, { reason: "NO_GPU" });
@@ -378,11 +389,16 @@ export class Runner {
         if (!done && this.since(asked) < 2 * SECOND) await this.pause(2 * SECOND, signal);
       }
     } catch (error) {
-      if (NO_GPU.has(reasonOf(error) ?? "") || reasonOf(error) === FULL) machine.settled = true;
+      if (deniesMachine(error)) machine.settled = true;
       throw error;
     }
     machine.settled = machine.live = true;
     this.store.save();
+  }
+
+  private async outOfUnits(): Promise<boolean> {
+    const now = await this.balance();
+    return now !== null && round2(now.units) <= 0;
   }
 
   private async balance(): Promise<{ units: number; hourly: number } | null> {

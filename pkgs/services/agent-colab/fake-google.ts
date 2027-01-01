@@ -43,6 +43,9 @@ export class FakeGoogle {
   readonly written: string[] = [];
   readonly secrets = ["access-token-of-the-fake", "proxy-token-of-the-fake"];
   refuse = new Set<string>();
+  // The reason and words of every refusal, when they aren't the usual ones.
+  refusal: { reason: string; message: string } | null = null;
+  balance = 100;
   full = false;
   bootMs = 20;
   failDeletes = 0;
@@ -153,9 +156,9 @@ export class FakeGoogle {
     this.log.push(`create ${gpu}`);
     setTimeout(() => {
       if (!this.server.listening) return;
-      const reason = this.full ? "TOO_MANY_ACTIVE_RUNTIMES" : this.refuse.has(gpu) ? "NO_RUNTIMES" : undefined;
+      const { reason, message } = this.refusal ?? { reason: this.full ? "TOO_MANY_ACTIVE_RUNTIMES" : this.refuse.has(gpu) ? "NO_RUNTIMES" : undefined, message: "refused" };
       if (reason === undefined) operation["response"] = this.describe(this.add(id, gpu));
-      else operation["error"] = { code: 9, message: "refused", details: [{ reason }] };
+      else operation["error"] = { code: 9, message, details: [{ reason }] };
       operation["done"] = true;
     }, this.bootMs);
     return operation;
@@ -190,7 +193,7 @@ export class FakeGoogle {
     }
     if (path === "/tun/m/ccu-info") {
       const hourly = [...this.live.values()].reduce((sum, { gpu }) => sum + (HOURLY[gpu] ?? 0), 0);
-      answer(response, { currentBalance: 100, consumptionRateHourly: this.hourly ? hourly : 0, assignmentsCount: this.live.size });
+      answer(response, { currentBalance: this.balance, consumptionRateHourly: this.hourly ? hourly : 0, assignmentsCount: this.live.size });
       return;
     }
     if (request.headers["x-goog-user-project"] !== "fake-project") {
