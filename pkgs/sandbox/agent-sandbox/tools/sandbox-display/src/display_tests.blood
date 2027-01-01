@@ -1,0 +1,33 @@
+namespace display.tests
+
+test "the status names what each viewer needs" {
+    let up = display.Status {
+        sway: .Some(display.Sway { display: "wayland-1", renderer: "gles2", vnc_url: "vnc://127.0.0.1:5901" }),
+        vnc_port: .Some(5900),
+        shown_in_orca: true,
+        nested_hyprland: true,
+    }
+    assert up.text() == "sway: up on wayland-1 with the gles2 renderer; VNC at vnc://127.0.0.1:5901\nwayvnc: up on container port 5900; Orca shows the display as in use\nnested Hyprland: up on hyprland-1; VNC on container port 5901\n"
+    let down = display.Status { sway: .None, vnc_port: .None, shown_in_orca: false, nested_hyprland: false }
+    assert down.text() == "sway: down\nwayvnc: down; sandbox-display up restarts it\nnested Hyprland: down\n"
+}
+
+test "VNC stays on loopback behind the egress proxy" {
+    let binds: Vec<(str, str)> = [("1", "127.0.0.1"), ("", "0.0.0.0")]
+    for (egress, bind) in binds {
+        provide { std.sys.Env.Test, kit.Scripted([]) } {
+            std.sys.Env.Test.set("XDG_RUNTIME_DIR", "/run/user/1000")
+            std.sys.Env.Test.set("WAYLAND_DISPLAY", "wayland-1")
+            std.sys.Env.Test.set("AGENT_SANDBOX_EGRESS", egress)
+            let session = display.session()?
+            assert session.bind == bind && session.vnc_port == 5900 && !session.shared
+        }
+    }
+}
+
+test "outside a sandbox it says so" {
+    provide { std.sys.Env.Test, kit.Scripted([]) } {
+        let outside = try display.session()
+        assert outside is .Err(refused) && refused.message == "XDG_RUNTIME_DIR is not set; run this inside an agent sandbox"
+    }
+}

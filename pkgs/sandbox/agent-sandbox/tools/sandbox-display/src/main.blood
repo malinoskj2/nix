@@ -1,0 +1,58 @@
+namespace display
+
+const TOOL: str = "sandbox-display"
+
+@derive(Copy, cli.Command)
+@cli.Command(
+    about: "Start the sandbox's headless Wayland displays, or say which ones run.\n\nThey stay up until the sandbox exits. Logs are in $$XDG_RUNTIME_DIR/logs.",
+    after_help: "Environment:\n  AGENT_SANDBOX_RENDERERS   Renderers to try for sway, in order [default: gles2 pixman]\n  SANDBOX_DISPLAY_VNC_PORT  Port for VNC clients [default: 5900]\n\nExamples:\n  sandbox-display up\n  sandbox-display up --hyprland\n  sandbox-display status --json",
+)
+pub enum Args {
+    @cli.Command(help: "Start sway with Xwayland and VNC, and whichever part of it has died. Does nothing for what already runs")
+    Up {
+        @cli.Command(help: "Start the nested Hyprland too")
+        hyprland: bool
+    },
+    @cli.Command(help: "Say which displays run. Exits 0 whether or not they do")
+    Status {
+        @cli.Command(help: "Print the status as JSON")
+        json: bool
+    },
+}
+
+pub fn main() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+{
+    kit.run<Args>(TOOL) { args =>
+        match args {
+            .Up { hyprland } => try up(hyprland),
+            .Status { json } => try show(json),
+        }
+    }
+}
+
+fn up(hyprland: bool)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let session = session()?
+    std.sys.Fs.make_dir_all(session.logs) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot make ${session.logs}: ${kind.message()}"),
+    }
+    let lock = std.sys.Fs.lock_path("${session.runtime}/sandbox-display") catch {
+        std.sys.IoError { kind, path } => fail kit.failed("cannot lock $path: ${kind.message()}"),
+    }
+    defer lock.release()
+    if !session.sway_answers()? { start_sway(session)? }
+    start_vnc(session)?
+    if hyprland && !session.hyprland_runs() { start_nested_hyprland(session)? }
+    kit.print(status(session)?.text())?
+}
+
+fn show(json: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let found = status(session()?)?
+    if json { kit.print_json(found)? } else { kit.print(found.text())? }
+}

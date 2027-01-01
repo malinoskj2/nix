@@ -1,5 +1,7 @@
+import json
 import os
 from pathlib import Path
+import shlex
 import signal
 import socket
 import subprocess
@@ -9,7 +11,7 @@ import textwrap
 import time
 import unittest
 
-SCRIPT = Path(__file__).with_name("sandbox-display.sh")
+DISPLAY = shlex.split(os.environ["SANDBOX_DISPLAY"])
 
 # Compositor stand-ins: each sway serves its IPC socket and runs what `swaymsg exec` sends it as
 # its own child, as sway does, so the nested Hyprland inherits nested sway's descriptors.
@@ -45,8 +47,9 @@ client.sendall(" ".join(args).encode())
 HYPRLAND = """
 import os, socket, time
 server = socket.socket(socket.AF_UNIX)
-server.bind(os.path.join(os.environ["XDG_RUNTIME_DIR"], "hyprland-1"))
+server.bind(os.path.join(os.environ["XDG_RUNTIME_DIR"], "wayland-3"))
 server.listen()
+os.symlink("wayland-3", os.path.join(os.environ["XDG_RUNTIME_DIR"], "hyprland-1"))
 time.sleep(3600)
 """
 
@@ -87,7 +90,7 @@ def free_port():
         return probe.getsockname()[1]
 
 
-class SandboxDisplayTests(unittest.TestCase):
+class Harness(unittest.TestCase):
     def setUp(self):
         self.directory = tempfile.TemporaryDirectory()
         root = Path(self.directory.name)
@@ -99,7 +102,7 @@ class SandboxDisplayTests(unittest.TestCase):
             stub = bin_dir / name
             stub.write_text(f"#!{sys.executable}\n{textwrap.dedent(body)}")
             stub.chmod(0o755)
-        self.lock = self.runtime / "sandbox-display.lock"
+        self.bin = bin_dir
         self.env = {
             **os.environ,
             "PATH": f"{bin_dir}:{os.environ['PATH']}",
@@ -107,6 +110,7 @@ class SandboxDisplayTests(unittest.TestCase):
             "WAYLAND_DISPLAY": "wayland-1",
             "AGENT_SANDBOX_RENDERERS": "pixman",
             "AGENT_SANDBOX_EGRESS": "",
+            "SANDBOX_DISPLAY_DIR": str(root / "display"),
             "SANDBOX_DISPLAY_VNC_PORT": str(free_port()),
         }
 
@@ -140,7 +144,7 @@ class SandboxDisplayTests(unittest.TestCase):
                 continue
             for fd in fds:
                 try:
-                    if Path(os.readlink(fd)) == self.lock:
+                    if os.readlink(fd).endswith("sandbox-display.lock"):
                         holders.append(pid)
                 except OSError:
                     pass
@@ -148,24 +152,12 @@ class SandboxDisplayTests(unittest.TestCase):
 
     def display(self, *args):
         return subprocess.run(
-            ["bash", str(SCRIPT), *args],
+            [*DISPLAY, *args],
             env=self.env,
             capture_output=True,
             text=True,
             timeout=30,
         )
-
-    def test_hyprland_starts_after_sway(self):
-        result = self.display("up")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("sway: up", result.stdout)
-        time.sleep(0.5)
-        self.assertEqual(self.lock_holders(), [])
-
-        result = self.display("up", "--hyprland")
-        self.assertEqual(result.returncode, 0, result.stderr)
-        self.assertIn("nested Hyprland: up", result.stdout)
-        self.assertEqual(self.lock_holders(), [])
 
     def running(self, name):
         pids = []
@@ -188,6 +180,20 @@ class SandboxDisplayTests(unittest.TestCase):
                     pass
             time.sleep(0.05)
 
+
+class SandboxDisplayTests(Harness):
+    def test_hyprland_starts_after_sway(self):
+        result = self.display("up")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("sway: up", result.stdout)
+        time.sleep(0.5)
+        self.assertEqual(self.lock_holders(), [])
+
+        result = self.display("up", "--hyprland")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("nested Hyprland: up", result.stdout)
+        self.assertEqual(self.lock_holders(), [])
+
     def vnc_greeting(self):
         with socket.create_connection(("127.0.0.1", int(self.env["SANDBOX_DISPLAY_VNC_PORT"]))) as client:
             client.settimeout(5)
@@ -203,9 +209,8 @@ class SandboxDisplayTests(unittest.TestCase):
         return None
 
     def test_wayvnc_serves_the_display_socket(self):
-        display = Path(self.directory.name) / "display"
+        display = Path(self.env["SANDBOX_DISPLAY_DIR"])
         display.mkdir()
-        self.env["SANDBOX_DISPLAY_DIR"] = str(display)
         self.env["AGENT_SANDBOX_EGRESS"] = "1"
         result = self.display("up")
         self.assertEqual(result.returncode, 0, result.stderr)
@@ -237,6 +242,68 @@ class SandboxDisplayTests(unittest.TestCase):
         result = self.display("up")
         self.assertEqual(result.returncode, 0, result.stderr)
         self.assertIn("wayvnc: up", result.stdout)
+
+    def stub(self, name, body):
+        (self.bin / name).write_text(f"#!{sys.executable}\n{textwrap.dedent(body)}")
+
+    def test_the_next_renderer_takes_over_from_one_that_fails(self):
+        self.stub("sway", 'import os, sys\nif os.environ["WLR_RENDERER"] == "gles2": sys.exit("no GPU")\n' + SWAY)
+        self.env["AGENT_SANDBOX_RENDERERS"] = "gles2 pixman"
+        result = self.display("up")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn("with the pixman renderer", result.stdout)
+        self.assertEqual((self.runtime / "renderer").read_text(), "pixman\n")
+        self.assertEqual((self.runtime / "logs/sway-gles2.log").read_text(), "no GPU\n")
+
+    def test_a_display_that_fails_to_start_is_reported(self):
+        for name, logs in (("wayvnc", "wayvnc.log"), ("sway", "logs")):
+            with self.subTest(name=name):
+                self.stub(name, "raise SystemExit(3)")
+                for sway in self.running("sway"):
+                    os.kill(sway, signal.SIGKILL)
+                (self.runtime / "wayland-1").unlink(missing_ok=True)
+                result = self.display("up")
+                self.assertEqual((result.returncode, result.stdout), (1, ""))
+                self.assertIn(f"sandbox-display: {name} failed to start; see {self.runtime}/logs", result.stderr)
+                self.assertTrue(result.stderr.strip().endswith(logs))
+
+    def test_daemons_leave_the_caller(self):
+        self.assertEqual(self.display("up").returncode, 0)
+        for name in ("sway", "wayvnc"):
+            (pid,) = self.running(name)
+            self.assertEqual(os.getsid(pid), pid)
+            self.assertEqual(os.readlink(f"/proc/{pid}/cwd"), "/")
+            self.assertEqual(os.readlink(f"/proc/{pid}/fd/0"), "/dev/null")
+            self.assertTrue(os.readlink(f"/proc/{pid}/fd/1").startswith(f"{self.runtime}/logs/"))
+
+    def test_status_of_a_sandbox_without_displays(self):
+        result = self.display("status")
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual(
+            result.stdout,
+            "sway: down\nwayvnc: down; sandbox-display up restarts it\nnested Hyprland: down\n",
+        )
+
+
+class CommandLineTests(Harness):
+    def test_what_it_does_not_know_is_refused_before_anything_starts(self):
+        for args in ([], ["down"], ["up", "--hyprlnd"], ["up", "--hyprland", "extra"], ["status", "extra"]):
+            with self.subTest(args=args):
+                self.assertEqual(self.display(*args).returncode, 2)
+                self.assertEqual(self.daemons(), [])
+
+    def test_help_goes_to_stdout(self):
+        for args in (["--help"], ["up", "--help"], ["status", "-h"]):
+            result = self.display(*args)
+            self.assertEqual((result.returncode, result.stderr), (0, ""))
+            self.assertIn("sandbox-display", result.stdout)
+
+    def test_status_as_json(self):
+        self.assertEqual(self.display("up").returncode, 0)
+        status = json.loads(self.display("status", "--json").stdout)
+        self.assertEqual(status["sway"]["display"], "wayland-1")
+        self.assertEqual(status["vnc_port"], int(self.env["SANDBOX_DISPLAY_VNC_PORT"]))
+        self.assertFalse(status["shown_in_orca"] or status["nested_hyprland"])
 
 
 if __name__ == "__main__":

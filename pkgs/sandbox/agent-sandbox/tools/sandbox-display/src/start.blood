@@ -1,0 +1,106 @@
+namespace display
+
+const READY_TRIES: u64 = 100
+const HYPRLAND_TRIES: u64 = 300
+const STEP_NS: u64 = 100_000_000
+
+fn start_sway(s: Session) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let renderers = std.text.split_whitespace(sandbox.setting("AGENT_SANDBOX_RENDERERS") ?? "gles2 pixman")
+    for renderer in renderers {
+        let command: Vec<str> = ["env", "-u", "WAYLAND_DISPLAY", "WLR_RENDERER=$renderer", "sway"]
+        let sway = daemon(command, "${s.logs}/sway-$renderer.log")?
+        if comes_up(move sway, { => s.sway_answers() ?? false }) {
+            std.sys.write_text("${s.runtime}/renderer", "$renderer\n") catch {
+                std.sys.IoError { kind, path } => fail kit.failed("cannot write $path: ${kind.message()}"),
+            }
+            return
+        }
+    }
+    fail kit.failed("sway failed to start; see ${s.logs}")
+}
+
+/// wayvnc can die on its own while sway keeps running, so every `up` checks it.
+fn start_vnc(s: Session) needs { std.sys.Net, std.sys.Process, std.sys.Unix } fails { kit.Failed } {
+    let wayvnc: Vec<str> = ["wayvnc", "--log-level=warning"]
+    let log = "${s.logs}/wayvnc.log"
+    if !s.shared {
+        if s.vnc_port_answers() { return }
+        let server = daemon(sandbox.argv(wayvnc, [s.bind.clone(), "${s.vnc_port}"]), log)?
+        if !comes_up(move server, { => s.vnc_port_answers() }) { fail kit.failed("wayvnc failed to start; see $log") }
+        return
+    }
+    if !s.vnc_socket_answers() {
+        // wayvnc leaves its socket behind when it exits, and won't bind over it.
+        if sandbox.problem(["rm", "-f", "--", s.vnc_socket.clone()]) is .Some(why) { fail kit.failed(why) }
+        let server = daemon(sandbox.argv(wayvnc, ["-u", s.vnc_socket.clone()]), log)?
+        if !comes_up(move server, { => s.vnc_socket_answers() }) { fail kit.failed("wayvnc failed to start; see $log") }
+    }
+    if s.vnc_port_answers() { return }
+    let forward: Vec<str> = [
+        "socat", "TCP-LISTEN:${s.vnc_port},bind=${s.bind},fork,reuseaddr", "UNIX-CONNECT:${s.vnc_socket}",
+    ]
+    let port_log = "${s.logs}/vnc-port.log"
+    let server = daemon(forward, port_log)?
+    if !comes_up(move server, { => s.vnc_port_answers() }) { fail kit.failed("the VNC port failed to open; see $port_log") }
+}
+
+/// A second sway hosts a persistent Hyprland. It never takes $WAYLAND_DISPLAY or $SWAYSOCK.
+fn start_nested_hyprland(s: Session) needs { std.sys.Clock, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    if !s.nested_answers()? {
+        let command: Vec<str> = [
+            "env", "-u", "WAYLAND_DISPLAY", "SWAYSOCK=${s.nested}", "WLR_RENDERER=${s.renderer() ?? "auto"}",
+            "sway", "--config", "/etc/sway/nested",
+        ]
+        let sway = daemon(command, "${s.logs}/nested-sway.log")?
+        if !comes_up(move sway, { => s.nested_answers() ?? false }) { fail kit.failed("nested sway failed to start; see ${s.logs}") }
+        kit.capture(["swaymsg", "--socket", s.nested.clone(), "exec", "agent-sandbox-nested-hyprland"], ANSWER_SECONDS)?
+    }
+    for _ in 0..HYPRLAND_TRIES {
+        if s.hyprland_runs() { return }
+        std.sys.Clock.sleep(std.time.Duration { ns: STEP_NS.to_i64() })
+    }
+    fail kit.failed("Hyprland didn't come up; see ${s.logs}/hyprland.log and hyprland-restarts.log")
+}
+
+/// Starts `argv` in a session of its own, so it outlives an agent's shell command and doesn't
+/// hold its pipes open.
+priv fn daemon(argv: Vec<str>, log: str) -> std.sys.IoChild needs { std.sys.Process } fails { kit.Failed } {
+    let command = std.sys.argv_command(argv)
+    command.cwd = "/"
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .File { path: log.clone(), append: false },
+        stderr: .MergeStdout,
+        own_group: false,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    std.sys.spawn_io(command, options) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ${argv[0]}: ${kind.message()}"),
+    }
+}
+
+/// Waits up to ten seconds for a daemon to answer, and leaves it running if it does.
+priv fn comes_up(move server: std.sys.IoChild, ready: () -> bool) -> bool needs { std.sys.Process } {
+    let wait: u64 = 0
+    for _ in 0..READY_TRIES {
+        let ended = server.wait_within(wait) catch { std.sys.IoError { .. } => .Some(.Unknown) }
+        if ended.is_some() {
+            let _ = server.close_exit() ?? .Unknown
+            return false
+        }
+        if ready() {
+            match std.sys.IoChild.detach(move server) {
+                .Ok(_) => (),
+                .Err(std.sys.IoDetachError { child, .. }) => {
+                    sandbox.end(move child)
+                    return false
+                },
+            }
+            return true
+        }
+        wait = STEP_NS
+    }
+    sandbox.end(move server)
+    false
+}

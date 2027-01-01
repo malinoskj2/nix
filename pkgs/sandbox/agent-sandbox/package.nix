@@ -875,13 +875,13 @@ let
     ++ lib.optionals full artcraft.packages;
   };
 
-  sandboxDisplay = writeShellApplication {
-    name = "sandbox-display";
+  sandboxDisplay = bloodTool {
+    pname = "sandbox-display";
+    description = "Start the agent sandbox's headless Wayland displays";
     runtimeInputs = [
+      coreutils
       socat
-      util-linux
     ];
-    text = builtins.readFile ./sandbox-display.sh;
   };
 
   entrypoint = writeShellApplication {
@@ -1370,17 +1370,14 @@ symlinkJoin {
     displayTests =
       runCommand "sandbox-display-tests"
         {
+          SANDBOX_DISPLAY = unwrapped sandboxDisplay;
           nativeBuildInputs = [
-            bashInteractive
             python3
             socat
-            util-linux
           ];
         }
         ''
-          cp ${./sandbox-display.sh} sandbox-display.sh
-          cp ${./test-sandbox-display.py} test-sandbox-display.py
-          python3 -B test-sandbox-display.py -v
+          python3 -B ${./test-sandbox-display.py} -v
           touch $out
         '';
     steamTests =
@@ -1439,7 +1436,12 @@ symlinkJoin {
         '';
     toolTests = linkFarm "agent-sandbox-tool-tests" (
       lib.mapAttrs (_: tool: tool.tests.unit) {
-        inherit clean execAgent killAll;
+        inherit
+          clean
+          execAgent
+          killAll
+          sandboxDisplay
+          ;
       }
     );
     launcherOpencodeTests =

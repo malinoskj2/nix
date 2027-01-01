@@ -10,7 +10,7 @@ Sandboxes start without displays unless launched with `--display`, which saves m
 ```sh
 sandbox-display up             # sway on $WAYLAND_DISPLAY, with Xwayland and VNC
 sandbox-display up --hyprland  # also the nested Hyprland on hyprland-1
-sandbox-display status
+sandbox-display status         # --json for scripts
 ```
 
 - `up` returns once the display accepts clients, then prints the status. It does nothing for a display that's already up, so run it whenever unsure.
