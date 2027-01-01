@@ -31,6 +31,24 @@ pub fn worktree(start: str) -> Option<str> needs { std.sys.Fs } {
     }
 }
 
+/// A new folder whose name starts with `start` and that only this user can open. The caller
+/// removes it. A name somebody else took is never used.
+pub fn private_folder(start: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (process, first) = std.sys.Fs.temp_seed("")
+    for attempt in 0..100 {
+        let path = "$start-$process-${first.wrapping_add(attempt)}"
+        match try std.sys.Fs.create_dir_mode(path, 0o700) {
+            .Ok(_) => return path,
+            .Err(std.sys.IoError { kind: .Exists, .. }) => continue,
+            .Err(e) => fail e,
+        }
+    }
+    fail std.sys.io(.Exists, start)
+}
+
+/// `name` in the folder for temporary files.
+pub fn temporary(name: str) -> str needs { std.sys.Env } { std.path.join(std.sys.temp_dir(), name) }
+
 /// Who asks, for a broker's log.
 pub fn caller(cwd: str, root: str) -> std.json.Value needs { std.sys.Env } {
     let caller = std.json.object()

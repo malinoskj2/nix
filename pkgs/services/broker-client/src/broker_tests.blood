@@ -187,3 +187,36 @@ test "the worktree is the closest folder upward with .git" {
         assert broker.worktree("$root/a/b") == .Some(root)
     }
 }
+
+test "a received file can be hashed on the way" {
+    provide { std.sys.Host } {
+        let fake = Fake.start()?
+        defer fake.stop()
+        let connection = broker.Connection.open(fake.path, 5)?
+        defer connection.close()
+        fake.say("abcREST")?
+        let saved = "${fake.path}.out"
+        let file = std.sys.Fs.open(saved, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move file)
+        assert connection.receive_hashed(file, 3)? == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert std.sys.Fs.read_text(saved)? == "abc"
+    }
+}
+
+test "an object's fields change in place" {
+    let object = std.json.Value.parse("{\"a\":1.50,\"b\":2}")?
+    assert broker.with(object, "a", .Null).encode() == "{\"a\":null,\"b\":2}"
+    assert broker.with(object, "c", .Null).encode() == "{\"a\":1.50,\"b\":2,\"c\":null}"
+    assert broker.without(object, "a").encode() == "{\"b\":2}"
+}
+
+test "a private folder is new and its owner's alone" {
+    provide { std.sys.Host } {
+        let first = broker.private_folder(broker.temporary("broker-test"))?
+        defer std.sys.Fs.remove_tree(first) ?? ()
+        let second = broker.private_folder(broker.temporary("broker-test"))?
+        defer std.sys.Fs.remove_tree(second) ?? ()
+        assert first != second
+        assert std.sys.Fs.stat(first)?.mode % 0o1000 == 0o700
+    }
+}

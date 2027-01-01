@@ -188,13 +188,34 @@ pub fn Connection.receive_file(mut connection: Connection, file: std.os.Fd, size
     fails { Lost, std.sys.IoError }
 {
     let left = size
+    while left > 0 { left -= connection.save_part(file, left)? }
+}
+
+/// Like `receive_file`, and answers the SHA-256 of those bytes in hex.
+pub fn Connection.receive_hashed(mut connection: Connection, file: std.os.Fd, size: u64) -> str
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { Lost, std.sys.IoError }
+{
+    let digest = std.crypto.Sha256.new()
+    let left = size
     while left > 0 {
         if connection.received.is_empty() && !connection.receive_more()? { fail connection.lost(.Closed) }
-        let count = std.num.min(left, connection.received.len())
-        std.sys.Fs.write_all(file, connection.received.view_range(0, count))?
-        connection.received.consume(count)
-        left -= count
+        digest.update(connection.received.view_range(0, std.num.min(left, connection.received.len())))
+        left -= connection.save_part(file, left)?
     }
+    hex(digest.finish())
+}
+
+/// Writes what has arrived to `file`, at most `most` bytes of it, and answers how much that was.
+fn Connection.save_part(mut connection: Connection, file: std.os.Fd, most: u64) -> u64
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { Lost, std.sys.IoError }
+{
+    if connection.received.is_empty() && !connection.receive_more()? { fail connection.lost(.Closed) }
+    let count = std.num.min(most, connection.received.len())
+    std.sys.Fs.write_all(file, connection.received.view_range(0, count))?
+    connection.received.consume(count)
+    count
 }
 
 /// Waits for more bytes, and answers `false` once the broker has closed its side.

@@ -43,3 +43,27 @@ pub fn refusal(reply: std.json.Value) -> Option<str> {
     let said = text_at(reply, "error") ?? ""
     .Some(if said.is_empty() { "the broker refused and gave no reason" } else { said })
 }
+
+/// `object` with `key` set to `value`, at the end when it is new.
+pub fn with(object: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let changed = std.json.object()
+    let found = false
+    if object is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let same = keys.get(i) == key
+            changed.push(keys.get(i), if same { value } else { values.get(i) })
+            found = found || same
+        }
+    }
+    if !found { changed.push(key, value) }
+    changed.finish()
+}
+
+/// `object` without `key`.
+pub fn without(object: std.json.Value, key: str) -> std.json.Value {
+    let changed = std.json.object()
+    if object is .Object { keys, values } {
+        for i in 0..keys.len() { if keys.get(i) != key { changed.push(keys.get(i), values.get(i)) } }
+    }
+    changed.finish()
+}
