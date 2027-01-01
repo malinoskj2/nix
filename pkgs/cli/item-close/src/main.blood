@@ -1,0 +1,83 @@
+namespace itemclose
+
+const TOOL: str = "item-close"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Mark a bot item done in Orca, then release the worktree of its landed work.\n\nWithout --landed, lists the worktrees of the item's workers that could be closed by hand and removes nothing. With --landed, runs worktree-closeout on the checkout of that dispatch. When Orca still has to release the worker's terminal, a background job tries again for about half an hour.\n\nA live --landed run keeps a private record directory in $$XDG_STATE_HOME/item-close, by default ~/.local/state/item-close: log, retry.log when a retry was scheduled, and status with the final exit code. No status means the outcome is unconfirmed.",
+    after_help: "Exit codes:\n  0 done, or a retry is scheduled\n  1 something was left open or could not be verified\n  2 refused command line\n  75 a preview found that Orca has yet to release the worker's terminal\n\nExamples:\n  item-close 42\n  item-close --dry-run 42 --landed ctx_1a2b repo-land EXPECT_SHA LANDED_SHA",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "ITEM_NUMBER", help: "The bot item to close")
+    item: str
+    @cli.Command(arity: 4, value_name: "DISPATCH TOOL EXPECT_SHA LANDED_SHA", help: "The item's landed dispatch, repo-land or nix-land, the full SHA given to its --expect and the full SHA after LANDED")
+    landed: Vec<str>
+    @cli.Command(conflicts: "retry", help: "Change nothing and show what would happen")
+    dry_run: bool
+    @cli.Command(hidden: true, arity: 2, require: "landed", value_name: "RECEIPT IDENTITY", help: "Wait for Orca's release, then close out again")
+    retry: Vec<str>
+}
+
+/// A landed dispatch, as `--landed` names it.
+pub struct Landing {
+    dispatch: str
+    tool: str
+    expected: str
+    landed: str
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    kit.run_for_code<Args>(TOOL) { args => try run(args) }
+}
+
+fn run(args: Args) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let item = args.item
+    if !is_item_number(item) { fail kit.usage("bad item number $item") }
+    let landing = parse_landing(args.landed)?
+    if landing is .Some(landing) && !args.retry.is_empty() {
+        return retry(args.retry[0], closeout_args(item, landing, args.retry[1]))?
+    }
+    let record = show_item(item)?
+    if args.dry_run {
+        kit.print("Preview only. Item $item unchanged\n")?
+    } else {
+        if record.status != "done" {
+            let _ = kit.orca(["bot", "item", "done", item.clone(), "--environment", "local"])?
+        }
+        kit.print("Item $item marked done\n")?
+    }
+    match landing {
+        .Some(landing) => close_landed(item, landing, args.dry_run)?,
+        .None => list_candidates(item, record)?,
+    }
+}
+
+fn is_item_number(text: str) -> bool { !text.is_empty() && std.bytes.of_str(text).all { b => b >= '0' && b <= '9' } && !text.starts_with("0") }
+
+fn parse_landing(words: [str]) -> Option<Landing> fails { kit.Failed } {
+    if words.is_empty() { return .None }
+    let landing = Landing { dispatch: words[0].clone(), tool: words[1].clone(), expected: words[2].clone(), landed: words[3].clone() }
+    if !is_dispatch(landing.dispatch) { fail kit.usage("bad dispatch ${landing.dispatch}, which should look like ctx_1a2b") }
+    if landing.tool != "repo-land" && landing.tool != "nix-land" { fail kit.usage("bad landing tool ${landing.tool}, which should be repo-land or nix-land") }
+    for sha in words[2..4] {
+        if !is_sha(sha) { fail kit.usage("bad commit $sha, which should be a full SHA") }
+    }
+    .Some(landing)
+}
+
+fn is_dispatch(text: str) -> bool {
+    let rest = std.text.strip_prefix(text, "ctx_") ?? ""
+    !rest.is_empty() && std.bytes.of_str(rest).all { b => std.text.is_ascii_alnum(b) || b == '_' || b == '-' }
+}
+
+fn is_sha(text: str) -> bool {
+    (text.len() == 40 || text.len() == 64) && std.bytes.of_str(text).all { b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }
+}
+
+/// What `worktree-closeout` is given, now and by the retry.
+fn closeout_args(item: str, landing: Landing, identity: str) -> Vec<str> {
+    ["--landed", item.clone(), landing.dispatch.clone(), landing.tool.clone(), landing.expected.clone(), landing.landed.clone(), identity.clone()]
+}

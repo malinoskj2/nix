@@ -16,9 +16,8 @@ const safeGit = resolve(process.argv[4] ?? 'safe-git')
 const plant = resolve(process.argv[5] ?? fileURLToPath(new URL('../safe-git/plant.sh', import.meta.url)))
 const workers = resolve(process.argv[6] ?? fileURLToPath(new URL('./check-workers.mjs', import.meta.url)))
 const archive = resolve(process.argv[7] ?? fileURLToPath(new URL('./archive.mjs', import.meta.url)))
-const itemClose = resolve(process.argv[8] ?? fileURLToPath(new URL('../item-close/item-close.sh', import.meta.url)))
-const retry = resolve(process.argv[9] ?? fileURLToPath(new URL('../item-close/retry.sh', import.meta.url)))
-const lazy = process.argv[10] ?? 'mcp-lazy'
+const itemClose = resolve(process.argv[8] ?? 'item-close')
+const lazy = process.argv[9] ?? 'mcp-lazy'
 const bash = process.env.TEST_BASH ?? execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim()
 const git = execFileSync(bash, ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
 const compareBytes = execFileSync(bash, ['-c', 'command -v cmp'], { encoding: 'utf8' }).trim()
@@ -239,7 +238,6 @@ function fixture(t, mode, options = [], accounting = { initial: { 'worker-list':
 shift 3
 printf '%s\\0' "$@" > "$FIXTURE/job"
 `)
-    executable('sleep', 'true')
     const commit = (repo, message) => gitRun('-C', repo, '-c', 'user.name=Fixture', '-c',
       'user.email=fixture@example.invalid', 'commit', '-qm', message)
     const rev = repo => gitRun('-C', repo, 'rev-parse', 'HEAD').toString().trim()
@@ -293,7 +291,7 @@ printf '%s\\0' "$@" > "$FIXTURE/job"
       }
     }
     if (options.includes('--dry-run')) writeFileSync(join(dir, 'done'), '')
-    request = ['-euo', 'pipefail', itemClose, ...options, '42', '--landed', 'ctx_follow',
+    request = ['-c', 'exec "$@"', '_', itemClose, ...options, '42', '--landed', 'ctx_follow',
       rebase ? 'repo-land' : 'nix-land', expected, landed]
   }
   executable('real-safe-git', `SAFE_GIT_REAL=${git} exec ${safeGit} "$@"\n`)
@@ -416,7 +414,7 @@ case "$1 $2" in
     fi ;;
   'worktree show')
     if [[ $MODE == landing-* && ! -d "$FIXTURE/work" ]]; then
-      jq -n --arg selector "$4" '{ok:false,error:{code:"selector_not_found", data:{selector:$selector}}}'
+      jq -n --arg selector "$4" '{ok:false,error:{code:"selector_not_found", message:"no such worktree", data:{selector:$selector}}}'
       exit 1
     fi
     identity=identity:fixture
@@ -517,7 +515,7 @@ esac
     cwd: dir, encoding: 'utf8', timeout: 20_000,
     stdio: fd === undefined ? 'pipe' : ['pipe', 'pipe', 'pipe', fd],
     env: { ...process.env, ...mockEnv, PATH: `${bin}:${process.env.PATH}`, FIXTURE: dir,
-      XDG_STATE_HOME: dir, ITEM_CLOSE_RETRY: retry, REAL_STAT: stat, MODE: mode, WORKTREE_CLOSEOUT_WORKERS: workers, WORKTREE_CLOSEOUT_ARCHIVE: archive,
+      XDG_STATE_HOME: dir, ITEM_CLOSE_RETRY_DELAYS: '0 0 0', REAL_STAT: stat, MODE: mode, WORKTREE_CLOSEOUT_WORKERS: workers, WORKTREE_CLOSEOUT_ARCHIVE: archive,
       ORCA_AGENT_SESSION_ID: 'coordinator', ORCA_TERMINAL_HANDLE: '', ACCOUNTING: JSON.stringify(accounting),
       REAL_CMP: compareBytes, WORKTREE_CLOSEOUT_PROC_SCAN: procScan },
   })
@@ -2002,13 +2000,13 @@ test('landing closes the item before waiting and retries in the same Run only af
     assert.match(result.stdout, /Retry scheduled/u)
     assert(existsSync(work) && !existsSync(backup))
     const [command, ...args] = readFileSync(join(dir, 'job'), 'utf8').split('\0').slice(0, -1)
-    assert.equal(command, 'bash')
+    assert.equal(args[0], '--retry')
     const released = chatAccounting(({ rows, original }) => {
       if (changed === 'missing') rows.pop()
       if (changed === 'retained') original.resource.retainedReason = 'user_requested'
     })
     released.tree = initial.tree
-    const next = run({ initial: changed === 'expired' ? initial : released, status: changed === 'reopened' ? 'open' : 'done' }, args)
+    const next = run({ initial: changed === 'expired' ? initial : released, status: changed === 'reopened' ? 'open' : 'done' }, ['-c', 'exec "$@"', '_', command, ...args])
     assert.equal(next.status, changed === 'released' ? 0 : changed === 'expired' ? 75 : 1, changed + next.stderr)
     assert.equal(existsSync(work), changed !== 'released')
     assert.equal(existsSync(backup), changed === 'released')
