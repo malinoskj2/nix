@@ -8,6 +8,9 @@ namespace kit
 pub fn run<T: cli.Command>(name: str, body: T -> Result<(), Failed>) -> u8 needs { std.sys.Env, std.sys.Stdio } {
     let args = std.os.args()
     let json = wants_json(args)
+    if missing_value<T>(name, args) is .Some(stopped) {
+        return report(name, json, usage("${refusal(stopped.message)}; run '$name --help'"))
+    }
     match try cli.parse_spec<T>(cli.describe<T>(name), args) {
         .Ok(parsed) => match body(parsed) {
             .Ok(_) => 0,
@@ -19,6 +22,19 @@ pub fn run<T: cli.Command>(name: str, body: T -> Result<(), Failed>) -> u8 needs
             report(name, json, usage("${refusal(stopped.message)}; run '$name --help'"))
         },
     }
+}
+
+/// The refusal of an option whose value would be the next option. `cli` takes `--out --dry-run` as
+/// a file named `--dry-run` and drops the flag, so such a value has to be written `--out=--dry-run`.
+priv fn missing_value<T: cli.Command>(name: str, args: [str]) -> Option<cli.Usage> {
+    for i in 1..args.len() {
+        if args[i - 1] == "--" { return .None }
+        if !args[i].starts_with("--") || args[i] == "--" { continue }
+        if (try cli.parse_spec<T>(cli.describe<T>(name), args[0..i])) is .Err(stopped) {
+            if stopped.kind is .Error(reason) && reason is .MissingValue { return .Some(stopped.clone()) }
+        }
+    }
+    .None
 }
 
 /// The reason in a refusal, which `cli` words as an `error:` paragraph before its tips and usage.

@@ -21,7 +21,7 @@ Tools in another language stay in it until they are ported.
 1. **Help.** `-h` and `--help` work at every level, print on stdout and exit 0.
    Help describes each command and option, gives the defaults and has an example.
 2. **Arguments.** Every argument is used or refused, including extra ones and
-   repeated options. A tool that deletes, switches or stops something does
+   repeated options. A value starting with `--` is written `--option=value`. A tool that deletes, switches or stops something does
    nothing without arguments.
 3. **Exit codes.** 0 is success, 1 is a failure or findings, and 2 is a command
    line the tool refuses. Help lists any other code.
