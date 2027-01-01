@@ -1,6 +1,6 @@
 namespace sandbox
 
-const LONGEST: u64 = 56
+pub const LONGEST_NAME: u64 = 56
 const KEPT: u64 = 33
 
 /// The container name for `alias`. The egress gate binds
@@ -8,8 +8,8 @@ const KEPT: u64 = 33
 /// 107 bytes, so a long alias keeps its start and a digest of the whole.
 pub fn instance_name(alias: str, suffix: str) -> str {
     let whole = "agent-sandbox-$alias$suffix"
-    if whole.len() <= LONGEST { return whole }
-    let start = alias[0..KEPT - suffix.len()].clone()
+    if whole.len() <= LONGEST_NAME { return whole }
+    let start = alias[0..alias.floor_char_boundary(KEPT - suffix.len())].clone()
     while start.ends_with("-") || start.ends_with(".") || start.ends_with("_") {
         start = start[0..start.len() - 1].clone()
     }

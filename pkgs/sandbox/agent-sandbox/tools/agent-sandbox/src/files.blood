@@ -1,0 +1,158 @@
+namespace launcher
+
+/// What `path` leads to, through any link.
+priv fn target(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    .Some(std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { std.sys.IoError { .. } => return .None })
+}
+
+fn is_dir(path: str) -> bool needs { std.sys.Fs } { target(path) is .Some(found) && found.kind is .Dir }
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } { target(path) is .Some(found) && found.kind is .File }
+
+fn is_present(path: str) -> bool needs { std.sys.Fs } { target(path).is_some() }
+
+fn has_content(path: str) -> bool needs { std.sys.Fs } { target(path) is .Some(found) && found.len > 0 }
+
+fn is_link(path: str) -> bool needs { std.sys.Fs } {
+    let found = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    found.kind is .Symlink
+}
+
+/// Whether anything stands at `path`, a dangling link included.
+fn is_taken(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? true }
+
+fn is_within(path: str, folder: str) -> bool { path == folder || path.starts_with("$folder/") }
+
+/// `path` with every link resolved. Parts of it may be missing.
+fn real_path(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.resolve(path) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot resolve $path: ${kind.message()}"),
+    }
+}
+
+fn make_dir(path: str) needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.make_dir_all(path) catch {
+        std.sys.IoError { kind, path: at } => fail kit.failed("cannot make $at: ${kind.message()}"),
+    }
+}
+
+/// Makes a folder that must not exist yet and that only its owner can enter.
+fn make_private_dir(path: str) needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.create_dir_mode(path, 0o700) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot make $path: ${kind.message()}"),
+    }
+}
+
+/// Makes `path` if it is missing and closes it to everyone but its owner.
+fn own_dir(path: str) needs { std.sys.Fs } fails { kit.Failed } {
+    make_dir(path)?
+    set_mode(path, 0o700)?
+}
+
+fn set_mode(path: str, mode: u32) needs { std.sys.Fs } fails { kit.Failed } {
+    try {
+        let file = std.sys.Fs.open(path, .Read)?
+        let done = try std.sys.set_file_mode(file, mode)
+        std.sys.Fs.close(move file) ?? ()
+        done?
+    } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot change the mode of $path: ${kind.message()}"),
+    }
+}
+
+fn read(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let bytes = std.sys.Fs.read(path) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $path: ${kind.message()}"),
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
+/// The lines of a host setting, or none without the file.
+fn read_lines(path: str) -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {
+    if has_content(path) { read(path)?.lines() } else { [] }
+}
+
+fn write(path: str, text: str) needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.write_atomic(path, text) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot write $path: ${kind.message()}"),
+    }
+}
+
+/// The names in `folder`, without dot files, like a shell's `*`.
+fn names_in(folder: str) -> Vec<str> needs { std.sys.Fs } {
+    let entries = std.sys.Fs.list(folder) catch { std.sys.IoError { .. } => return [] }
+    [entry.name.clone() for entry in entries if !entry.name.starts_with(".")]
+}
+
+fn is_empty_dir(folder: str) -> bool needs { std.sys.Fs } {
+    let found = std.sys.Fs.list_lossless(folder) catch { std.sys.IoError { .. } => return true }
+    found.entries.is_empty() && found.invalid.is_empty()
+}
+
+fn remove(path: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(path) ?? () }
+
+fn rename(from: str, to: str) needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.rename(from, to) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot move $from to $to: ${kind.message()}"),
+    }
+}
+
+/// A new folder or file named after `pattern`, whose trailing Xs are replaced.
+fn temporary_dir(pattern: str) -> str needs { std.sys.Process } fails { kit.Failed } {
+    std.text.strip_suffix(kit.capture(["mktemp", "-d", "--", pattern.clone()], 30)?, "\n") ?? ""
+}
+
+fn run(argv: Vec<str>) needs { std.sys.Process } fails { kit.Failed } {
+    if sandbox.problem(argv) is .Some(why) { fail kit.failed(why) }
+}
+
+/// Whether `argv` succeeds. Its own words, if any, go to standard error.
+fn succeeds(argv: Vec<str>, seconds: u64) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    let output = try kit.outcome(argv, seconds)
+    match output {
+        .Ok(done) => {
+            if !done.stderr.trim().is_empty() { std.sys.Stdio.eprintln(done.stderr.trim()) }
+            done.status is .Code(0)
+        },
+        .Err(failure) => {
+            warn(failure.message)
+            false
+        },
+    }
+}
+
+fn holds(argv: Vec<str>, seconds: u64) -> bool needs { std.sys.Process } {
+    let output = try kit.outcome(argv, seconds)
+    output is .Ok(done) && done.status is .Code(0)
+}
+
+/// Whether a folder that an automount may serve can be entered. Such a mount can hang, so this
+/// gives up in time.
+fn is_reachable(path: str, seconds: u64) -> bool needs { std.sys.Process } {
+    holds(["timeout", "$seconds", "test", "-d", path.clone()], seconds + 10)
+}
+
+fn warn(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("$TOOL: $message") }
+
+/// The same failure as a refusal, which exits 2.
+fn refused(failure: kit.Failed) -> kit.Failed { kit.usage(failure.message) }
+
+/// Replaces `to` with `from` when that is newer or `to` is missing. Sandboxes can write beside
+/// `to`, so a link there is refused.
+fn copy_if_newer(from: str, to: str) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    if is_link(to) { fail kit.failed("refusing symlink $to") }
+    let .Some(theirs) = target(from) else { return }
+    if !(theirs.kind is .File) { return }
+    if target(to) is .Some(ours) {
+        if ours.kind is .File && ours.modified.ns >= theirs.modified.ns { return }
+    }
+    run(["cp", "--remove-destination", "--", from.clone(), to.clone()])?
+}
+
+/// Starts a file the sandbox then keeps for itself.
+fn seed_if_empty(from: str, to: str) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    if is_link(to) { fail kit.failed("refusing symlink $to") }
+    if !is_file(from) || has_content(to) { return }
+    run(["cp", "--remove-destination", "--", from.clone(), to.clone()])?
+    run(["chmod", "u+w", "--", to.clone()])?
+}

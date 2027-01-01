@@ -35,21 +35,19 @@ pub fn Places.workspace_state(places: Places, workspace: str) -> str {
 
 /// Makes a listed workspace's private home, refusing any link on the way.
 pub fn prepare_workspace_home(state: str) needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
-    mount_points(state, [("dir", "home")])?
+    mount_points(state, "dir", ["home"])?
     for folder in [std.path.parent(state) ?? state, state.clone()] {
         if problem(["chmod", "700", "--", folder.clone()]) is .Some(why) { fail kit.failed(why) }
     }
 }
 
-/// Makes each `(dir or file, path below root)` that is missing, one step at a time and without
-/// following links, since a sandbox can write to the folders above it.
-pub fn mount_points(root: str, points: [(str, str)]) needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
-    let command: Vec<str> = ["node", "--", setting("AGENT_SANDBOX_MOUNT_POINT") ?? "", root.clone()]
-    for (kind, path) in points {
-        command.push(kind.clone())
-        command.push(path.clone())
-    }
-    if problem(command) is .Some(why) { fail kit.failed(why) }
+/// Makes each of `paths` below `root`, as a "dir" or a "file", where it is missing. It goes one step
+/// at a time and never through a link, since a sandbox can write to the folders above it.
+pub fn mount_points(root: str, kind: str, paths: [str]) needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    let command = argv(["node", "--", setting("AGENT_SANDBOX_MOUNT_POINT") ?? "", root.clone(), kind.clone()], paths)
+    let output = kit.outcome(command, 60)?
+    if output.status is .Code(0) { return }
+    fail kit.failed(std.text.strip_prefix(output.stderr.trim(), "agent-sandbox: ") ?? output.stderr.trim())
 }
 
 pub fn digest(text: str) -> str {

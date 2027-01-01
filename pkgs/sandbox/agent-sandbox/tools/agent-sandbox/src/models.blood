@@ -1,0 +1,91 @@
+namespace launcher
+
+priv fn Launch.model_setting(launch: Launch, name: str) -> str { "${launch.places.home}/.config/local-models/$name" }
+
+fn Launch.model_root(launch: Launch) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let setting = launch.model_setting("root")
+    if has_content(setting) { trimmed(read(setting)?) } else { "${launch.places.home}/.local/share/models" }
+}
+
+/// `text` without the newlines at its end, as a shell's `$(<file)` reads it.
+priv fn trimmed(text: str) -> str {
+    let kept = text.clone()
+    while kept.ends_with("\n") { kept = kept[0..kept.len() - 1].clone() }
+    kept
+}
+
+/// Whether this host keeps copies of its models on faster disks.
+fn Launch.has_tiered_models(launch: Launch) -> bool needs { std.sys.Fs } {
+    !launch.work && has_content(launch.model_setting("tiered"))
+}
+
+fn Launch.mount_models(mut launch: Launch)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    if launch.work { return }
+    let root = launch.model_root()?
+    std.sys.Fs.make_dir_all(root) ?? ()
+    if !launch.has_tiered_models() { launch.mount_read_only(root, root) } else {
+        if is_dir(root) {
+            launch.point(root, root)
+            launch.bind_model(root, root)
+        }
+        if is_dir("$root/source-by-name") {
+            // This child mount lands on the model root, not the shared home.
+            sandbox.mount_points(root, "dir", ["by-name"])?
+            launch.bind_model("$root/source-by-name", "$root/by-name")
+        }
+    }
+}
+
+priv fn Launch.bind_model(mut launch: Launch, source: str, at: str) {
+    launch.mounts.push("--mount")
+    launch.mounts.push("type=bind,src=$source,dst=$at,readonly,bind-recursive=disabled")
+}
+
+/// Mounts the other model stores. Entering a store triggers its automount. A store that must be a
+/// mount is bound only while a filesystem other than autofs is mounted on it, never the directory
+/// beneath.
+fn Launch.mount_model_stores(mut launch: Launch) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    if launch.work { return }
+    let must_be_mounted = read_lines(launch.model_setting("mounted-stores"))?
+    for store in read_lines(launch.model_setting("stores"))? {
+        if store.is_empty() || !is_reachable("$store/.", 15) { continue }
+        if must_be_mounted.contains(store) {
+            let mounted = false
+            for kind in mounted_kinds(store) { if kind != "autofs" { mounted = true } }
+            if !mounted { continue }
+        }
+        launch.mount_read_only(store, store)
+    }
+}
+
+/// Docker's arguments for the model copies on faster disks. A store that was replaced since
+/// local-models listed it is left out.
+fn Launch.model_copies(mut launch: Launch) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let words: Vec<str> = []
+    if !launch.has_tiered_models() { return words }
+    let root = launch.model_root()?
+    let listed = kit.capture(["local-models", "sandbox-stores", "--root", root], 60) catch {
+        failure => {
+            warn("starting without the SSD model copies: ${failure.message}")
+            return words
+        },
+    }
+    for line in listed.lines() {
+        let fields = line.split("\t")
+        if fields.len() != 3 { continue }
+        let .Some(found) = target(fields[1]) else { continue }
+        if "${found.dev}:${found.inode}" != fields[2] { continue }
+        launch.point(fields[1], fields[1])
+        append(mut words, [
+            "--mount", "type=bind,src=${fields[1]},dst=${fields[1]},readonly,bind-recursive=disabled",
+            "--env", "LOCAL_MODELS_SANDBOX_${std.text.ascii_upper_str(fields[0])}=${fields[2]}",
+        ])
+    }
+    words
+}

@@ -24,7 +24,7 @@ import unittest
 
 HERE = Path(__file__).parent
 CLEAN = shlex.split(os.environ["AGENT_SANDBOX_CLEAN"])
-LAUNCHER = HERE / "agent-sandbox.sh"
+LAUNCHER = shlex.split(os.environ["AGENT_SANDBOX"])
 
 STUBS = {
     "docker": """#!/bin/sh
@@ -120,15 +120,8 @@ class LauncherMounts(unittest.TestCase):
         )
         self.sync_credentials.chmod(0o755)
         self.media_library = self.root / "mnt/media"
-        script = (
-            LAUNCHER.read_text()
-            .replace("runtime=/run/user/$uid", f"runtime={self.root}/run")
-            .replace("media_library=/mnt/media\n", f"media_library={self.media_library}\n")
-        )
-        self.script = self.root / "agent-sandbox.sh"
-        self.script.write_text(script)
         self.env = {
-            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "PATH": f"{bin_dir}:{os.environ.get('AGENT_SANDBOX_PATH', os.environ['PATH'])}",
             "HOME": str(self.home),
             "TMPDIR": str(self.root),
             "STUB_LOG": str(self.log),
@@ -145,9 +138,10 @@ class LauncherMounts(unittest.TestCase):
             "AGENT_SANDBOX_SYNC_CREDENTIALS": str(self.sync_credentials),
             "AGENT_SANDBOX_ORCA_PATH": "/usr/bin",
             "AGENT_SANDBOX_ORCA_RELAY": str(bin_dir / "orca-relay"),
-            "AGENT_SANDBOX_EGRESS_LIB": str(LAUNCHER.with_name("egress.sh")),
+            "AGENT_SANDBOX_EGRESS_LIB": str(HERE / "egress.sh"),
             "AGENT_SANDBOX_EGRESS_CONFIG": str(self.root / "no-egress.json"),
             "AGENT_SANDBOX_EMPTY_DIR": str(self.empty),
+            "AGENT_SANDBOX_MEDIA_LIBRARY": str(self.media_library),
             **GIT_ENV,
         }
         self.nix = self.home / "nix"
@@ -185,7 +179,7 @@ class LauncherMounts(unittest.TestCase):
 
     def launch(self, *args, env=None, cwd=None):
         result = subprocess.run(
-            ["bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", str(self.script), *args],
+            [*LAUNCHER, *args],
             cwd=cwd or self.worktree,
             env={**self.env, **(env or {})},
             capture_output=True,
@@ -213,6 +207,23 @@ class LauncherMounts(unittest.TestCase):
         joined = "\n".join(argv)
         for needle in ("host-wayland", "host-clipboard", "/tmp/screenshot", "tohru-screens"):
             self.assertNotIn(needle, joined)
+
+    def test_containers_run_as_the_user_who_launched_them(self):
+        for args in ((), ("--participation", "--codex")):
+            argv, _ = self.launched(*args)
+            self.assertEqual(argv[argv.index("--user") + 1], f"{os.getuid()}:{os.getgid()}")
+            self.assertEqual(argv.count("--user"), 1)
+
+    def test_root_is_refused_before_docker_runs(self):
+        as_root = ["unshare", "--map-root-user"]
+        if subprocess.run([*as_root, "true"], capture_output=True).returncode != 0:
+            self.skipTest("no user namespaces here")
+        result = subprocess.run(
+            [*as_root, *LAUNCHER], cwd=self.worktree, env=self.env, capture_output=True, text=True, timeout=30
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("refusing to run as root", result.stderr)
+        self.assertEqual(list(self.log.iterdir()), [])
 
     def test_display_directory_holds_only_the_socket_side_in_the_container(self):
         name = "agent-sandbox-display-test"
@@ -791,7 +802,7 @@ class LauncherMounts(unittest.TestCase):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX)
             process = subprocess.Popen(
-                ["bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", str(self.script)],
+                LAUNCHER,
                 cwd=self.worktree,
                 env=self.env,
                 stdout=subprocess.DEVNULL,
@@ -2412,7 +2423,7 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
     def test_a_second_signal_does_not_cut_container_removal_short(self):
         (self.log / "dockerd-down").write_text("down\n" * 8)
         process = subprocess.Popen(
-            ["bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", str(self.script)],
+            LAUNCHER,
             cwd=self.worktree,
             env={**self.env, "DOCKER_START_BLOCKS": "1"},
             stdout=subprocess.DEVNULL,

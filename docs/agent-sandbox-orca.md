@@ -152,6 +152,17 @@ would go and `agent-sandbox-clean --now` deletes it.
 Add `--dry-run` to any of them to see what would be stopped and deleted. Without an
 option, `agent-sandbox-kill` and `agent-sandbox-clean` change nothing and exit 2.
 
+If sandboxes stop starting after a change to the launcher, go back to the earlier Bash one
+with a file on the host. It applies to the next launch, without a rebuild:
+
+```sh
+touch ~/.config/agent-sandbox/use-old-launcher
+```
+
+Each launch then says that it uses `agent-sandbox-old`. Remove the file to return to the
+current launcher. Running sandboxes keep the launcher they started with. The old one doesn't
+hold off `agent-sandbox-clean` while it starts.
+
 Orca's pane, worktree, terminal, launch-token, and hook
 environment travels with the agent process. Further arguments go to the
 selected agent.

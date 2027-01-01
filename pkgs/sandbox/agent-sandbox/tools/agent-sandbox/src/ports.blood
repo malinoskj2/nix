@@ -1,0 +1,117 @@
+namespace launcher
+
+const PREVIEW_PORTS: [u64; 5] = [8080, 8081, 8082, 8083, 8084]
+const FIRST_DISPLAY_PORT: u64 = 5900
+const FIRST_SEARCHED_PORT: u64 = 18080
+const LAST_SEARCHED_PORT: u64 = 20999
+const LAST_PORT: u64 = 65535
+
+/// A host port that leads to one inside the container. Previews are open on every interface, the
+/// displays on loopback only.
+@derive(Copy)
+struct Published { host: u64, inside: u64, preview: bool }
+
+/// Every host port containers publish, including created ones that don't listen yet.
+fn reserved_ports() -> std.Set<u64> needs { std.sys.Process } fails { kit.Failed } {
+    let ports = std.Set.new<u64>()
+    let containers = sandbox.lines(["docker", "ps", "-aq"])?
+    if containers.is_empty() { return ports }
+    let format = "{{range $$p, $$b := .HostConfig.PortBindings}}{{range $$b}}{{.HostPort}} {{end}}{{end}}"
+    // A container that is removed meanwhile makes this fail after it has named the others' ports.
+    let output = kit.outcome(sandbox.argv(["docker", "container", "inspect", "--format", format], containers), 60)?
+    for word in std.text.split_whitespace(output.stdout) {
+        let _ = ports.insert(std.num.parse_u64(word) catch { std.Malformed { .. } => continue, std.Overflow => continue })
+    }
+    ports
+}
+
+fn is_free(port: u64, reserved: std.Set<u64>) -> bool needs { std.sys.Net } {
+    if port == 0 || port > LAST_PORT || reserved.contains(port) { return false }
+    let loopback = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: port.to_u16() }
+    match try std.sys.Net.connect(loopback, .Some(std.os.Timespec { sec: 2, nsec: 0 })) {
+        .Ok(socket) => {
+            std.sys.Net.close(move socket) ?? ()
+            false
+        },
+        .Err(_) => true,
+    }
+}
+
+fn free_port(first: u64, last: u64, reserved: std.Set<u64>) -> Option<u64> needs { std.sys.Net } {
+    for port in first..last + 1 { if is_free(port, reserved) { return .Some(port) } }
+    .None
+}
+
+fn are_free(first: u64, reserved: std.Set<u64>) -> bool needs { std.sys.Net } {
+    for port in first..first + PREVIEW_PORTS.len() { if !is_free(port, reserved) { return false } }
+    true
+}
+
+/// The identity's own preview ports, kept across restarts.
+fn Launch.preview_base(launch: Launch) -> Option<u64> needs { std.sys.Env, std.sys.Process, std.sys.Stdio } {
+    let .Some(tool) = sandbox.setting("AGENT_SANDBOX_PREVIEW_PORTS_TOOL") else { return .None }
+    let identity = sandbox.setting("AGENT_SANDBOX_IDENTITY") ?? sandbox.setting("AGENT_SANDBOX_NAME") ?? launch.folder
+    let said = kit.capture([tool, identity], 60) catch {
+        failure => {
+            warn(failure.message)
+            return .None
+        },
+    }
+    .Some(std.num.parse_u64(said.trim()) catch { std.Malformed { .. } => return .None, std.Overflow => return .None })
+}
+
+/// Picks the display and preview ports for one try at creating the container.
+fn pick_ports(stable: Option<u64>, reserved: std.Set<u64>) -> Vec<Published>
+    needs { std.sys.Net, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let taken = reserved.clone()
+    let ports: Vec<Published> = []
+    let next = FIRST_DISPLAY_PORT
+    for inside in [5900u64, 5901] {
+        let .Some(host) = free_port(next, LAST_PORT, taken) else { fail kit.failed("no free display ports") }
+        let _ = taken.insert(host)
+        ports.push(Published { host, inside, preview: false })
+        next = host + 1
+    }
+    let own: Option<u64> = .None
+    if stable is .Some(first) {
+        if are_free(first, taken) { own = .Some(first) } else {
+            warn("preview ports $first-${first + PREVIEW_PORTS.len() - 1} are in use, so this launch takes others")
+        }
+    }
+    next = own ?? FIRST_SEARCHED_PORT
+    for inside in PREVIEW_PORTS {
+        let host = next
+        if own is .None {
+            let .Some(found) = free_port(next, LAST_SEARCHED_PORT, taken) else {
+                fail kit.failed("no free preview ports in $FIRST_SEARCHED_PORT-$LAST_SEARCHED_PORT")
+            }
+            host = found
+        }
+        ports.push(Published { host, inside, preview: true })
+        next = host + 1
+    }
+    ports
+}
+
+/// Docker's arguments for `ports`. Forwarders stand in for published ports on an internal network.
+fn publication(ports: [Published], address: str, publish: bool) -> Vec<str> {
+    let words: Vec<str> = []
+    for port in ports {
+        if publish {
+            words.push("--publish")
+            words.push(if port.preview { "${port.host}:${port.inside}" } else { "127.0.0.1:${port.host}:${port.inside}" })
+        }
+        if port.preview {
+            words.push("--env")
+            words.push("AGENT_PREVIEW_URL_${port.inside}=http://$address:${port.host}")
+        } else if port.inside == 5901 {
+            words.push("--env")
+            words.push("AGENT_SANDBOX_VNC_URL=vnc://127.0.0.1:${ports[0].host}")
+            words.push("--env")
+            words.push("AGENT_PREVIEW_PORTS=8080 8081 8082 8083 8084")
+        }
+    }
+    words
+}

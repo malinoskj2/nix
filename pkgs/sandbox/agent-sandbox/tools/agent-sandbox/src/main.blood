@@ -1,0 +1,77 @@
+namespace launcher
+
+const TOOL: str = "agent-sandbox"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Start a sandbox container in the current folder and run an agent or a command in it.\n\nThe sandbox ends with that program. agent-sandbox-exec starts one for a Git repository or an Orca chat.",
+    after_help: "Exit codes:\n  The program's own, 2 for a refused command line or folder, or 130 and 143 after a signal\n\nExamples:\n  agent-sandbox\n  agent-sandbox --codex resume --last\n  agent-sandbox --display bash",
+)
+pub struct Args {
+    @cli.Command(help: "Bring up sway and the nested Hyprland at startup")
+    display: bool
+    @cli.Command(value_name: "FOLDER", help: "Use the private home that this folder in steam-worktrees keeps")
+    steam_workspace: Option<str>
+    @cli.Command(help: "Run a group chat vote: the agent, its login and nothing else of the host's")
+    participation: bool
+    @cli.Command(help: "Run Claude with the arguments that follow")
+    claude: bool
+    @cli.Command(help: "Run Codex with the arguments that follow")
+    codex: bool
+    @cli.Command(help: "Run Antigravity with the arguments that follow")
+    antigravity: bool
+    @cli.Command(help: "Run OpenCode with the arguments that follow")
+    opencode: bool
+    @cli.Command(positional: true, value_name: "COMMAND", help: "What to run instead of an agent; the image's default is Claude")
+    command: Vec<str>
+}
+
+pub fn main() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
+{
+    let (own, rest) = split_arguments(std.os.args())
+    kit.run_args_for_code<Args>(TOOL, own) { args => try launch(args, rest) }
+}
+
+/// Splits the launcher's own options from the command line of the program it runs, which starts
+/// after an agent's option or at the first word that isn't an option.
+fn split_arguments(args: [str]) -> (Vec<str>, Vec<str>) {
+    let own: Vec<str> = []
+    let rest: Vec<str> = []
+    let handed_over = false
+    let value_next = false
+    for arg in args {
+        if handed_over { rest.push(arg.clone()) } else if value_next {
+            own.push(arg.clone())
+            value_next = false
+        } else if arg == "--" {
+            handed_over = true
+        } else if arg.starts_with("-") {
+            own.push(arg.clone())
+            value_next = arg == "--steam-workspace"
+            handed_over = arg == "--claude" || arg == "--codex" || arg == "--antigravity" || arg == "--opencode"
+        } else {
+            rest.push(arg.clone())
+            handed_over = true
+        }
+    }
+    (own, rest)
+}
+
+priv fn launch(args: Args, rest: Vec<str>) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    sandbox.refuse_malformed_arguments()?
+    let launch = plan(args)?
+    let live = Live.open()?
+    let ended = try {
+        live.hold_off_cleaning(launch.places)?
+        if launch.participation { launch.participate(mut live, rest)? } else { launch.start(mut live, rest)? }
+    }
+    launch.clean_up(move live)
+    match ended {
+        .Ok(status) => status,
+        .Err(stopped) => if stopped.kind == INTERRUPTED { stopped.code } else { fail stopped },
+    }
+}

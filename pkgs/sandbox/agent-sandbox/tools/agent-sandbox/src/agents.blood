@@ -1,0 +1,245 @@
+namespace launcher
+
+/// The MCP server on the host's loopback, which a sandbox can't reach.
+const DISCORD_CONTEXT: str = "http://127.0.0.1:7781/mcp"
+
+fn instructions() -> str needs { std.sys.Env } { sandbox.setting("AGENT_SANDBOX_INSTRUCTIONS") ?? "" }
+
+fn Launch.set_up_claude(mut launch: Launch, live: Live)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let claude = "${launch.places.home}/.claude"
+    // Its service does the same for running sandboxes.
+    sync_login(launch.home, 30)?
+    // Writable so /effort can save; Home Manager re-merges it on each switch.
+    seed_if_empty("$claude/settings.json", "${launch.home}/.claude/settings.json")?
+    for name in ["CLAUDE.md", "skills", "hooks", "agents", "commands", "output-styles", "plugins", "rules"] {
+        launch.mount_read_only("$claude/$name", "$claude/$name")
+    }
+    for name in ["tasks", "tasks-archive", "projects"] {
+        make_dir("$claude/$name")?
+        launch.point("$claude/$name", "$claude/$name")
+        launch.mount("$claude/$name:$claude/$name")
+    }
+    // Host Claude loads the auto-memory and resumes the transcripts kept here for Tohru and Chad,
+    // and for the human's sessions in ~ and the nix repository, which sandboxes can't write
+    // either. Sandbox sessions there get a copy of their own instead.
+    for folder in sandbox.argv(launch.protected, [launch.places.home.clone(), launch.nix.clone()]) {
+        let name = project_name(folder)
+        let project = "$claude/projects/$name"
+        if is_taken(project) && !sandbox.is_real_folder(project) {
+            fail kit.usage("refusing to start: $project is not a plain directory")
+        }
+        make_dir(project)?
+        if launch.protected.contains(folder) { launch.mount("$project:$project:ro") } else {
+            let own = "${launch.places.data}/claude-projects/$name"
+            seed_claude_project(project, own, live) catch { failure => fail stop_or_refuse(failure) }
+            launch.mount("$own:$project")
+        }
+    }
+    if is_dir("$claude/plugins/data") {
+        let data = "${launch.places.data}/plugin-data"
+        make_dir(data)?
+        launch.mount("$data:$claude/plugins/data")
+    }
+}
+
+/// Claude's name for a folder in its projects.
+fn project_name(folder: str) -> str {
+    let name = ""
+    for i in 0..folder.len() {
+        let byte = std.text.byte(folder, i)
+        if !folder.is_char_boundary(i) { continue }
+        let kept = (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+        name.push(if kept { folder[i..i + 1] } else { "-" })
+    }
+    name
+}
+
+fn sync_login(home: str, seconds: u64) needs { std.sys.Env, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let sync = sandbox.setting("AGENT_SANDBOX_SYNC_CREDENTIALS") ?? "agent-sandbox-sync-credentials"
+    if !succeeds(["timeout", "--kill-after=5", "$seconds", sync, home.clone()], seconds + 15) {
+        fail kit.failed("could not check the sandbox's Claude login")
+    }
+}
+
+priv fn stop_or_refuse(failure: kit.Failed) -> kit.Failed {
+    if failure.kind == INTERRUPTED { failure.clone() } else { refused(failure) }
+}
+
+/// A sandbox's own copy of a host project starts from the host's memory files. It is staged and
+/// moved into place whole under a lock, so no launch mounts a half-seeded copy.
+priv fn seed_claude_project(project: str, own: str, live: Live)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let parent = std.path.parent(own) ?? own
+    make_dir(parent)?
+    let lock = live.lock_file(parent, .Read)?
+    let done = try {
+        if !is_taken(own) { stage_claude_project(project, own)? } else if !sandbox.is_real_folder(own) {
+            fail kit.failed("refusing to start: $own is not a plain directory")
+        }
+    }
+    std.sys.Fs.close(move lock) ?? ()
+    done?
+}
+
+priv fn stage_claude_project(project: str, own: str) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let stage = temporary_dir("$own.XXXXXXXX")?
+    try {
+        set_mode(stage, 0o755)?
+        if sandbox.is_real_folder("$project/memory") {
+            make_dir("$stage/memory")?
+            let entries = std.sys.Fs.list("$project/memory") catch {
+                std.sys.IoError { kind, .. } => fail kit.failed("cannot read $project/memory: ${kind.message()}"),
+            }
+            for entry in entries {
+                if !(entry.kind is .File) || !entry.name.ends_with(".md") { continue }
+                let _ = std.sys.Fs.copy_file_with("$project/memory/${entry.name}", "$stage/memory/${entry.name}", .{}) catch {
+                    std.sys.IoError { kind, .. } => fail kit.failed("cannot copy $project/memory/${entry.name}: ${kind.message()}"),
+                }
+            }
+        }
+        rename(stage, own)?
+    } catch {
+        failure => {
+            remove(stage)
+            fail failure
+        },
+    }
+}
+
+/// Every sandbox can run Codex, including Orca's SSH hosts. Authentication follows the newer copy;
+/// writable config is seeded once, including empty placeholders left by older launches.
+fn Launch.set_up_codex(mut launch: Launch, live: Live)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let codex = "${launch.places.home}/.codex"
+    let own = "${launch.home}/.codex"
+    copy_if_newer("$codex/auth.json", "$own/auth.json")?
+    let lock = live.lock_file(own, .Read)?
+    let done = try {
+        seed_if_empty("$codex/config.toml", "$own/config.toml")?
+        // Clean up both new copies and the writable config retained by existing sandboxes.
+        if is_file("$own/config.toml") && read("$own/config.toml")?.contains(DISCORD_CONTEXT) {
+            let program = sandbox.setting("AGENT_SANDBOX_CODEX") ?? "codex"
+            run(["env", "-C", own, "CODEX_HOME=$own", program, "mcp", "remove", "discord-context"])?
+        }
+    }
+    std.sys.Fs.close(move lock) ?? ()
+    done?
+
+    let agents = "$codex/AGENTS.md"
+    let source = agents.clone()
+    if is_file(instructions()) && has_content(instructions()) {
+        if is_file(agents) {
+            source = "${launch.made.relay}/codex-AGENTS.md"
+            write(source, "${read(agents)?}\n${read(instructions())?}")?
+        } else { source = instructions() }
+    }
+    launch.mount_read_only(source, agents)
+    for name in ["pstack-models.md", "rules", "skills", "plugins"] {
+        launch.mount_read_only("$codex/$name", "$codex/$name")
+    }
+}
+
+const AGY_TOKEN: str = ".gemini/antigravity-cli/antigravity-oauth-token"
+
+fn Launch.set_up_antigravity(mut launch: Launch) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let home = launch.places.home.clone()
+    let own = launch.home.clone()
+    // Without a Secret Service in the container, agy keeps its login in this file. A host whose agy
+    // also falls back to it shares its login, as with Codex.
+    copy_if_newer("$home/$AGY_TOKEN", "$own/$AGY_TOKEN")?
+    // agy saves trust, model and /config choices here; Home Manager re-merges Nix's keys on each switch.
+    seed_if_empty("$home/.gemini/antigravity-cli/settings.json", "$own/.gemini/antigravity-cli/settings.json")?
+    launch.mount_read_only("$home/.gemini/GEMINI.md", "$home/.gemini/GEMINI.md")
+    launch.mount_read_only("$home/.gemini/config/skills", "$home/.gemini/config/skills")
+
+    let rules = sandbox.setting("AGENT_SANDBOX_AGY_RULES") ?? ""
+    let host_rules = "$home/.gemini/config/rules"
+    if !is_dir(rules) {
+        launch.mount_read_only(host_rules, host_rules)
+        launch.mount_read_only(instructions(), "$home/.gemini/config/AGENTS.md")
+        return
+    }
+    let agents = "$own/.gemini/config/AGENTS.md"
+    if is_file(agents) && !is_link(agents) && !has_content(agents) { remove(agents) }
+    let merged = "${launch.made.relay}/gemini-rules"
+    make_dir(merged)?
+    for folder in [host_rules.clone(), rules] {
+        for name in names_in(folder) {
+            if name.ends_with(".md") && is_file("$folder/$name") && !is_taken("$merged/$name") {
+                run(["cp", "-L", "--", "$folder/$name", "$merged/$name"])?
+            }
+        }
+    }
+    launch.mount_read_only(merged, host_rules)
+}
+
+fn Launch.set_up_opencode(mut launch: Launch) needs { std.sys.Fs } fails { kit.Failed } {
+    let opencode = "${launch.places.home}/.config/opencode"
+    let config = "$opencode/opencode.json"
+    let source = config.clone()
+    // OpenCode merges the image's MCP servers with the user's host-only entries.
+    let text = if is_file(config) { read(config)? } else { "" }
+    if text.contains(DISCORD_CONTEXT) {
+        source = "${launch.made.relay}/opencode.json"
+        let parsed = std.json.Value.parse(text) catch { std.json.Bad { .. } => fail kit.failed("$config is not valid JSON") }
+        let kept = std.json.encode_pretty(without(parsed, ["mcp", "servers", "discord-context"]))
+        write(source, "$kept\n")?
+    }
+    launch.mount_read_only(source, config)
+    for name in ["AGENTS.md", "skills"] { launch.mount_read_only("$opencode/$name", "$opencode/$name") }
+}
+
+/// `value` without the member that `path` leads to.
+fn without(value: std.json.Value, path: [str]) -> std.json.Value {
+    let .Object { keys, values } = value else { return value.clone() }
+    let kept = std.json.object()
+    for i in 0..keys.len() {
+        if keys[i] != path[0] { kept.push(keys[i], values[i]) } else if path.len() > 1 {
+            kept.push(keys[i], without(values[i], path[1..path.len()]))
+        }
+    }
+    kept.finish()
+}
+
+/// OpenCode ran from the shared home in private workspaces until every agent took their home, so
+/// the first OpenCode launch there takes a copy of its sessions. Sandboxes write the shared home,
+/// so a symlink in it is refused rather than followed, and SQLite opens the database read-only.
+fn Launch.adopt_opencode_sessions(launch: Launch)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let from = "${launch.places.home_folder()}/.local/share/opencode"
+    let to = "${launch.home}/.local/share/opencode"
+    if is_taken(to) || !sandbox.is_real_folder(from) { return }
+    for name in ["opencode.db", "opencode.db-wal", "opencode.db-shm"] {
+        if is_link("$from/$name") || (is_present("$from/$name") && !is_file("$from/$name")) {
+            warn("not copying OpenCode's sessions: $from/$name isn't a regular file")
+            return
+        }
+    }
+    if !is_file("$from/opencode.db") { return }
+    sandbox.mount_points(launch.home, "dir", [".local/share"])?
+    let stage = temporary_dir("${launch.home}/.local/share/.opencode.XXXXXXXX")?
+    let copied = try {
+        run(["cp", "-a", "--no-dereference", "--", "$from/.", "$stage/"])?
+        for name in names_in(stage) {
+            if name.starts_with("opencode.db") { remove("$stage/$name") }
+        }
+        run(["sqlite3", "-readonly", "$from/opencode.db", ".backup '$stage/opencode.db'"])?
+        rename(stage, to)?
+    }
+    match copied {
+        .Ok(_) => warn("copied OpenCode's sessions from the shared home"),
+        .Err(failure) => {
+            remove(stage)
+            warn("could not copy OpenCode's sessions from the shared home: ${failure.message}")
+        },
+    }
+}

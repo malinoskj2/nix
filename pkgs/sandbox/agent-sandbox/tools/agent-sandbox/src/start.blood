@@ -1,0 +1,291 @@
+namespace launcher
+
+const CREATE_TRIES: u64 = 5
+const PREVIEW_TRIES: u64 = 12
+
+/// Starts a sandbox and answers its program's exit status.
+fn Launch.start(mut launch: Launch, mut live: Live, rest: [str]) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if launch.workspace is .Some(workspace) { launch.claim_workspace(mut live, workspace)? }
+    if launch.steam { launch.prepare_steam_state()? }
+    sandbox.mount_points(launch.home, "dir", [".claude", ".codex", ".config/git", ".gemini/antigravity-cli", ".gemini/config"])?
+    if launch.agent == "opencode" && launch.workspace.is_some() { launch.adopt_opencode_sessions()? }
+    launch.prepare_folders()?
+    launch.prepare_ssh()?
+    launch.write_accounts(launch.places.data)?
+    live.look()?
+    launch.set_up_agents(live)?
+    live.look()?
+
+    let instance = instance(std.path.file_name_in(.Posix, launch.folder) ?? "")?
+    let address = lan_address()
+    launch.make_runtime_folders(instance)?
+    launch.describe_container(instance)?
+    launch.mount_shared_folders()
+    if launch.steam { launch.mount_games()? }
+    launch.mount_nix_repository()?
+    launch.mount_protected_homes()?
+    let ssh = "${launch.places.data}/ssh"
+    launch.volume(MEDIA, MEDIA)
+    launch.read_only_volume("${launch.places.runtime}/agent-sandbox-codex", "/run/agent-sandbox-codex")
+    launch.read_only_volume("$ssh/host_ed25519", "/run/agent-sandbox-ssh/host_ed25519")
+    launch.read_only_volume("$ssh/authorized_keys", "/run/agent-sandbox-ssh/authorized_keys")
+    launch.mount_host_services()
+    launch.mount_host_home()?
+    launch.choose_opencode_model()?
+    launch.mount_account()?
+    launch.mount_antigravity_slot()?
+    launch.mount_chat_scratch()?
+    launch.mount_desktop_look()
+    launch.option(launch.mounts.clone())
+    launch.option(["--interactive"])
+    if std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) { launch.option(["--tty"]) }
+    // Refuse a bad mount point before anything contacts Docker.
+    launch.make_points()?
+    live.look()?
+
+    // A sandbox stopping for a restart can still hold this identity's ports for a moment; another
+    // live one of the same identity keeps them.
+    let preview = launch.preview_base()
+    if preview is .Some(first) {
+        for _ in 0..PREVIEW_TRIES {
+            if are_free(first, std.Set.new<u64>()) { break }
+            live.sleep(250)?
+        }
+    }
+    remove_abandoned_containers()
+    let copies = launch.model_copies()?
+    launch.make_points()?
+    // The one Codex app-server every sandbox's codex-image shares; a host without the unit has none.
+    let _ = holds(["systemctl", "--user", "start", "--no-block", "agent-sandbox-codex-server.service"], 30)
+    launch.load_image()?
+    live.look()?
+    launch.join_egress(instance)?
+    if launch.steam { launch.make_steam_network(instance)? }
+    launch.start_runner(mut live, instance, address)?
+    launch.start_dev_bin(mut live, instance)?
+    launch.start_relay(mut live)?
+
+    let ports = launch.create_with_ports(mut live, address, preview, copies, launch.program(rest))?
+    launch.announce(ports, address)?
+    launch.run_container(live)?
+}
+
+const MEDIA: str = "/tmp/agent-media"
+
+/// Takes the lock on a listed workspace's private home, which one sandbox uses at a time.
+priv fn Launch.claim_workspace(launch: Launch, mut live: Live, workspace: str)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    sandbox.prepare_workspace_home(launch.steam_state)?
+    let lock = std.sys.Fs.try_lock_path(launch.steam_state, .Exclusive) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot lock ${launch.steam_state}: ${kind.message()}"),
+    }
+    let .Some(held) = move lock else {
+        fail kit.usage("a sandbox is already running for $workspace, which keeps its own home")
+    }
+    live.locks.push(move held)
+    // The lock ends with the launcher, but a killed launcher's container still uses the home.
+    remove_abandoned_containers()
+}
+
+priv fn Launch.prepare_folders(mut launch: Launch)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let runtime = launch.places.runtime.clone()
+    let data = launch.places.data.clone()
+    for folder in launch.visible_folders() {
+        make_dir(folder)?
+        launch.point(folder, folder)
+    }
+    make_dir(MEDIA)?
+    launch.mount_models()?
+    launch.mount_sbox()?
+    launch.mount_model_stores()?
+
+    // Files the relay stages for Orca go on disk, not in the runtime directory's memory.
+    let relays = "$runtime/agent-sandbox-orca-relay"
+    let staged = "$data/orca-staged"
+    for folder in ["$runtime/agent-sandbox-orca", relays.clone(), staged.clone()] { own_dir(folder)? }
+    for folder in [relays.clone(), staged.clone()] {
+        for name in names_in(folder) {
+            let pid = std.text.strip_prefix(name, "relay.") catch { std.NotFound => continue }
+            if is_dir("$folder/$name") && !(is_number(pid) && is_dir("/proc/$pid")) { remove("$folder/$name") }
+        }
+    }
+    let own = "relay.${std.sys.Process.pid()}"
+    remove("$relays/$own")
+    remove("$staged/$own")
+    launch.made.relay = "$relays/$own"
+    launch.made.relay_staged = "$staged/$own"
+    make_private_dir("$relays/$own")?
+    make_private_dir("$relays/$own/data")?
+
+    // The host's basalt-a3b-bridge.socket listens in here; made now so a later start still reaches
+    // this sandbox.
+    if !launch.work { own_dir("$runtime/basalt-a3b-bridge")? }
+    if launch.has_tiered_models() { own_dir("$runtime/local-models")? }
+    let gallery = launch.gallery()
+    make_dir(gallery)?
+    launch.point(gallery, gallery)
+    own_dir("$runtime/agent-sandbox-codex")?
+    // A launcher killed before its cleanup leaves its directory behind.
+    let scratch = "$data/tmp"
+    make_dir(scratch)?
+    for name in names_in(scratch) { if is_dir("$scratch/$name") && !is_alive(name) { remove_scratch("$scratch/$name") } }
+    launch.point(MEDIA, MEDIA)
+}
+
+priv fn is_alive(pid: str) -> bool needs { std.sys.Process } {
+    if !is_number(pid) { return false }
+    let number = std.num.parse_u64(pid) catch { std.Malformed { .. } => return false, std.Overflow => return false }
+    (try std.sys.Process.kill(number, 0)).is_ok()
+}
+
+fn remove_scratch(folder: str) needs { std.sys.Fs, std.sys.Process } {
+    let _ = holds(["chmod", "-R", "u+w", "--", folder.clone()], 600)
+    remove(folder)
+}
+
+priv fn Launch.set_up_agents(mut launch: Launch, live: Live)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let home = launch.places.home.clone()
+    // Codex reads it directly; the Claude and Antigravity skill folders link into it.
+    launch.mount_read_only("$home/.agents/skills", "$home/.agents/skills")
+    launch.set_up_claude(live)?
+    launch.set_up_codex(live)?
+    if !launch.work {
+        launch.set_up_antigravity()?
+        launch.set_up_opencode()?
+        sandbox.mount_points(home, "dir", [".local/share/Steam/steamapps/common"])?
+        launch.point(launch.steam_common(), launch.steam_common())
+    }
+    if launch.steam {
+        launch.set_up_steam()?
+        let workshop = launch.steam_workshop()
+        if sandbox.is_real_folder(workshop) { launch.point(workshop, workshop) }
+    }
+}
+
+/// Preview ports are published on every interface, and their URLs use the LAN address, so the
+/// links also open on other devices.
+priv fn lan_address() -> str needs { std.sys.Process } {
+    let route = kit.capture(["ip", "-4", "route", "get", "1.1.1.1"], 30) catch { kit.Failed { .. } => return "127.0.0.1" }
+    let words = std.text.split_whitespace(route)
+    for i in 1..words.len() { if words[i - 1] == "src" { return words[i].clone() } }
+    "127.0.0.1"
+}
+
+priv fn Launch.make_runtime_folders(mut launch: Launch, instance: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random }
+    fails { kit.Failed }
+{
+    let runtime = launch.places.runtime.clone()
+    own_dir("$runtime/agent-sandbox-runner")?
+    launch.made.runner = temporary_dir("$runtime/agent-sandbox-runner/XXXXXXXX")?
+    // Orca shows the display from wayvnc's socket in display/, the only part the container sees,
+    // and ties the sandbox to the chat or terminal that started it through the launcher's pid.
+    // instance changes with every launch, so a display token never outlives the sandbox it was made
+    // for.
+    let display = "$runtime/agent-sandbox-display/$instance"
+    remove(display)
+    launch.made.display = display.clone()
+    for folder in ["$runtime/agent-sandbox-display", display.clone(), "$display/display"] { own_dir(folder)? }
+    write("$display/launcher.pid", "${std.sys.Process.pid()}\n")?
+    let token = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => fail kit.failed("cannot read random bytes") }
+    write("$display/instance", std.text.to_hex(token))?
+}
+
+priv fn Launch.make_steam_network(mut launch: Launch, instance: str) needs { std.sys.Process } fails { kit.Failed } {
+    let network = kit.capture([
+        "docker", "network", "create", "--driver", "bridge", "--opt", "com.docker.network.bridge.enable_icc=false",
+        "--label", "agent-sandbox.steam=$instance", "$instance-steam",
+    ], 60)?.trim()
+    launch.made.network = network.clone()
+    launch.option(["--network", network])
+}
+
+/// Creates the container. Port selection is serialized with it across concurrent launches: a
+/// created container binds its ports only when it starts, so the search also skips every port an
+/// existing container publishes.
+priv fn Launch.create_with_ports(
+    mut launch: Launch,
+    mut live: Live,
+    address: str,
+    preview: Option<u64>,
+    copies: Vec<str>,
+    program: Vec<str>,
+) -> Vec<Published>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let lock = live.lock_file("${launch.places.runtime}/agent-sandbox-ports.lock", .ReadWriteCreate)?
+    let created = try {
+        let cached = copies.clone()
+        let wanted = preview
+        let found: Option<Vec<Published>> = .None
+        for _ in 0..CREATE_TRIES {
+            live.look()?
+            let ports = pick_ports(wanted, reserved_ports()?)?
+            // A failed attempt may have lost them, so a retry searches.
+            wanted = .None
+            if !launch.open_ingress(mut live, ports)? { continue }
+            let words = sandbox.argv(cached, publication(ports, address, launch.made.ingress.is_empty()))
+            launch.register(address, [port.host for port in ports if port.preview], mut words)?
+            if launch.create(words, program)? {
+                found = .Some(ports)
+                break
+            }
+            if !cached.is_empty() {
+                warn("retrying container creation without SSD model mounts")
+                cached.clear()
+            }
+        }
+        let .Some(ports) = found else { fail kit.failed("could not create the sandbox container") }
+        ports
+    }
+    std.sys.Fs.close(move lock) ?? ()
+    created?
+}
+
+priv fn Launch.announce(launch: Launch, ports: [Published], address: str)
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    // The relay lets Orca's browser open only this sandbox's own preview addresses.
+    let origins = ["http://$address:${port.host}\n" for port in ports if port.preview]
+    write("${launch.made.relay}/preview-origins", std.text.join(origins, ""))?
+    // Orca's Open game stream takes the address from here and only the port and key from the sandbox.
+    let displays = ["${port.inside} http://$address:${port.host}\n" for port in ports if port.preview]
+    write("${launch.made.display}/preview-origins", std.text.join(displays, ""))?
+    warn("VNC on 127.0.0.1:${ports[0].host}, nested Hyprland on 127.0.0.1:${ports[1].host}")
+    if !launch.display {
+        warn("displays start when an agent runs sandbox-display up; launch with --display to start them now")
+    }
+}
+
+/// Runs the container on this program's terminal until it ends.
+fn Launch.run_container(launch: Launch, live: Live) -> u8
+    needs { std.sys.Env, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let command: Vec<str> = ["docker", "start", "--attach", "--interactive", launch.made.container.clone()]
+    // A named sandbox is the long-lived SSH host that agent-sandbox@.service runs; inhibiting idle
+    // for its lifetime would keep the machine awake indefinitely.
+    if !launch.participation && sandbox.setting("AGENT_SANDBOX_NAME").is_none() {
+        command = sandbox.argv(
+            ["systemd-inhibit", "--what=idle", "--who=agent-sandbox", "--why=agent sandbox running"],
+            command,
+        )
+    }
+    live.look()?
+    let status = sandbox.status(sandbox.foreground(command, "")?)
+    live.look()?
+    status
+}

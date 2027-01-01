@@ -125,11 +125,12 @@
                     -e '/var/lib/(secrets|sops-nix|agent-colab-login)' \
                     -e '/mnt/gdrive' \
                     -e 'oo7-pam\.sock|\.local/share/keyrings' \
-                    -e '(src=|--volume "?|-v "?|mount_readonly "?)(/run/user/[^/: "]+|\$(runtime|XDG_RUNTIME_DIR)|\$\{[a-z_.]*runtime\})(/bus)?[:,"[:space:]]' \
+                    -e '(src=|--volume(?:", | )"?|-v "?|mount_readonly "?|(volume|mount|mount_read_only)\(")(/run/user/[^/: "]+|\$(runtime|XDG_RUNTIME_DIR)|\$\{[a-z_.]*runtime\})(/bus)?[:,"[:space:]]' \
+                    -e '(volume|mount|mount_read_only)\(([a-z_]+\.)*runtime[,)]' \
                     -e 'basalt-a3b/key' \
                     -e '(\$runtime|\$\{[a-z_.]*runtime\})/basalt-a3b(/|[:,"[:space:]]|$)' \
                     -e '/var/cache/gdrive' \
-                    -e '(src=|--volume "?|-v "?|mount_readonly "?)/(run|var|var/lib)?[:,"[:space:]]' \
+                    -e '(src=|--volume(?:", | )"?|-v "?|mount_readonly "?|(volume|mount|mount_read_only)\(")/(run|var|var/lib)?[:,"[:space:]]' \
                     ${../pkgs/sandbox/agent-sandbox}; then
                     echo "the sandbox must never mount the host bus, keyrings, decrypted secrets, the encrypted file, the host key, Basalt's key or Google Drive" >&2
                     exit 1
@@ -497,6 +498,7 @@
             agent-sandbox-codex = self'.packages.agent-sandbox.codexTests;
             agent-sandbox-launcher-opencode = self'.packages.agent-sandbox.launcherOpencodeTests;
             agent-sandbox-launcher = self'.packages.agent-sandbox.launcherTests;
+            agent-sandbox-old-launcher = self'.packages.agent-sandbox.oldLauncherTests;
             agent-sandbox-claude-login = self'.packages.agent-sandbox.claudeLoginTests;
             agent-sandbox-preview-ports = self'.packages.agent-sandbox.previewPortsTests;
             git-repo-guard = self'.packages.git-repo-guard.tests.guard;

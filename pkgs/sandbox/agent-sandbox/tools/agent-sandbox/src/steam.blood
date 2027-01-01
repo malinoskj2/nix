@@ -1,0 +1,129 @@
+namespace launcher
+
+fn Launch.steam_common(launch: Launch) -> str { "${launch.places.home}/.local/share/Steam/steamapps/common" }
+
+fn Launch.steam_workshop(launch: Launch) -> str { "${launch.places.home}/.local/share/Steam/steamapps/workshop" }
+
+/// Proton and the Steam Linux Runtimes a sandbox client installs before launching a game, which
+/// the sandbox keeps its own copies of so that it never rewrites the host's.
+fn is_steam_tool(name: str) -> bool {
+    name.starts_with("Proton") || name.starts_with("SteamLinuxRuntime") || name == "Steamworks Shared"
+}
+
+fn Launch.steam_tools(launch: Launch) -> str { "${launch.steam_state}/tools" }
+
+/// Makes the folder for this home's Steam tools. Call it before anything writes there.
+fn Launch.prepare_steam_state(launch: Launch) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let state = launch.steam_state[launch.places.data.len() + 1..launch.steam_state.len()]
+    sandbox.mount_points(launch.places.data, "dir", ["$state/tools"])?
+    set_mode(launch.steam_states, 0o700)?
+    set_mode(launch.steam_state, 0o700)?
+}
+
+/// Keeps the sandbox client's manifests independent of the host's and prevents automatic updates
+/// of installed games. Private tools keep their own manifests after the initial seed, so Steam can
+/// update them independently.
+fn Launch.set_up_steam(launch: Launch) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let root = std.sys.Fs.resolve("${launch.places.home}/.steam/root") catch { std.sys.IoError { .. } => return }
+    if !is_dir("$root/steamapps") { return }
+    sandbox.mount_points(launch.home, "dir", [".local/share/Steam/steamapps"])?
+    let own = "${launch.home}/.local/share/Steam/steamapps"
+    for name in names_in("$root/steamapps") {
+        let manifest = "$root/steamapps/$name"
+        if !name.starts_with("appmanifest_") || !name.ends_with(".acf") || !is_file(manifest) { continue }
+        let text = read(manifest)?
+        let tool = acf_value(text, "installdir") ?? ""
+        let copy = "$own/$name"
+        if !is_steam_tool(tool) {
+            if !is_file(copy) || is_newer(manifest, copy) { copy_manifest(manifest, copy)? }
+            continue
+        }
+        if acf_value(text, "StateFlags") == .Some("4") && !tool.contains("/") { launch.seed_steam_tool(tool, manifest, copy)? }
+        if is_empty_dir("${launch.steam_tools()}/$tool") { remove(copy) }
+    }
+    let hotfix = "${launch.steam_tools()}/Proton Hotfix"
+    if sandbox.is_real_folder(hotfix) && is_executable("$hotfix/proton") {
+        let settings = "user_settings = {\n    \"PROTON_HIDE_NVIDIA_GPU\": \"1\",\n    \"PROTON_DISABLE_NVAPI\": \"1\",\n}\n"
+        std.sys.write_text("$hotfix/user_settings.py", settings) catch {
+            std.sys.IoError { kind, .. } => fail kit.failed("cannot write $hotfix/user_settings.py: ${kind.message()}"),
+        }
+    }
+}
+
+priv fn Launch.seed_steam_tool(launch: Launch, name: str, manifest: str, copy: str)
+    needs { std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let source = "${launch.steam_common()}/$name"
+    let own = "${launch.steam_tools()}/$name"
+    if is_taken(own) && !sandbox.is_real_folder(own) { fail kit.failed("invalid Steam tool directory: $own") }
+    if !sandbox.is_real_folder(source) || is_empty_dir(source) || !is_empty_dir(own) { return }
+    let stage = temporary_dir("${launch.steam_tools()}/.seed.XXXXXXXX")?
+    let seeded = try {
+        run(["cp", "-a", "--reflink=auto", "--", source, "$stage/tool"])?
+        copy_manifest(manifest, copy)?
+        run(["mv", "-T", "--", "$stage/tool", own])?
+    }
+    remove(stage)
+    seeded?
+}
+
+/// Copies a manifest with automatic updates turned off.
+priv fn copy_manifest(manifest: str, copy: str) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let temporary = kit.capture(["mktemp", "--", "$copy.XXXXXXXX"], 30)?.trim()
+    let written = try {
+        run([
+            "sh", "-c", "sed -E 's/^(\\s*\"AutoUpdateBehavior\"\\s+)\"[0-9]+\"/\\1\"1\"/' \"$$1\" >\"$$2\"", "sh",
+            manifest.clone(), temporary.clone(),
+        ])?
+        rename(temporary, copy)?
+    }
+    if written.is_err() { remove(temporary) }
+    written?
+}
+
+/// The value of the first line that holds just `"key"  "value"`.
+fn acf_value(text: str, key: str) -> Option<str> {
+    for line in text.lines() {
+        let rest = std.text.strip_prefix(line.trim(), "\"$key\"") catch { std.NotFound => continue }
+        let value = rest.trim()
+        if rest.len() == value.len() || value.len() < 2 || !value.starts_with("\"") || !value.ends_with("\"") { continue }
+        let inner = value[1..value.len() - 1]
+        if !inner.contains("\"") && !inner.is_empty() { return .Some(inner.clone()) }
+    }
+    .None
+}
+
+priv fn is_newer(one: str, other: str) -> bool needs { std.sys.Fs } {
+    let .Some(left) = target(one) else { return false }
+    let .Some(right) = target(other) else { return true }
+    left.modified.ns > right.modified.ns
+}
+
+priv fn is_executable(path: str) -> bool needs { std.sys.Fs } {
+    target(path) is .Some(found) && found.kind is .File && found.mode & 0o111 != 0
+}
+
+/// Sandboxes may change the host's games, such as mods, and its Workshop content.
+fn Launch.mount_games(mut launch: Launch) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let common = launch.steam_common()
+    launch.volume(common, common)
+    let workshop = launch.steam_workshop()
+    if sandbox.is_real_folder(workshop) { launch.volume(workshop, workshop) }
+    let tools = launch.steam_tools()
+    for name in names_in(common) {
+        if !is_steam_tool(name) || !is_dir("$common/$name") { continue }
+        let made = try sandbox.mount_points(tools, "dir", [name.clone()])
+        if !sandbox.is_real_folder("$common/$name") || made.is_err() {
+            fail kit.usage("invalid Steam tool directory: $tools/$name")
+        }
+        launch.volume("$tools/$name", "$common/$name")
+    }
+    // A private home keeps its caches, pnpm's store too, which would otherwise sit at the root of
+    // the shared project mounts.
+    if launch.workspace.is_some() {
+        for name in ["npm_config_store_dir", "pnpm_config_store_dir"] {
+            launch.variable(name, "${launch.places.home}/.local/share/pnpm/store")
+        }
+    }
+}

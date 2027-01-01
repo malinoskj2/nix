@@ -27,12 +27,19 @@ pub fn foreground(argv: Vec<str>, folder: str) -> std.sys.Exit needs { std.sys.P
 /// Starts `argv` beside this program, writing to `log`. It ignores the terminal's Ctrl+C, so it
 /// outlives the foreground command that the key is meant for.
 pub fn background(argv: Vec<str>, log: str) -> std.sys.IoChild needs { std.sys.Process } fails { kit.Failed } {
+    background_to(argv, .File { path: log.clone(), append: false }, .MergeStdout)?
+}
+
+pub fn background_to(argv: Vec<str>, move stdout: std.sys.Stream, move stderr: std.sys.Stream) -> std.sys.IoChild
+    needs { std.sys.Process }
+    fails { kit.Failed }
+{
     let command = std.sys.argv_command(["/bin/sh", "-c", "trap '' INT QUIT; exec \"$$@\"", "sh"])
     for word in argv { command.args.push(word.clone()) }
     let options = std.sys.SpawnOptions {
         stdin: .Null,
-        stdout: .File { path: log.clone(), append: false },
-        stderr: .MergeStdout,
+        stdout,
+        stderr,
         own_group: false,
         reset_sigpipe: true,
         detached: false,

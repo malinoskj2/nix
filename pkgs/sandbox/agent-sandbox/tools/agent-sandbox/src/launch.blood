@@ -1,0 +1,265 @@
+namespace launcher
+
+/// One launch: what was asked for, the host it runs on, and the container command it builds.
+struct Launch {
+    agent: str
+    display: bool
+    participation: bool
+    /// The work Mac's VM has no GPU, Steam, Unreal or local models, and runs only Claude and Codex.
+    work: bool
+    /// Every other sandbox runs Steam, so seccomp and /proc are loosened for Steam's and Proton's
+    /// bubblewrap.
+    steam: bool
+    places: sandbox.Places
+    user: User
+    here: str
+    /// Where the container starts.
+    folder: str
+    /// The host folder that is the container's home.
+    home: str
+    workspace: Option<str>
+    steam_states: str
+    steam_state: str
+    shared: Vec<str>
+    nix: str
+    protected: Vec<str>
+    /// The nix repository and the protected homes, with every link resolved.
+    read_only: Vec<str>
+    orca: str
+    /// The container's /tmp. It is on disk: tmpfs is charged to the slice as shmem, which no OOM
+    /// kill frees.
+    scratch: str
+    image: str
+    options: Vec<str>
+    /// These follow every other mount, in order: writable child mounts override read-only parents.
+    mounts: Vec<str>
+    points: Vec<Point>
+    egress: Option<Egress>
+    made: Made
+}
+
+struct User { uid: u32, gid: u32, name: str, group: str }
+
+/// What this launch made on the host and removes again: its container, its network and the folders
+/// that belong to each service. Empty where it made none.
+struct Made {
+    container: str
+    network: str
+    runner: str
+    dev_bin: str
+    relay: str
+    relay_staged: str
+    display: str
+    ingress: str
+}
+
+/// A mount target to make below `root` before Docker can make it and its parents as root.
+struct Point { root: str, kind: str, path: str }
+
+fn plan(args: Args) -> Launch
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let uid = sandbox.uid()
+    // The host's nix-daemon trusts root, and the container would share the daemon socket.
+    if uid == 0 { fail kit.usage("refusing to run as root") }
+    let agent = chosen_agent(args)
+    let work = sandbox.setting("AGENT_SANDBOX_VARIANT") == .Some("work")
+    refuse_unsupported(args, agent, work)?
+
+    let places = sandbox.places()?
+    let home = places.home.clone()
+    let steam = !work && !args.participation
+    let here = if steam { sandbox.here()? } else { shell_folder()? }
+    if args.steam_workspace.is_some() && sandbox.steam_workspace(places, here) != args.steam_workspace {
+        fail kit.usage("the physical launch directory is outside the approved Steam workspace")
+    }
+    let orca = sandbox.setting("ORCA_USER_DATA_PATH") ?? "$home/.config/orca"
+    if !is_mountable(orca) { fail kit.usage("invalid ORCA_USER_DATA_PATH") }
+
+    let shared: Vec<str> = [
+        "$home/projects", "$home/projects-archive", "$home/Downloads", "$home/orca/workspaces", "$home/.orca/bots",
+    ]
+    if !work {
+        shared.push("$home/.cache/img2char3d")
+        shared.push("$home/.local/share/unreal-engine")
+    }
+    let nix = "$home/nix"
+    // Only Tohru merges to main and switches hosts. Tohru and Chad run on the host, and their homes
+    // hold their instructions and memory.
+    let protected: Vec<str> = ["$home/.orca/bots/tohru", "$home/.orca/bots/chad"]
+    let read_only: Vec<str> = [real_path(nix)?]
+    for folder in protected { read_only.push(real_path(folder)?) }
+
+    let folder = "$home/projects"
+    for root in sandbox.argv(shared, [nix.clone()]) {
+        if is_within(here, root) { folder = here.clone() }
+    }
+    let steam_states = "${places.data}/steam-workspaces"
+    let steam_state = match args.steam_workspace {
+        .Some(workspace) => places.workspace_state(workspace),
+        .None => "$steam_states/shared",
+    }
+    let tag = std.sys.Env.var("AGENT_SANDBOX_TAG") ?? ""
+    Launch {
+        agent,
+        display: args.display,
+        participation: args.participation,
+        work,
+        steam,
+        user: User { uid, gid: std.os.current_egid() ?? 0, name: id("-un")?, group: id("-gn")? },
+        here,
+        folder,
+        home: if args.steam_workspace.is_some() { "$steam_state/home" } else { places.home_folder() },
+        workspace: args.steam_workspace.clone(),
+        steam_states,
+        steam_state,
+        shared,
+        nix,
+        protected,
+        read_only,
+        orca,
+        scratch: "${places.data}/tmp/${std.sys.Process.pid()}",
+        image: "agent-sandbox:${std.text.strip_prefix(tag, "hash-") ?? tag}",
+        places,
+        options: [],
+        mounts: [],
+        points: [],
+        egress: .None,
+        made: Made {
+            container: "", network: "", runner: "", dev_bin: "", relay: "", relay_staged: "", display: "", ingress: "",
+        },
+    }
+}
+
+priv fn chosen_agent(args: Args) -> str {
+    if args.claude { "claude" } else if args.codex { "codex" } else if args.antigravity { "antigravity" }
+    else if args.opencode { "opencode" } else { "" }
+}
+
+priv fn refuse_unsupported(args: Args, agent: str, work: bool) fails { kit.Failed } {
+    if work && (agent == "antigravity" || agent == "opencode") {
+        fail kit.usage("this host's sandbox runs only Claude and Codex")
+    }
+    if work && args.steam_workspace.is_some() { fail kit.usage("this host's sandbox has no Steam support") }
+    if !args.participation { return }
+    if agent.is_empty() || agent == "opencode" {
+        fail kit.usage("--participation supports only claude, codex and antigravity")
+    }
+    if args.display || args.steam_workspace.is_some() {
+        fail kit.usage("--participation does not support displays or Steam workspaces")
+    }
+}
+
+priv fn id(option: str) -> str needs { std.sys.Process } fails { kit.Failed } {
+    kit.capture(["id", option.clone()], 30)?.trim()
+}
+
+/// The folder as the shell that started this names it, when that is where this runs.
+priv fn shell_folder() -> str needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let real = sandbox.here()?
+    let named = sandbox.setting("PWD") ?? ""
+    let plain = named.starts_with("/") && std.path.normalize(named) == named
+    if plain && (std.sys.Fs.resolve(named) ?? "") == real { named } else { real }
+}
+
+/// The host folders the container sees at the same path.
+fn Launch.visible_folders(launch: Launch) -> Vec<str> { sandbox.argv(launch.shared, [launch.nix.clone()]) }
+
+/// The folders in them that nothing may hand out.
+fn Launch.denied_folders(launch: Launch) -> Vec<str> { sandbox.argv(launch.protected, [launch.steam_states.clone()]) }
+
+/// Docker splits a volume at its colons.
+fn is_mountable(path: str) -> bool { path.starts_with("/") && !path.contains(":") }
+
+/// Whether `path` is, or is inside, a folder sandboxes may only read.
+fn Launch.is_protected(launch: Launch, path: str) -> bool needs { std.sys.Fs } {
+    let real = real_path(path) catch { kit.Failed { .. } => return true }
+    for folder in launch.read_only {
+        if is_within(real, folder) { return true }
+    }
+    false
+}
+
+/// Whether mounting `path` writable would also open a protected folder or another sandbox's home.
+fn Launch.exposes(launch: Launch, path: str) -> bool needs { std.sys.Fs } {
+    if launch.is_protected(path) { return true }
+    let real = real_path(path) catch { kit.Failed { .. } => return true }
+    let states = real_path(launch.steam_states) catch { kit.Failed { .. } => return true }
+    real == "/" || is_within(real, states) || is_within(states, real)
+}
+
+fn Launch.option(mut launch: Launch, words: [str]) { append(mut launch.options, words) }
+
+fn append(mut all: Vec<str>, words: [str]) { for word in words { all.push(word.clone()) } }
+
+/// `flag` before each of `values`.
+fn each(flag: str, values: [str]) -> Vec<str> {
+    let words: Vec<str> = []
+    for value in values { append(mut words, [flag.clone(), value.clone()]) }
+    words
+}
+
+fn Launch.volume(mut launch: Launch, source: str, at: str) { launch.option(["--volume", "$source:$at"]) }
+
+fn Launch.read_only_volume(mut launch: Launch, source: str, at: str) { launch.option(["--volume", "$source:$at:ro"]) }
+
+/// Adds a volume after every other one.
+fn Launch.mount(mut launch: Launch, volume: str) {
+    launch.mounts.push("--volume")
+    launch.mounts.push(volume.clone())
+}
+
+fn Launch.variable(mut launch: Launch, name: str, value: str) { launch.option(["--env", "$name=$value"]) }
+
+/// Hands a variable of this program on, even when it is set but empty.
+fn Launch.pass_on(mut launch: Launch, name: str) needs { std.sys.Env } fails { kit.Failed } {
+    let .Some(value) = std.sys.Env.var_bytes(name) else { return }
+    let text = std.text.from_utf8_slice(value.view_of()) catch { std.Malformed { .. } => fail kit.usage("$name is not valid UTF-8") }
+    launch.variable(name, text)
+}
+
+/// Mounts a host file or folder read-only, if it is there.
+fn Launch.mount_read_only(mut launch: Launch, source: str, at: str) needs { std.sys.Fs } {
+    if !is_dir(source) && !is_file(source) { return }
+    launch.point(source, at)
+    launch.mount("$source:$at:ro")
+}
+
+/// Has the mount target `at` made before the container starts, when it is in the container's home
+/// or /tmp.
+fn Launch.point(mut launch: Launch, source: str, at: str) needs { std.sys.Fs } {
+    let kind = if is_dir(source) { "dir" } else if is_file(source) { "file" } else { return }
+    let home = "${launch.places.home}/"
+    if at.starts_with(home) {
+        launch.points.push(Point { root: launch.home.clone(), kind, path: at[home.len()..at.len()].clone() })
+    } else if at.starts_with("/tmp/") {
+        launch.points.push(Point { root: launch.scratch.clone(), kind, path: at["/tmp/".len()..at.len()].clone() })
+    }
+}
+
+/// The same for a target in Orca's profile, which is a read-only mount of the relay's own folder.
+fn Launch.point_in_orca(mut launch: Launch, path: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let profile = "${launch.orca}/"
+    if path.starts_with(profile) {
+        sandbox.mount_points("${launch.made.relay}/data", "dir", [path[profile.len()..path.len()].clone()])?
+    } else {
+        launch.point(path, path)
+    }
+}
+
+fn Launch.make_points(mut launch: Launch) needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    let batches: Vec<(str, str, Vec<str>)> = []
+    for point in launch.points {
+        let found = false
+        for i in 0..batches.len() {
+            if batches[i].0 == point.root && batches[i].1 == point.kind {
+                batches[i].2.push(point.path.clone())
+                found = true
+            }
+        }
+        if !found { batches.push((point.root.clone(), point.kind.clone(), [point.path.clone()])) }
+    }
+    for (root, kind, paths) in batches { sandbox.mount_points(root, kind, paths)? }
+    launch.points.clear()
+}

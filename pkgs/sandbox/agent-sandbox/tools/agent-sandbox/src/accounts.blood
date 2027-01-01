@@ -1,0 +1,166 @@
+namespace launcher
+
+/// Chat pins an account directory before it starts the provider. This keeps that identity and its
+/// writable transcripts and config.
+fn Launch.mount_account(mut launch: Launch)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let .Some(name) = account_variable(launch.agent) else { return }
+    let .Some(account) = sandbox.setting(name) else { return }
+    if !is_mountable(account) || !is_dir(account) || launch.exposes(account) {
+        fail kit.usage("invalid $name directory")
+    }
+    launch.point_in_orca(account)?
+    launch.variable(name, account)
+    launch.volume(account, account)
+    if real_path(account)? != real_path("${launch.places.home}/.${launch.agent}")? {
+        if launch.agent == "codex" { launch.instruct_codex_account(account)? } else { launch.instruct_claude_account(account)? }
+    }
+    if is_within(launch.here, account) { launch.option(["--workdir", launch.here.clone()]) }
+}
+
+fn account_variable(agent: str) -> Option<str> {
+    match agent {
+        "codex" => .Some("CODEX_HOME"),
+        "claude" => .Some("CLAUDE_CONFIG_DIR"),
+        _ => .None,
+    }
+}
+
+priv fn Launch.instruct_codex_account(mut launch: Launch, account: str) needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let host = "${launch.places.home}/.codex/AGENTS.md"
+    let parts: Vec<str> = []
+    if is_file(host) && has_content(host) && !same_file(host, "$account/AGENTS.override.md") && !same_file(host, "$account/AGENTS.md") {
+        parts.push(read(host)?)
+    }
+    if is_file(instructions()) && has_content(instructions()) { parts.push(read(instructions())?) }
+    if parts.is_empty() { return }
+    let config = "${launch.made.relay}/codex-system-config.toml"
+    // This mount hides the image's own /etc/codex/config.toml.
+    let system = read(sandbox.setting("AGENT_SANDBOX_CODEX_SYSTEM_CONFIG") ?? "")?
+    write(config, "developer_instructions = ${std.json.encode(std.text.join(parts, "\n"))}\n$system")?
+    launch.mount("$config:/etc/codex/config.toml:ro")
+}
+
+priv fn Launch.instruct_claude_account(mut launch: Launch, account: str) needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let claude = "${launch.places.home}/.claude"
+    let host = "$claude/CLAUDE.md"
+    let parts: Vec<str> = []
+    if is_file(host) && has_content(host) && !same_file(host, "$account/CLAUDE.md") { parts.push(read(host)?) }
+    for name in names_in("$claude/rules") {
+        if name.ends_with(".md") && is_file("$claude/rules/$name") && !is_file("$account/rules/$name") {
+            parts.push(without_frontmatter(read("$claude/rules/$name")?))
+        }
+    }
+    if is_file(instructions()) && has_content(instructions()) { parts.push(read(instructions())?) }
+    if parts.is_empty() { return }
+    let managed = "${launch.made.relay}/claude-managed-CLAUDE.md"
+    write(managed, std.text.join(parts, "\n"))?
+    launch.mount("$managed:/etc/claude-code/CLAUDE.md:ro")
+}
+
+priv fn same_file(one: str, other: str) -> bool needs { std.sys.Fs } {
+    if !is_file(one) || !is_file(other) { return false }
+    let left = std.sys.Fs.read(one) catch { std.sys.IoError { .. } => return false }
+    let right = std.sys.Fs.read(other) catch { std.sys.IoError { .. } => return false }
+    left == right
+}
+
+/// A rule's text after its frontmatter and the blank lines below that.
+fn without_frontmatter(text: str) -> str {
+    let lines = text.split("\n")
+    if lines[0] != "---" { return text.clone() }
+    for i in 1..lines.len() {
+        if lines[i] != "---" { continue }
+        let first = i + 1
+        while first < lines.len() && lines[first].is_empty() { first += 1 }
+        let body = std.text.join(lines.slice(first, lines.len()), "\n")
+        return if body.is_empty() || body.ends_with("\n") { body } else { "$body\n" }
+    }
+    text.clone()
+}
+
+const AGY_SLOT_LENGTH: u64 = 32
+
+/// A sandboxed Antigravity chat keeps its conversations in a slot of its own under Orca's state,
+/// kept for its resumes, since agy processes sharing a store run crash recovery against each
+/// other. Orca passes it as agy's app data dir; its sign-in and settings are copied in, and its
+/// plugins, MCP servers and skills are the home's.
+fn Launch.mount_antigravity_slot(mut launch: Launch)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    if launch.agent != "antigravity" { return }
+    let .Some(slot) = sandbox.setting("AGENT_SANDBOX_AGY_HOME") else { return }
+    let slots = "${launch.orca}/agy-sessions"
+    let name = std.text.strip_prefix(slot, "$slots/") ?? ""
+    if !is_slot_name(name) || !launch.is_in_orca(slot) || launch.exposes(slot) {
+        fail kit.usage("invalid AGENT_SANDBOX_AGY_HOME directory")
+    }
+    for folder in [slots.clone(), slot.clone()] {
+        if !is_taken(folder) { make_private_dir(folder) catch { failure => fail refused(failure) } }
+        if is_link(folder) || !is_dir(folder) || !launch.is_in_orca(folder) {
+            fail kit.usage("refusing Antigravity slot $folder")
+        }
+    }
+    set_mode(slot, 0o700)?
+    let own = "${launch.home}/.gemini/antigravity-cli"
+    for file in ["antigravity-oauth-token", "settings.json"] {
+        copy_if_newer("$own/$file", "$slot/$file") catch { failure => fail refused(failure) }
+    }
+    for folder in ["plugin_data", "mcp", "skills"] {
+        make_dir("$own/$folder")?
+        if is_link("$slot/$folder") || !is_present("$slot/$folder") {
+            run(["ln", "-sfn", "--", "${launch.places.home}/.gemini/antigravity-cli/$folder", "$slot/$folder"])?
+        }
+    }
+    launch.point_in_orca(slot)?
+    launch.volume(slot, slot)
+}
+
+priv fn is_slot_name(name: str) -> bool {
+    if name.len() != AGY_SLOT_LENGTH { return false }
+    for i in 0..name.len() {
+        let byte = std.text.byte(name, i)
+        if !((byte >= 48 && byte <= 57) || (byte >= 97 && byte <= 102)) { return false }
+    }
+    true
+}
+
+/// Whether no link below Orca's state, where the sandbox writes, redirects `path`.
+priv fn Launch.is_in_orca(launch: Launch, path: str) -> bool needs { std.sys.Fs } {
+    let below = std.text.strip_prefix(path, "${launch.orca}/") catch { std.NotFound => return false }
+    let orca = real_path(launch.orca) catch { kit.Failed { .. } => return false }
+    let real = real_path(path) catch { kit.Failed { .. } => return false }
+    real == "$orca/$below"
+}
+
+/// Inline Chat artifacts have a dedicated per-session directory under Orca's state.
+fn Launch.mount_chat_scratch(mut launch: Launch) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let .Some(folder) = sandbox.setting("ORCA_CHAT_SCRATCH_DIR") else { return }
+    if !is_mountable(folder) || !is_dir(folder) || launch.exposes(folder) {
+        fail kit.usage("invalid ORCA_CHAT_SCRATCH_DIR directory")
+    }
+    launch.point_in_orca(folder)?
+    launch.volume(folder, folder)
+}
+
+fn Launch.choose_opencode_model(mut launch: Launch) needs { std.sys.Env } fails { kit.Failed } {
+    if launch.agent != "opencode" { return }
+    let .Some(model) = sandbox.setting("ORCA_OPENCODE_STARTUP_MODEL") else { return }
+    if !is_model(model) { fail kit.usage("invalid OpenCode startup model ID") }
+    launch.variable("QWEN_OPENCODE_STARTUP_MODEL", model)
+}
+
+/// Whether `text` is a PROVIDER/MODEL name.
+fn is_model(text: str) -> bool {
+    if text.len() > 1024 { return false }
+    let slash = false
+    for i in 0..text.len() {
+        let byte = std.text.byte(text, i)
+        if byte <= 32 || byte == 127 { return false }
+        if byte == 47 && i > 0 && i + 1 < text.len() { slash = true }
+    }
+    slash
+}
