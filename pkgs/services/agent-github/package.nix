@@ -36,9 +36,6 @@ let
       ];
     };
   programsSource = runtimeSource (lib.fileset.union ./manifests runtimeFiles);
-  pushSource = runtimeSource (
-    lib.fileset.union ./push/unix-socket.c (lib.fileset.intersection ./push runtimeFiles)
-  );
   sources = lib.fileset.toSource {
     root = ./.;
     fileset = lib.fileset.fileFilter (
@@ -52,21 +49,6 @@ let
     cd ${programsSource}
     ${bundle} broker.ts setup.ts --outdir="$out"
   '';
-
-  pushPrograms =
-    runCommand "agent-github-push-programs"
-      {
-        nativeBuildInputs = [
-          esbuild
-          stdenv.cc
-        ];
-      }
-      ''
-        cd ${pushSource}/push
-        ${bundle} client.ts --outdir="$out"
-        cc -shared -fPIC -I ${lib.getDev nodejs-slim}/include/node \
-          unix-socket.c -o "$out/unix-socket.node"
-      '';
 
   # graphql-js and GitHub's published schema, which only the tests load, at the lockfile's versions.
   graphqlModules =
@@ -107,13 +89,12 @@ let
     '';
   };
 
-  pushClient = writeShellApplication {
-    name = "ghbot-push";
+  pushClient = blood-kit.buildTool {
+    pname = "ghbot-push";
+    directory = ./ghbot-push;
+    description = "Push a branch through the host's GitHub broker";
+    libraries = [ broker-client ];
     runtimeInputs = [ safe-git ];
-    text = ''
-      ${unsetNode}
-      exec ${lib.getExe nodejs-slim} ${pushPrograms}/client.mjs "$@"
-    '';
   };
 
   client = blood-kit.buildTool {
@@ -146,6 +127,7 @@ symlinkJoin {
   passthru = {
     inherit client setup;
     tests.unit = client.tests.unit;
+    tests.push-unit = pushClient.tests.unit;
     tests.github =
       runCommand "agent-github-tests"
         {

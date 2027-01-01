@@ -1,0 +1,127 @@
+namespace push
+
+/// A checkout that a sandbox may write. Git reads only its objects and refs, through safe-git,
+/// and runs nothing that it configures.
+struct Checkout { path: str }
+
+const MAX_OUTPUT: u64 = 268_435_456
+
+/// Runs git with `input` and answers its exact output.
+fn Checkout.git(checkout: Checkout, args: Vec<str>, input: str) -> std.bytes.Bytes
+    needs { std.sys.Process }
+    fails { kit.Failed }
+{
+    let (output, _) = checkout.run(["--bare", "-C", checkout.path.clone()], args, input)?
+    output
+}
+
+fn Checkout.git_text(checkout: Checkout, args: Vec<str>) -> str needs { std.sys.Process } fails { kit.Failed } {
+    std.text.trim(std.text.from_utf8_lossy(checkout.git(args, "")?))
+}
+
+/// Runs safe-git and fails when it does, with what it said.
+fn Checkout.run(checkout: Checkout, options: Vec<str>, args: Vec<str>, input: str) -> (std.bytes.Bytes, str)
+    needs { std.sys.Process }
+    fails { kit.Failed }
+{
+    let (status, output, said) = checkout.try_run(options, args, input)?
+    if !(status is .Code(0)) {
+        let what = if args.is_empty() { "safe-git ${options[0]}" } else { "git ${args[0]}" }
+        fail kit.failed("$what failed: ${said.trim()}")
+    }
+    (output, said)
+}
+
+priv fn Checkout.try_run(_checkout: Checkout, options: Vec<str>, args: Vec<str>, input: str) -> (std.sys.Exit, std.bytes.Bytes, str)
+    needs { std.sys.Process }
+    fails { kit.Failed }
+{
+    let argv: Vec<str> = ["safe-git"]
+    for option in options { argv.push(option.clone()) }
+    for arg in args { argv.push(arg.clone()) }
+    let output = std.bytes.Bytes.new()
+    let ran = try converse(argv, input, mut output)
+    match ran {
+        .Ok(ended) => (ended.status, output, ended.stderr.clone()),
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => fail kit.failed("safe-git is not installed or not on PATH"),
+        .Err(std.sys.IoError { kind, .. }) => fail kit.failed("cannot run safe-git: ${kind.message()}"),
+    }
+}
+
+priv fn converse(argv: Vec<str>, input: str, mut output: std.bytes.Bytes) -> std.sys.Output
+    needs { std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let child = std.sys.spawn_io(std.sys.argv_command(argv), std.sys.SpawnOptions.piped())?
+    let fed = try {
+        child.write_all(input)?
+        child.close_stdin()
+        loop {
+            if child.read_stdout_some(mut output)? == 0 { break }
+            if output.len() > MAX_OUTPUT { fail std.sys.io(.Other { code: std.os.EFBIG }, "") }
+        }
+    }
+    // A git that stops before it has read its input says why on standard error.
+    if fed is .Err(std.sys.IoError { kind, .. }) && kind != .BrokenPipe {
+        child.abort()
+        fail std.sys.io(kind, "")
+    }
+    child.close()?
+}
+
+fn Checkout.current_branch(checkout: Checkout) -> str needs { std.sys.Process } fails { kit.Failed } {
+    let (status, output, said) = checkout.try_run(["--bare", "-C", checkout.path.clone()], ["symbolic-ref", "--quiet", "--short", "HEAD"], "")?
+    let branch = std.text.trim(std.text.from_utf8_lossy(output))
+    if !branch.is_empty() { return branch }
+    if status is .Code(1) { fail kit.failed("HEAD is detached; name a branch") }
+    fail kit.failed("cannot tell the current branch: ${said.trim()}")
+}
+
+/// The GitHub repository that the remote's URL names.
+fn Checkout.repo_of(checkout: Checkout, remote: str) -> str needs { std.sys.Process } fails { kit.Failed } {
+    let (status, output, said) = checkout.try_run(["--get-config", "remote.$remote.url", "-C", checkout.path.clone()], [], "")?
+    let url = std.text.from_utf8_lossy(output).split("\n")[0].clone()
+    if !(status is .Code(0)) || url.is_empty() {
+        let why = if said.trim().is_empty() { "" } else { " (${said.trim()})" }
+        fail kit.failed("no URL for remote $remote$why; pass --repo owner/name")
+    }
+    if github_repo(url) is .Some(repo) { return repo }
+    fail kit.failed("$remote ($url) isn't a GitHub repository; pass --repo owner/name")
+}
+
+fn github_repo(url: str) -> Option<str> {
+    for start in ["https://github.com/", "git@github.com:", "ssh://git@github.com/"] {
+        let rest: Option<str> = try std.text.strip_prefix(url, start)
+        if rest is .Some(path) {
+            let bare = std.text.strip_suffix(path, "/") ?? path
+            let name = std.text.strip_suffix(bare, ".git") ?? bare
+            let parts = name.split("/")
+            if parts.len() == 2 && !parts[0].is_empty() && !parts[1].is_empty() { return .Some(name) }
+        }
+    }
+    .None
+}
+
+/// The remote's heads that this checkout has, each as an argument that leaves out its history.
+fn Checkout.known_commits(checkout: Checkout, heads: std.json.Value) -> Vec<str> needs { std.sys.Process } fails { kit.Failed } {
+    let commits: Vec<str> = []
+    if heads is .Object { values, .. } {
+        for i in 0..values.len() { if values.get(i).as_str() is .Some(sha) && is_object_id(sha) { commits.push(sha) } }
+    }
+    if commits.is_empty() { return [] }
+    let asked: Vec<str> = ["$sha^{commit}" for sha in commits]
+    let answers = std.text.from_utf8_lossy(checkout.git(["cat-file", "--batch-check=%(objecttype)"], "${std.text.join(asked, "\n")}\n")?).split("\n")
+    let known: Vec<str> = []
+    for i in 0..commits.len() { if i < answers.len() && answers[i] == "commit" { known.push("^${commits[i]}") } }
+    known
+}
+
+fn is_object_id(text: str) -> bool { text.len() >= 40 && text.len() <= 64 && is_hex(text) }
+
+fn is_hex(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !broker.is_digit(c) && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}

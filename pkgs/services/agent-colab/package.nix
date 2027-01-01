@@ -46,7 +46,7 @@ let
           --out-extension:.js=.mjs --outdir="$out"
         cp ${./machine.py} "$out/machine.py"
         cc -shared -fPIC -I ${lib.getDev nodejs-slim}/include/node \
-          ${../agent-github/push/unix-socket.c} -o "$out/unix-socket.node"
+          ${../agent-fal/unix-socket.c} -o "$out/unix-socket.node"
       '';
 
   server = writeShellApplication {
