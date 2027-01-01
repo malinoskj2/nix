@@ -159,6 +159,7 @@
           "betterleaks-push-gate"
           "blood"
           "blood-kit"
+          "broker-client"
           "bot-sandbox-refresh"
           "discord-context"
           "dory2"

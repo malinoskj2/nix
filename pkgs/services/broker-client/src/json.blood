@@ -1,0 +1,45 @@
+namespace broker
+
+/// The text at `key`, or nothing when it is missing or something else.
+pub fn text_at(value: std.json.Value, key: str) -> Option<str> {
+    let .Some(found) = value.get_view(key) else { return .None }
+    found.as_str()
+}
+
+/// Whether `key` holds `true`.
+pub fn is_true(value: std.json.Value, key: str) -> bool {
+    let .Some(found) = value.get_view(key) else { return false }
+    found.as_bool() is .Some(true)
+}
+
+pub fn number_at(value: std.json.Value, key: str) -> Option<f64> {
+    let .Some(found) = value.get_view(key) else { return .None }
+    found.as_f64()
+}
+
+pub fn value_at(value: std.json.Value, key: str) -> std.json.Value { value.get(key) ?? std.json.Value.Null }
+
+/// The elements of the list at `key`, or none when it is missing or something else.
+pub fn items_at(value: std.json.Value, key: str) -> Vec<std.json.Value> { items(value_at(value, key)) }
+
+pub fn items(value: std.json.Value) -> Vec<std.json.Value> {
+    match value {
+        .List { items } => items.view_of().to_vec(),
+        _ => [],
+    }
+}
+
+pub fn text(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+pub fn list(values: [std.json.Value]) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for value in values { items.push(value.clone()) }
+    .List { items }
+}
+
+/// What the broker said instead of doing the work, or `.None` when it did it.
+pub fn refusal(reply: std.json.Value) -> Option<str> {
+    if is_true(reply, "ok") { return .None }
+    let said = text_at(reply, "error") ?? ""
+    .Some(if said.is_empty() { "the broker refused and gave no reason" } else { said })
+}
