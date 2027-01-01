@@ -209,6 +209,7 @@
             mcp-lazy-doc = self'.packages.mcp-lazy.tests.doc;
             laravel-boost-mcp = self'.packages.laravel-boost-mcp.tests.launcher;
             tmp-sweep = self'.packages.tmp-sweep.tests.sweep;
+            tmp-sweep-unit = self'.packages.tmp-sweep.tests.unit;
             main-checkout-report = self'.packages.main-checkout-report.tests.report;
             nixos-mcp = pkgs.callPackage ../pkgs/mcp/mcp-nixos/test.nix { };
             orca-patch-report = self'.packages.orca-patch-report.tests.report;

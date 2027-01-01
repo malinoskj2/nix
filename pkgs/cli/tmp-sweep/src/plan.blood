@@ -1,0 +1,109 @@
+namespace tmpsweep
+
+/// Git stalled in a checkout; every later git call there would wait out the same timeout.
+@derive(Eq)
+pub struct GitTimeout { message: str }
+
+pub struct Plan {
+    repo: str
+    tmp: str
+    tmp_id: Identity
+    caches: Vec<Candidate> = []
+    units: Vec<Candidate> = []
+}
+
+fn plan(mut run: Run, repo: str, orca: OrcaView) -> Option<Plan>
+    needs { std.os.Libc, std.sys.Process, std.sys.Stdio }
+    fails { GitTimeout }
+{
+    let tmp = "$repo/.tmp"
+    let found = try {
+        let stat = lstat(tmp)?
+        (stat, if is_dir(stat) { list(tmp)? } else { [] })
+    } catch {
+        failure => {
+            if failure.error.code != std.os.ENOENT { run.skip(tmp, failure) }
+            return .None
+        },
+    }
+    let (stat, entries) = move found
+    if !is_dir(stat) { return .None }
+    if pin_reason(entries) is .Some(reason) {
+        run.log("keep $tmp: $reason")
+        return .None
+    }
+    let .Some(tracked) = tracked_under_tmp(run.opts, repo)? else {
+        run.fail("$repo: git ls-files failed")
+        return .None
+    }
+    let plan = Plan { repo: repo.clone(), tmp, tmp_id: identity(stat) }
+    let blocker = orca.archive_blocker(repo)
+    let names = [entry.name.clone() for entry in entries]
+    names.sort()
+    for name in names { plan_entry(mut run, mut plan, name, tracked, blocker)? }
+    .Some(plan)
+}
+
+priv fn plan_entry(mut run: Run, mut plan: Plan, name: str, tracked: [str], blocker: Option<str>)
+    needs { std.os.Libc, std.sys.Process, std.sys.Stdio }
+    fails { GitTimeout }
+{
+    let path = "${plan.tmp}/$name"
+    // No candidates, not even caches further down, until the whole scan completes.
+    let unit = scan_entry(plan.tmp, name) catch { failure => {
+        run.skip(path, failure)
+        return
+    } }
+    let caches = [c.clone() for c in unit.caches if c.newest <= run.opts.junk_cutoff && !is_tracked(tracked, c.rel)]
+    let idle = unit.newest <= run.opts.archive_cutoff
+    if caches.is_empty() && !idle { return }
+    if is_referenced(run.opts, plan.repo, name)? {
+        run.log("keep $path: named in a tracked file")
+        return
+    }
+    plan.caches.append_move(move caches)
+    if !idle { return }
+    for cache in unit.caches { if cache.rel == name { return } }
+    let kept: Option<str> = if unit.pinned.is_some() {
+        unit.pinned.clone()
+    } else if is_tracked(tracked, name) {
+        .Some("holds files tracked by git")
+    } else {
+        blocker.clone()
+    }
+    if kept is .Some(reason) {
+        run.log("keep $path: $reason")
+        return
+    }
+    plan.units.push(Candidate { rel: name.clone(), id: unit.id, bytes: unit.bytes, newest: unit.newest })
+}
+
+fn is_tracked(tracked: [str], rel: str) -> bool {
+    for path in tracked { if path == rel || path.starts_with("$rel/") { return true } }
+    false
+}
+
+/// The paths below .tmp that Git tracks, or `.None` when Git can't tell.
+fn tracked_under_tmp(opts: Options, repo: str) -> Option<Vec<str>> needs { std.sys.Process } fails { GitTimeout } {
+    let .Some(output) = safe_git(opts, repo, ["ls-files", "-z", "--", ".tmp"])? else { return .None }
+    if output.status != .Code(0) { return .None }
+    .Some([path[".tmp/".len()..path.len()].clone() for path in output.stdout.split("\0") if path.starts_with(".tmp/")])
+}
+
+priv fn is_referenced(opts: Options, repo: str, name: str) -> bool needs { std.sys.Process } fails { GitTimeout } {
+    let .Some(output) = safe_git(opts, repo, ["grep", "-q", "-I", "-F", "-e", ".tmp/$name", "--"])? else { return true }
+    output.status != .Code(1)
+}
+
+priv fn safe_git(opts: Options, repo: str, args: Vec<str>) -> Option<std.sys.Output>
+    needs { std.sys.Process }
+    fails { GitTimeout }
+{
+    let argv: Vec<str> = ["safe-git", "--timeout", "${opts.git_timeout}", "-C", repo.clone()]
+    argv.append_cloned(args)
+    let output: Option<std.sys.Output> = try kit.outcome(argv, 0)
+    if output is .Some(ran) && ran.status == .Code(128) && ran.stderr.contains("timed out") {
+        fail GitTimeout { message: ran.stderr.trim() }
+    }
+    output
+}

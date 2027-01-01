@@ -34,7 +34,7 @@ Agents here run without permission prompts, but Claude Code still asks before an
 - When a task finishes, delete the target dirs, worktrees, venvs, databases and other scratch you created for it. Leave only what the human needs to keep working.
 - Before finishing, check what you added with `du -sh` and report anything over a few GB that you kept.
 
-- On `home`, the weekly `tmp-sweep` timer deletes caches (`__pycache__`, tool caches, valid `CACHEDIR.TAG` dirs) idle for a week and archives other `.tmp/` entries idle for 30 days to `/mnt/media3/agent/<repo>/tmp-sweep/`, with a manifest beside each archive. It skips pinned, tracked or referenced entries, nested checkouts and checkouts with a live Orca agent. Its log is `~/.local/state/tmp-sweep/log`; preview with `tmp-sweep --dry-run`. Copy an archived file back before using it again.
+- On `home`, the weekly `tmp-sweep` timer deletes caches (`__pycache__`, tool caches, valid `CACHEDIR.TAG` dirs) idle for a week and archives other `.tmp/` entries idle for 30 days to `/mnt/media3/agent/<repo>/tmp-sweep/`, with a manifest beside each archive. It skips pinned, tracked or referenced entries, nested checkouts and checkouts with a live Orca agent. Its log is `~/.local/state/tmp-sweep/log`; preview on the host with `tmp-sweep --dry-run`. Copy an archived file back before using it again.
 
 ## Local model storage
 

@@ -1,0 +1,151 @@
+namespace tmpsweep
+
+const MAX_DEPTH: u64 = 3
+const KEEP_MARKER: str = ".tmp-sweep-keep"
+const CACHE_SIGNATURE: str = "Signature: 8a477f597d28d172789f06886806bc55"
+const O_NOATIME: i32 = 262_144
+
+/// A directory or file that couldn't be inspected, so nothing may be concluded about it.
+@derive(Eq)
+pub struct Unreadable { path: str, error: std.os.Errno }
+
+fn Unreadable.reason(failure: Unreadable) -> str { "${failure.path}: ${failure.error.message()}" }
+
+/// What tells a file from another that later took its name.
+@derive(Copy, Eq)
+pub struct Identity { dev: u64, ino: u64 }
+
+fn identity(stat: std.sys.CStat) -> Identity { Identity { dev: std.sys.stat_dev(stat), ino: std.sys.stat_ino(stat) } }
+
+pub struct Candidate { rel: str, id: Identity, bytes: u64, newest: i64 }
+
+pub struct Scan {
+    id: Identity
+    newest: i64
+    bytes: u64
+    pinned: Option<str> = .None
+    caches: Vec<Candidate> = []
+}
+
+/// Every Git checkout below the roots, sorted. What can't be read is reported and skipped.
+fn checkouts(mut run: Run) -> Vec<str> needs { std.os.Libc, std.sys.Stdio } {
+    let found: Vec<str> = []
+    for root in run.opts.roots.clone() {
+        match try lstat(root) {
+            .Ok(stat) => if is_dir(stat) { walk(mut run, root, 0, mut found) } else if !run.opts.default_roots {
+                run.fail("keep $root: not a directory")
+            },
+            .Err(failure) => if !(run.opts.default_roots && failure.error.code == std.os.ENOENT) { run.skip(root, failure) },
+        }
+    }
+    found.sort()
+    found
+}
+
+priv fn walk(mut run: Run, dir: str, depth: u64, mut found: Vec<str>) needs { std.os.Libc, std.sys.Stdio } {
+    let entries = list(dir) catch { failure => {
+        run.skip(dir, failure)
+        return
+    } }
+    for entry in entries {
+        if entry.name == ".git" {
+            found.push(dir.clone())
+            return
+        }
+    }
+    if depth >= MAX_DEPTH { return }
+    for entry in entries {
+        if entry.kind == .Dir && !one_of(entry.name, ["node_modules", ".git", "target", ".tmp"]) {
+            walk(mut run, "$dir/${entry.name}", depth + 1, mut found)
+        }
+    }
+}
+
+/// Reports `path` as kept. A lack of permission is normal for another user's files, and anything
+/// else is a failure.
+fn Run.skip(mut run: Run, path: str, failure: Unreadable) needs { std.sys.Stdio } {
+    let line = "keep $path: ${failure.reason()}"
+    if failure.error.code == std.os.EACCES || failure.error.code == std.os.EPERM { run.log(line) } else { run.fail(line) }
+}
+
+/// The newest modification or access time of the files below an entry, and the caches in it.
+/// Directory times are left out once a directory has entries, since removing a cache inside one
+/// changes them.
+fn scan_entry(base: str, rel: str) -> Scan needs { std.os.Libc } fails { Unreadable } {
+    let path = "$base/$rel"
+    let stat = lstat(path)?
+    if !is_dir(stat) {
+        let newest = std.num.max(time_of(std.sys.stat_mtime(stat)), time_of(std.sys.stat_atime(stat)))
+        return Scan { id: identity(stat), newest, bytes: std.sys.stat_size(stat).to_u64() }
+    }
+    let entries = list(path)?
+    let scan = Scan { id: identity(stat), newest: time_of(std.sys.stat_mtime(stat)), bytes: 0, pinned: pin_reason(entries) }
+    if scan.pinned.is_some() { return scan }
+    if !entries.is_empty() { scan.newest = std.i64.MIN }
+    for entry in entries {
+        let child = scan_entry(base, "$rel/${entry.name}")?
+        scan.newest = std.num.max(scan.newest, child.newest)
+        scan.bytes += child.bytes
+        if scan.pinned.is_none() { scan.pinned = child.pinned.clone() }
+        scan.caches.append_cloned(child.caches)
+    }
+    if scan.pinned.is_none() && (is_cache_name(base_name(rel)) || has_cache_tag(path)?) {
+        scan.caches = [Candidate { rel: rel.clone(), id: scan.id, bytes: scan.bytes, newest: scan.newest }]
+    }
+    scan
+}
+
+priv fn is_cache_name(name: str) -> bool { one_of(name, ["__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache"]) }
+
+fn pin_reason(entries: [std.sys.DirEntry]) -> Option<str> {
+    for entry in entries { if entry.name == ".git" { return .Some("holds a Git checkout") } }
+    for entry in entries { if entry.name == KEEP_MARKER { return .Some("pinned by $KEEP_MARKER") } }
+    .None
+}
+
+/// Reading a file updates its access time, which would make its directory look used at the next
+/// scan. Only a file's owner may avoid that. A FIFO swapped in after the check must not block.
+priv fn has_cache_tag(dir: str) -> bool needs { std.os.Libc } fails { Unreadable } {
+    let path = "$dir/CACHEDIR.TAG"
+    let stat = lstat(path) catch {
+        Unreadable { error, .. } if error.code == std.os.ENOENT => return false,
+        failure => fail failure,
+    }
+    if std.sys.stat_meta(stat).kind != .File { return false }
+    try {
+        let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow() | std.os.O_NONBLOCK
+        let fd = std.os.open_bytes(path, flags | O_NOATIME, 0) catch {
+            std.os.Errno { code } if code == std.os.EPERM => std.os.open_bytes(path, flags, 0)?,
+            error => fail error,
+        }
+        defer std.os.close(move fd) ?? ()
+        if std.sys.stat_meta(fd.fstat()?).kind != .File { return false }
+        let tag = Vec.filled<u8>(CACHE_SIGNATURE.len(), 0)
+        let read = fd.pread(mut tag.items.slice_mut(0, tag.len()), 0)?
+        read == tag.len() && tag == std.bytes.of_str(CACHE_SIGNATURE)
+    } catch {
+        error => fail Unreadable { path, error },
+    }
+}
+
+fn lstat(path: str) -> std.sys.CStat needs { std.os.Libc } fails { Unreadable } {
+    std.os.lstat_bytes(path) catch { error => fail Unreadable { path: path.clone(), error } }
+}
+
+fn is_dir(stat: std.sys.CStat) -> bool { std.sys.stat_meta(stat).kind == .Dir }
+
+fn time_of(time: std.os.Timespec) -> i64 { time.sec * 1_000_000_000 + time.nsec }
+
+/// The entries of `dir`. A name that isn't UTF-8 makes it unreadable: it couldn't be archived.
+fn list(dir: str) -> Vec<std.sys.DirEntry> needs { std.os.Libc } fails { Unreadable } {
+    let listing = std.os.list_dir_lossless(dir) catch { error => fail Unreadable { path: dir.clone(), error } }
+    if !listing.invalid.is_empty() {
+        fail Unreadable { path: "$dir/${std.text.from_utf8_lossy(listing.invalid[0])}", error: .{ code: std.os.EINVAL } }
+    }
+    listing.entries.clone()
+}
+
+fn one_of(text: str, words: [str]) -> bool {
+    for word in words { if word == text { return true } }
+    false
+}
