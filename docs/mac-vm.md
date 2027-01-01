@@ -153,7 +153,7 @@ sandbox:
 
 ```sh
 sandbox claude
-sandbox-smoke    # inside it; the GPU checks are skipped
+sandbox-smoke --no-gpu    # inside it
 ```
 
 Sandboxes and Nix builds share an 11G slice, with 9G for the sandboxes.

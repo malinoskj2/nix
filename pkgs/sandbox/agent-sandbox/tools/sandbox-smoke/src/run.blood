@@ -1,0 +1,86 @@
+namespace smoke
+
+const SHOWN_LINES: u64 = 15
+const LOOK_NS: u64 = 200_000_000
+
+struct Run {
+    work: str
+    log: str
+    signals: std.sys.SignalWatcher
+    failures: u64
+}
+
+/// Answers how many checks failed.
+fn Run.close(move run: Run) -> u64 needs { std.sys.Signals } {
+    let Run { signals, failures, .. } = move run
+    std.sys.Signals.close(move signals) ?? ()
+    failures
+}
+
+fn Run.pass(run: Run, name: str) needs { std.sys.Stdio } fails { kit.Failed } { kit.print("ok    $name\n")? }
+
+fn Run.failed(mut run: Run, name: str, log: str) needs { std.sys.Stdio } fails { kit.Failed } {
+    run.failures += 1
+    let lines = log.lines()
+    let first = if lines.len() > SHOWN_LINES { lines.len() - SHOWN_LINES } else { 0 }
+    kit.print("FAIL  $name\n${indented(lines[first..lines.len()])}")?
+}
+
+/// Runs `argv` as one check. A failed check shows the end of what it printed.
+fn Run.check(mut run: Run, name: str, argv: Vec<str>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if run.works(argv)? { run.pass(name)? } else { run.failed(name, run.printed())? }
+}
+
+/// The same for a shell script, which gets this run's scratch folder as `$1`.
+fn Run.script(mut run: Run, name: str, script: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    run.check(name, ["sh", "-c", script.clone(), "sh", run.work.clone()])?
+}
+
+fn Run.printed(run: Run) -> str needs { std.sys.Fs } {
+    std.text.from_utf8_lossy((std.sys.Fs.read(run.log) catch { std.sys.IoError { .. } => return "" }).view_of())
+}
+
+/// Whether `argv` succeeds, with its output in the log. A signal ends it and the whole run.
+priv fn Run.works(run: Run, argv: Vec<str>) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .File { path: run.log.clone(), append: false },
+        stderr: .MergeStdout,
+        own_group: false,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let child = std.sys.spawn_io(std.sys.argv_command(argv), options) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.write_text(run.log, "cannot run ${argv[0]}: ${kind.message()}\n") ?? ()
+            return false
+        },
+    }
+    loop {
+        let ended = child.wait_within(LOOK_NS) catch { std.sys.IoError { .. } => .Some(.Unknown) }
+        if ended.is_some() {
+            let exit = child.close_exit() ?? .Unknown
+            return exit is .Code(0)
+        }
+        let arrived = std.sys.Signals.try_recv(run.signals) ?? .None
+        if arrived is .Some(signal) {
+            sandbox.end(move child)
+            fail kit.Failed { kind: "failed", message: "interrupted", code: sandbox.signal_status(signal) }
+        }
+    }
+}
+
+fn Run.show_log(run: Run) needs { std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    kit.print(indented(run.printed().lines()))?
+}
+
+fn indented(lines: [str]) -> str { std.text.join(["      $line\n" for line in lines], "") }

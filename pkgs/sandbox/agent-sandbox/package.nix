@@ -587,14 +587,14 @@ let
     name = "nvdec-check";
     text = builtins.readFile ./nvdec-check.sh;
   };
-  sandboxSmoke = writeShellApplication {
-    name = "sandbox-smoke";
+  sandboxSmoke = bloodTool {
+    pname = "sandbox-smoke";
+    description = "Check an agent sandbox from end to end";
     runtimeEnv = {
       SANDBOX_SMOKE_BROWSERS = "${./smoke/browsers.js}";
       SANDBOX_SMOKE_MCP = "${./smoke/mcp.js}";
       SANDBOX_PLAYWRIGHT_MCP = lib.getExe playwrightMcp;
     };
-    text = builtins.readFile ./smoke/sandbox-smoke.sh;
   };
 
   # util-linux's kill, more and others collide with coreutils and procps.
@@ -1441,6 +1441,7 @@ symlinkJoin {
           execAgent
           killAll
           sandboxDisplay
+          sandboxSmoke
           ;
       }
     );

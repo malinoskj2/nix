@@ -1,0 +1,18 @@
+namespace smoke.tests
+
+test "a failed check shows the end of its log" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Signals.Live } {
+        let folder = std.r#test.TempDir.new()?
+        defer folder.close() ?? ()
+        let run = smoke.Run { work: folder.path().clone(), log: folder.join("log")?, signals: std.sys.Signals.open([.Hup])?, failures: 0 }
+        let ran = try {
+            run.script("quiet", "test -d \"$$1\"")?
+            run.script("loud", "seq 20; exit 1")?
+            run.check("absent", ["/nonexistent/program"])?
+        }
+        assert run.close() == 2
+        ran?
+        let shown: Vec<str> = ["      $line\n" for line in 6..21]
+        assert std.sys.Stdio.Capture.stdout_text()? == "ok    quiet\nFAIL  loud\n${std.text.join(shown, "")}FAIL  absent\n      cannot run /nonexistent/program: No such file or directory\n"
+    }
+}

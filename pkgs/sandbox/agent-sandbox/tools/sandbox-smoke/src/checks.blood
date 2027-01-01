@@ -1,0 +1,122 @@
+namespace smoke
+
+const COMMANDS: [str; 19] = [
+    "flock", "setsid", "lua", "lua5.4", "rust-lints", "pnpm", "initdb", "pg_ctl", "postgres", "psql",
+    "redis-server", "redis-cli", "docker", "docker-compose", "sandbox-runner", "uv", "nix", "grim",
+    "sandbox-display",
+]
+const VARIABLES: [str; 5] = [
+    "NODE_PATH", "GST_PLUGIN_SYSTEM_PATH_1_0", "PLAYWRIGHT_BROWSERS_PATH", "NIX_PATH", "NIX_LD_LIBRARY_PATH",
+]
+
+const POSTGRES: str = "
+trap 'pg_ctl -D \"$$1/pg\" -m immediate stop >/dev/null 2>&1' EXIT
+initdb -D \"$$1/pg\" -A trust -U smoke --no-sync &&
+  pg_ctl -D \"$$1/pg\" -o \"-k $$1 -c listen_addresses=''\" -l \"$$1/pg.log\" -w start &&
+  [ \"$$(psql -h \"$$1\" -U smoke -d postgres -tAc 'select 40 + 2')\" = 42 ]
+"
+
+const REDIS: str = "
+redis-server --port 0 --unixsocket \"$$1/redis.sock\" --save '' --appendonly no >\"$$1/redis.log\" 2>&1 &
+trap 'kill $$! 2>/dev/null; wait' EXIT
+tries=50
+while [ ! -S \"$$1/redis.sock\" ] && [ $$tries -gt 0 ]; do
+  sleep 0.1
+  tries=$$((tries - 1))
+done
+[ \"$$(redis-cli -s \"$$1/redis.sock\" ping)\" = PONG ]
+"
+
+const WHEELS: str = "
+uv venv --quiet \"$$1/venv\" &&
+  uv pip install --quiet --python \"$$1/venv/bin/python\" numpy pillow opencv-python-headless &&
+  \"$$1/venv/bin/python\" -c 'import numpy, PIL.Image, cv2; assert numpy.ones(3).sum() == 3; cv2.cvtColor(numpy.zeros((2, 2, 3), \"uint8\"), cv2.COLOR_BGR2GRAY)'
+"
+
+const TORCH: str = "
+uv pip install --quiet --python \"$$1/venv/bin/python\" --index-url https://download.pytorch.org/whl/cpu torch &&
+  CUDA_VISIBLE_DEVICES='' \"$$1/venv/bin/python\" -c 'import torch; assert torch.ones(2, 2).sum().item() == 4'
+"
+
+const DISPLAY: str = "
+sandbox-display up >\"$$1/display-status\" && cat \"$$1/display-status\" &&
+  grep -q '^wayvnc: up' \"$$1/display-status\" &&
+  grim \"$$1/screen.png\" &&
+  [ \"$$(magick identify -format '%wx%h' \"$$1/screen.png\")\" = 1280x800 ] &&
+  grep -qvx pixman \"$$XDG_RUNTIME_DIR/renderer\"
+"
+
+const BROWSERS: str = "
+ffmpeg -loglevel error -f lavfi -i testsrc2=size=1920x1080:rate=30 -t 4 \\
+  -c:v libx264 -threads 2 -pix_fmt yuv420p -movflags +faststart \"$$1/clip.mp4\" &&
+  node \"$${SANDBOX_SMOKE_BROWSERS:?}\" \"$$1/clip.mp4\"
+"
+
+const MCP: str = "SMOKE_MCP_OUTPUT=\"$$1\" node \"$${SANDBOX_SMOKE_MCP:?}\" \"$${SANDBOX_PLAYWRIGHT_MCP:?}\""
+
+fn check_tools(mut run: Run)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    for command in COMMANDS { run.check("command $command", ["sh", "-c", "command -v \"$$1\"", "sh", command.clone()])? }
+    run.check("docker compose plugin", ["docker", "compose", "version"])?
+    run.script("lua is 5.4", "lua -v | grep -q 'Lua 5.4'")?
+    let toml = "import tomli_w, tomllib; assert tomllib.loads(tomli_w.dumps({\"a\": 1})) == {\"a\": 1}"
+    run.check("python tomli_w", ["python3", "-c", toml])?
+    for variable in VARIABLES {
+        if sandbox.setting(variable).is_some() { run.pass("env $variable")? } else { run.failed("env $variable", "")? }
+    }
+    let modules = "require(\"playwright\"); require(\"sandbox-playwright\")"
+    run.check("require('playwright')", ["node", "-e", modules])?
+}
+
+fn check_databases(mut run: Run)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    run.script("postgres initdb, pg_ctl, psql", POSTGRES)?
+    run.script("redis-server and redis-cli", REDIS)?
+}
+
+fn check_nix(mut run: Run)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let hello = "nix run 'nixpkgs#hello' -- --greeting=smoke | grep -qx smoke"
+    run.script("nix run 'nixpkgs#hello'", hello)?
+    let cowsay = "nix shell 'nixpkgs#cowsay' 'nixpkgs#hello' -c sh -c 'hello | cowsay' | grep -q Hello"
+    run.script("nix shell 'nixpkgs#cowsay' 'nixpkgs#hello'", cowsay)?
+    run.script("nix-shell -p through NIX_PATH", "nix-shell -p hello --run hello | grep -q Hello")?
+}
+
+fn check_wheels(mut run: Run, full: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    run.script("uv venv wheels: numpy, pillow, opencv-python-headless", WHEELS)?
+    if full { run.script("uv venv wheel: torch (CPU)", TORCH)? }
+}
+
+fn check_runner(mut run: Run)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let socket = sandbox.setting("AGENT_SANDBOX_RUNNER_SOCKET") ?? "/run/agent-sandbox-runner/runner.sock"
+    if sandbox.problem(["test", "-S", socket]).is_some() {
+        kit.print("skip  sandbox-runner: no host runner socket in this sandbox\n")?
+        return
+    }
+    run.check("sandbox-runner reaches the host runner", ["sandbox-runner", "ls"])?
+}
+
+fn check_gpu(mut run: Run)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    run.script("sandbox-display up with wayvnc, grim captures 1280x800 on the GPU renderer", DISPLAY)?
+    run.check("nvdec-check: ffmpeg and PyAV decode on NVDEC", ["nvdec-check"])?
+    run.script("browsers: Chromium WebGL on ANGLE Vulkan, WebKit plays 1080p H.264 over HTTP", BROWSERS)?
+    run.show_log()?
+    run.script("Playwright MCP opens a page and renders WebGL on ANGLE Vulkan", MCP)?
+    run.show_log()?
+}

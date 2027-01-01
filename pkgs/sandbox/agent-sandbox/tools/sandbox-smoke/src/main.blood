@@ -1,0 +1,66 @@
+namespace smoke
+
+const TOOL: str = "sandbox-smoke"
+const HOST_TAG: str = "/run/agent-sandbox-host/image-tag"
+
+@derive(Copy, cli.Command)
+@cli.Command(
+    about: "Check the sandbox you are in from end to end: its tools, databases, Nix, Python wheels, display, GPU and browsers.\n\nIt downloads what the checks install, and starts the display.",
+    after_help: "Exit codes:\n  0 every check passed, 1 a check failed, 2 refused command line\n\nExamples:\n  sandbox-smoke\n  sandbox-smoke --no-gpu",
+)
+pub struct Args {
+    @cli.Command(help: "Also install the CPU torch wheel, a download of several hundred megabytes the first time")
+    full: bool
+    @cli.Command(long: "no-gpu", help: "Skip the display, video decoding and browser checks")
+    no_gpu: bool
+}
+
+pub fn main() -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+{
+    kit.run<Args>(TOOL) { args => try inspect(args) }
+}
+
+fn inspect(args: Args)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let work = kit.capture(["mktemp", "-d", "/tmp/sandbox-smoke.XXXXXX"], 10)?.trim()
+    defer discard(work)
+    let run = Run { work: work.clone(), log: "$work/log", signals: sandbox.watch_signals()?, failures: 0 }
+    let checked = try check_everything(mut run, args)
+    let failures = run.close()
+    checked?
+    if failures > 0 { fail kit.failed("${sandbox.count(failures, "check")} failed") }
+    kit.print("$TOOL: all checks passed\n")?
+}
+
+priv fn check_everything(mut run: Run, args: Args)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    check_image(mut run)?
+    check_tools(mut run)?
+    check_databases(mut run)?
+    check_nix(mut run)?
+    check_wheels(mut run, args.full)?
+    check_runner(mut run)?
+    if !args.no_gpu { check_gpu(mut run)? }
+}
+
+priv fn discard(work: str) needs { std.sys.Process } {
+    let _ = sandbox.problem(["chmod", "-R", "u+w", "--", work.clone()])
+    let _ = sandbox.problem(["rm", "-rf", "--", work.clone()])
+}
+
+priv fn check_image(mut run: Run) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    let mine = sandbox.setting("AGENT_SANDBOX_IMAGE_TAG")
+    kit.print("image ${mine ?? "unknown"}\n")?
+    let current = try { std.sys.Fs.read_text(HOST_TAG)?.trim() } catch {
+        std.sys.IoError { .. } => return,
+        std.Malformed => return,
+    }
+    if (mine ?? "") == current { run.pass("image is the host's current one")? } else {
+        run.failed("image is stale: the host now installs $current; restart this session at a safe point", "")?
+    }
+}
