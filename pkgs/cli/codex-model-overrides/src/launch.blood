@@ -1,0 +1,93 @@
+namespace overrides
+
+const MAX_CONFIG_BYTES: u64 = 16_777_216
+
+/// The parts of a Codex command line that decide its model.
+@derive(Eq, Show)
+pub struct Launch { model: str = "", config_model: str = "", profile: str = "", subcommand: str = "" }
+
+/// Options whose value is the next word. Only the first word that isn't an option or an option's
+/// value is the subcommand, so one missing here would have its value taken for it.
+const TAKES_VALUE: [str; 18] = [
+    "-m", "--model", "-c", "--config", "-p", "--profile", "-i", "--image", "-s", "--sandbox", "-a", "--ask-for-approval",
+    "-C", "--cd", "--add-dir", "--enable", "--disable", "--remote",
+]
+const ALSO_TAKES_VALUE: [str; 3] = ["--remote-auth-token-env", "--env", "--local-provider"]
+
+fn read_launch(words: [str]) -> Launch {
+    let launch = Launch {}
+    let pending: Option<str> = .None
+    for word in words {
+        if pending is .Some(option) {
+            launch.take(option, word)
+            pending = .None
+        } else if word == "--" {
+            break
+        } else if takes_value(word) {
+            pending = .Some(word.clone())
+        } else if word.starts_with("--") {
+            let joined: Option<u64> = try word.find("=")
+            if joined is .Some(at) { launch.take(word[0..at].clone(), word[at + 1..word.len()].clone()) }
+        } else if word.starts_with("-") {
+            for option in ["-m", "-c", "-p"] {
+                let value = std.text.strip_prefix(word, option) ?? continue
+                launch.take(option, std.text.strip_prefix(value, "=") ?? value.clone())
+            }
+        } else if launch.subcommand.is_empty() {
+            launch.subcommand = word.clone()
+        }
+    }
+    launch
+}
+
+priv fn takes_value(word: str) -> bool {
+    for option in TAKES_VALUE { if word == option { return true } }
+    for option in ALSO_TAKES_VALUE { if word == option { return true } }
+    false
+}
+
+priv fn Launch.take(mut launch: Launch, option: str, value: str) {
+    match option {
+        "-m" | "--model" => { launch.model = value.clone() },
+        "-p" | "--profile" => { launch.profile = value.clone() },
+        "-c" | "--config" => if model_value(value) is .Some(model) { launch.config_model = model },
+        _ => {},
+    }
+}
+
+/// The right side of `model = …`, as it was written.
+priv fn model_value(line: str) -> Option<str> {
+    let rest = std.text.strip_prefix(line.trim_start(), "model") ?? return .None
+    let value = std.text.strip_prefix(rest.trim_start(), "=") ?? return .None
+    .Some(value.clone())
+}
+
+fn chosen_model(launch: Launch) -> str needs { std.sys.Env, std.sys.Fs } {
+    let model = if launch.model.is_empty() { launch.config_model.clone() } else { launch.model.clone() }
+    let home = std.sys.Env.var("CODEX_HOME") ?? ""
+    if home.is_empty() { home = "${std.sys.Env.var("HOME") ?? ""}/.codex" }
+    if model.is_empty() && !launch.profile.is_empty() { model = file_model("$home/${launch.profile}.config.toml") }
+    if model.is_empty() { model = file_model("$home/config.toml") }
+    unquoted(model)
+}
+
+/// The top-level `model` of a Codex config file, and nothing when the file can't be read.
+fn file_model(path: str) -> str needs { std.sys.Fs } {
+    let content = std.sys.Fs.read_regular_bounded(path, MAX_CONFIG_BYTES) ?? return ""
+    for line in content.into_str_lossy().split("\n") {
+        if line.trim_start().starts_with("[") { return "" }
+        if model_value(line) is .Some(model) { return model }
+    }
+    ""
+}
+
+/// The string a TOML value opens with, which a comment can follow, and a bare word as it is.
+fn unquoted(value: str) -> str {
+    let text = value.trim()
+    for quote in ["\"", "'"] {
+        let inner = std.text.strip_prefix(text, quote) ?? continue
+        let end: Option<u64> = try inner.find(quote)
+        if end is .Some(at) { return inner[0..at].clone() }
+    }
+    text.clone()
+}

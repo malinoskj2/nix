@@ -30,6 +30,7 @@
   claude-code,
   clippy,
   codex,
+  codex-model-overrides,
   coreutils,
   curl,
   dbus,
@@ -443,7 +444,9 @@ let
     )
   );
 
-  codexModelConfig = import ./codex-model-config.nix { inherit lib; };
+  codexModelText = (import ./codex-model-config.nix { inherit lib; }).wrapperText {
+    inherit codex-model-overrides writeText;
+  };
 
   # Also read by the accounts and participation runs whose config.toml Nix doesn't write.
   codexSystemConfig = (formats.toml { }).generate "codex-config.toml" (
@@ -465,8 +468,7 @@ let
         -c 'sandbox_mode="danger-full-access"' -c 'approval_policy="never"' \
         ${lib.escapeShellArgs codexMcpOverrides} "$@"
     ''
-    + codexModelConfig.shellFunction
-    + builtins.readFile ./codex-model.sh
+    + codexModelText
     + builtins.readFile ./codex-tui-log.sh
     + builtins.readFile ./codex.sh;
   };
@@ -1467,7 +1469,7 @@ symlinkJoin {
         }
         ''
           cp ${./codex.sh} codex.sh
-          cp ${./codex-model.sh} codex-model.sh
+          cp ${writeText "codex-model.sh" codexModelText} codex-model.sh
           cp ${./codex-tui-log.sh} codex-tui-log.sh
           cp ${./test-codex.py} test-codex.py
           python3 -B test-codex.py -v

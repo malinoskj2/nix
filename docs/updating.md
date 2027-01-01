@@ -434,13 +434,13 @@ Treat a bump as a hardware change and test it on the device.
   [`codex-model-config.nix`](../pkgs/sandbox/agent-sandbox/codex-model-config.nix) lists
   settings by model (GPT-6.3 Astra's 872k window, compacting at 400k), and they
   reach a session on that model three ways: the host's and the sandbox's
-  `codex` wrappers ([`codex-model.sh`](../pkgs/sandbox/agent-sandbox/codex-model.sh)) add
+  `codex` wrappers ([`codex-model-overrides`](../pkgs/cli/codex-model-overrides)) add
   them as `-c` overrides when the model Codex will pick names it: `-m`/`--model`,
   else `-c model=`, else the `-p`/`--profile` file `<name>.config.toml`, else
   `config.toml`'s top-level `model` (an unreadable file counts as no model). They
   leave a launch alone whose first word that isn't an option or an option's value
   is `app-server` or `mcp-server`, so the wrapper must know which options take a
-  value: add any new top-level one to its list. Orca's Chat adds them to the
+  value: add any new top-level one to `TAKES_VALUE` in its `src/launch.blood`. Orca's Chat adds them to the
   thread config of a thread it opens on its record's model
   (`codex-model-settings.patch`). A session that switches model with `/model`
   or the Chat picker keeps the settings it started with. Resuming follows the

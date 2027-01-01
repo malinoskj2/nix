@@ -161,6 +161,7 @@
           "blood-kit"
           "broker-client"
           "bot-sandbox-refresh"
+          "codex-model-overrides"
           "discord-context"
           "dory2"
           "drive-writes"
