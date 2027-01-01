@@ -1,0 +1,23 @@
+namespace timings
+
+fn field(json: str) -> std.json.Value {
+    let .Ok(value) = try std.json.decode<std.json.Value>("{\"at\":$json}") else { return .Null }
+    value
+}
+
+test "a date is milliseconds, RFC 3339 or SQLite's UTC time" {
+    for json in ["1798761600000", "\"2027-01-01T00:00:00Z\"", "\"2027-01-01T01:00:00+01:00\"", "\"2027-01-01 00:00:00\"", "\"2027-01-01\""] {
+        assert date_of(field(json), "at") == .Some(1798761600000)
+    }
+    for json in ["-1", "1.5", "null", "\"yesterday\"", "8640000000000001"] { assert date_of(field(json), "at") == .None }
+}
+
+test "a token is up to 512 UTF-16 units" {
+    assert is_token("a".repeat(512)) && is_token("é".repeat(512)) && is_token("😀".repeat(256))
+    assert !is_token("") && !is_token("a".repeat(513)) && !is_token("😀".repeat(257))
+}
+
+test "a member counts as present as it would in JavaScript" {
+    for json in ["1", "\"x\"", "true", "[]", "{}"] { assert is_present(field(json), "at") }
+    for json in ["0", "\"\"", "false", "null"] { assert !is_present(field(json), "at") }
+}

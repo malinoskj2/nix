@@ -1,0 +1,282 @@
+namespace timings
+
+const MAX_LINE: u64 = 2_097_152
+const CHUNK: u64 = 1_048_576
+const PHASES: [str; 6] = ["setup", "reuse", "compute", "wait", "retrieve", "unclassified"]
+
+/// Which session the lines of one file belong to. Codex names it once, in its first record.
+pub struct Session { id: str, project: Option<str> = .None }
+
+fn ingest(mut log: Intervals, file: str) needs { std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    let parts = file.split("/")
+    let session = Session { id: parts[parts.len() - 1].clone() }
+    let source = Lines { file: file.clone() }
+    if file == "-" {
+        loop {
+            source.pending.reserve(CHUNK)
+            let count = std.sys.Stdio.read_in(mut source.pending) catch { e => fail kit.failed("cannot read standard input: ${e.kind.message()}") }
+            source.take(mut log, mut session, count == 0)?
+            if count == 0 { return }
+        }
+    }
+    let fd: std.os.Fd = std.sys.Fs.open(file, .Read) catch { e => fail kit.failed("cannot open $file: ${e.kind.message()}") }
+    defer std.sys.Fs.close_quiet(move fd)
+    loop {
+        source.pending.reserve(CHUNK)
+        let count = std.sys.Fs.read_some(fd, mut source.pending) catch { e => fail kit.failed("cannot read $file: ${e.kind.message()}") }
+        source.take(mut log, mut session, count == 0)?
+        if count == 0 { return }
+    }
+}
+
+/// Splits what was read into lines, dropping a line once it grows past the limit.
+priv struct Lines { file: str, pending: std.bytes.Bytes = std.bytes.Bytes.new(), dropping: bool = false }
+
+priv fn Lines.take(mut lines: Lines, mut log: Intervals, mut session: Session, ended: bool) fails { kit.Failed } {
+    let at: u64 = 0
+    let size = lines.pending.len()
+    while at < size {
+        let end = std.bytes.find_byte(lines.pending, at, size, '\n')
+        if end == size && !ended { break }
+        if lines.dropping || end - at > MAX_LINE {
+            log.gaps.oversized += 1
+            lines.dropping = false
+        } else if end > at {
+            accept_line(mut log, mut session, lines.pending.view_of()[at..end])?
+        }
+        at = std.num.min(end + 1, size)
+    }
+    lines.pending.consume(at)
+    if lines.pending.len() > MAX_LINE {
+        lines.dropping = true
+        lines.pending.clear()
+    }
+    if ended && lines.dropping { log.gaps.oversized += 1 }
+}
+
+fn accept_line(mut log: Intervals, mut session: Session, line: [u8]) fails { kit.Failed } {
+    match try std.json.Value.parse(std.text.from_utf8_lossy(line)) {
+        .Ok(record) => if record.is_object() { accept(mut log, mut session, record)? },
+        .Err(_) => log.gaps.malformed += 1,
+    }
+}
+
+fn accept(mut log: Intervals, mut session: Session, record: std.json.Value) fails { kit.Failed } {
+    let result = member(record, "result")
+    if is_present(result, "dispatch") { return accept_worker(mut log, result)? }
+    let event = text_of(record, "event") ?? ""
+    if event == "worker_first_tool" {
+        let worker = text_of(record, "worker") ?? ""
+        if is_hash(worker) {
+            let times = Times {}
+            times.at("firstTool", ms_of(record, "at"))
+            let _ = log.merge("orca", worker, move times)?
+        } else { log.gaps.missing_id += 1 }
+        return
+    }
+    if event == "job_resumed" && token_of(record, "id") is .Some(id) && token_of(record, "reader").is_some() {
+        let parent = key(["job", "sandbox", id])
+        let times = Times {}
+        times.text("parent", .Some(parent.clone()))
+        times.at("nextAction", ms_of(record, "at"))
+        let _ = log.record("reader", parent, token_of(record, "reader"), move times)?
+        return
+    }
+    if is_present(record, "requested") && is_present(record, "state") { return accept_job(mut log, record)? }
+    let kind = text_of(record, "type") ?? ""
+    let payload = member(record, "payload")
+    if kind == "session_meta" {
+        session.id = token_of(payload, "id") ?? token_of(payload, "session_id") ?? session.id.clone()
+        session.project = token_of(payload, "cwd").map { move cwd => kit.project_id(cwd) }
+    } else if kind == "response_item" && !payload.is_null() {
+        accept_codex_call(mut log, session, payload, date_of(record, "timestamp"))?
+    } else if kind == "event_msg" && is_command(payload) {
+        accept_command(mut log, session, payload, date_of(record, "timestamp"))?
+    } else if token_of(record, "sessionId") is .Some(id) {
+        if session.project.is_none() { session.project = token_of(record, "cwd").map { move cwd => kit.project_id(cwd) } }
+        accept_claude(mut log, session, id, record)?
+    }
+}
+
+priv fn accept_codex_call(mut log: Intervals, session: Session, payload: std.json.Value, at: Option<i64>) fails { kit.Failed } {
+    let kind = text_of(payload, "type") ?? ""
+    let times = Times {}
+    if kind == "function_call" || kind == "custom_tool_call" {
+        let turn = token_of(member(payload, "internal_chat_message_metadata_passthrough"), "turn_id")
+        times.at("request", at)
+        times.text("project", session.project)
+        times.flag("poll", .Some(text_of(payload, "name") == .Some("write_stdin")))
+        times.text("turn", scoped("turn", session.id, turn))
+    } else if kind == "function_call_output" || kind == "custom_tool_call_output" {
+        times.at("result", at)
+        times.text("project", session.project)
+    } else { return }
+    let _ = log.record("codex", session.id, text_of(payload, "call_id"), move times)?
+}
+
+priv fn is_command(payload: std.json.Value) -> bool {
+    let kind = text_of(payload, "type") ?? ""
+    (kind == "item_started" || kind == "item_completed") && text_of(member(payload, "item"), "type") == .Some("CommandExecution")
+}
+
+priv fn accept_command(mut log: Intervals, session: Session, payload: std.json.Value, at: Option<i64>) fails { kit.Failed } {
+    let item = member(payload, "item")
+    let parent = if member(item, "call_id").is_null() { token_of(payload, "call_id") } else { token_of(item, "call_id") }
+    let times = Times {}
+    times.text("project", session.project)
+    let done = text_of(payload, "type") == .Some("item_completed")
+    if done {
+        times.at("start", ms_of(payload, "started_at_ms"))
+        times.at("result", ms_of(payload, "completed_at_ms"))
+        times.at("reportedMs", duration_ms(member(item, "duration")))
+    } else {
+        times.at("request", first_known(ms_of(payload, "started_at_ms"), at))
+    }
+    times.text("turn", scoped("turn", session.id, token_of(payload, "turn_id")))
+    if done {
+        let status = text_of(item, "status")
+        times.flag("failed", .Some(status == .Some("failed")))
+        times.flag("cancelled", .Some(status == .Some("cancelled")))
+    }
+    times.text("parent", scoped("codex", session.id, parent))
+    times.text("process", scoped("process", session.id, token_of(item, "process_id")))
+    let _ = log.record("execution", session.id, text_of(item, "id"), move times)?
+}
+
+priv fn duration_ms(duration: std.json.Value) -> Option<i64> {
+    let .Some(seconds) = ms_of(duration, "secs") else { return .None }
+    let .Some(nanos) = ms_of(duration, "nanos") else { return .None }
+    if nanos >= 1_000_000_000 || seconds > MAX_MS / 1000 { return .None }
+    .Some(seconds * 1000 + (nanos + 500_000) / 1_000_000)
+}
+
+priv fn accept_claude(mut log: Intervals, session: Session, id: str, record: std.json.Value) fails { kit.Failed } {
+    let kind = text_of(record, "type") ?? ""
+    let at = date_of(record, "timestamp")
+    if kind == "call-started" {
+        let times = Times {}
+        times.text("project", session.project)
+        times.at("start", at)
+        let _ = log.record("claude", id, text_of(record, "toolUseId"), move times)?
+        return
+    }
+    if kind != "assistant" && kind != "user" { return }
+    let content = member(member(record, "message"), "content")
+    if !content.is_array() { return }
+    for i in 0..content.len() {
+        let item = content.at(i) ?? std.json.Value.Null
+        let what = text_of(item, "type") ?? ""
+        let times = Times {}
+        if kind == "assistant" && what == "tool_use" {
+            times.text("project", session.project)
+            times.at("request", at)
+            let _ = log.record("claude", id, text_of(item, "id"), move times)?
+        } else if kind == "user" && what == "tool_result" {
+            times.at("result", at)
+            times.flag("failed", .Some(is_true(item, "is_error")))
+            let _ = log.record("claude", id, text_of(item, "tool_use_id"), move times)?
+        }
+    }
+}
+
+priv fn accept_job(mut log: Intervals, job: std.json.Value) fails { kit.Failed } {
+    let done = is_present(job, "finished")
+    let state = text_of(job, "state")
+    let project = text_of(job, "project")
+    if !is_hash(project ?? "") { project = .None }
+    let times = Times {}
+    times.at("request", ms_of(job, "requested"))
+    times.at("start", ms_of(job, "started"))
+    times.at("ready", ms_of(job, "ready"))
+    times.at("result", ms_of(job, "finished"))
+    times.at("cancel", ms_of(job, "cancelRequested"))
+    if done { times.at("observed", ms_of(job, "observed")) }
+    times.text("parent", scoped("job", "sandbox", token_of(job, "parent")))
+    times.text("project", project)
+    if done {
+        times.flag("failed", .Some(state == .Some("failed")))
+        times.flag("cancelled", .Some(state == .Some("cancelled")))
+    }
+    for phase in PHASES { times.at(phase, ms_of(member(job, "phasesMs"), phase)) }
+    let .Some(parent) = log.record("job", "sandbox", text_of(job, "id"), move times)? else { return }
+    if token_of(job, "reader").is_none() { return }
+    let action = text_of(job, "action")
+    let read = Times {}
+    read.text("parent", .Some(parent.clone()))
+    read.text("project", project)
+    read.at("request", ms_of(job, "waitRequested"))
+    read.at("result", ms_of(job, "observed"))
+    read.at("exit", ms_of(job, "finished"))
+    read.flag("poll", .Some(action == .Some("status")))
+    if action == .Some("cancel") { read.at("cancel", ms_of(job, "waitRequested")) }
+    let _ = log.record("reader", parent, text_of(job, "reader"), move read)?
+}
+
+priv fn accept_worker(mut log: Intervals, shown: std.json.Value) fails { kit.Failed } {
+    let dispatch = member(shown, "dispatch")
+    let worker = member(shown, "worker")
+    let of = member(worker, "dispatchId")
+    if !of.is_null() && of != member(dispatch, "id") {
+        log.gaps.conflict += 1
+        worker = .Null
+    }
+    let options = member(worker, "startOptions")
+    let terminal = agent_effect(worker, "terminal")
+    let input = agent_effect(worker, "dispatch_input")
+    let times = Times {}
+    times.at("request", date_of(options, "requestedAt"))
+    times.at("created", date_of(dispatch, "createdAt"))
+    times.at("dispatched", date_of(dispatch, "dispatchedAt"))
+    times.at("accepted", first_known(date_of(input, "acceptedAt"), date_of(dispatch, "acceptedAt")))
+    times.at("checkout", date_of(effect(worker) { found => text_of(found, "kind") == .Some("worktree") }, "createdAt"))
+    times.at("terminal", first_known(date_of(terminal, "readyAt"), date_of(terminal, "createdAt")))
+    times.at("input", first_known(date_of(input, "readyAt"), date_of(input, "createdAt")))
+    times.flag("followUp", named(dispatch, "followUpOf"))
+    times.flag("inPlace", named(options, "terminal"))
+    times.flag("queued", member(input, "queued").as_bool())
+    times.at("result", date_of(dispatch, "completedAt"))
+    times.text("parent", scoped("orca", "worker", token_of(dispatch, "creatorDispatchId")))
+    if token_of(worker, "worktreeId") is .Some(id) {
+        let parts = id.split("::")
+        let path = parts[parts.len() - 1]
+        if is_token(path) { times.text("project", .Some(kit.project_id(path))) }
+    }
+    let _ = log.record("orca", "worker", text_of(dispatch, "id"), move times)?
+}
+
+priv fn first_known(a: Option<i64>, b: Option<i64>) -> Option<i64> { if a.is_some() { a } else { b } }
+
+/// The hashed ID that `id` gets in an interval of `kind` and `scope`.
+priv fn scoped(kind: str, scope: str, id: Option<str>) -> Option<str> {
+    if id is .Some(name) { .Some(key([kind.clone(), scope.clone(), name.clone()])) } else { .None }
+}
+
+/// Whether a member names something: no when it is null, unknown when it is missing.
+priv fn named(value: std.json.Value, name: str) -> Option<bool> {
+    if has_member(value, name) && member(value, name).is_null() { return .Some(false) }
+    if token_of(value, name).is_some() { .Some(true) } else { .None }
+}
+
+priv fn effect(worker: std.json.Value, matches: std.json.Value -> bool) -> std.json.Value {
+    let effects = member(worker, "effects")
+    if !effects.is_array() { return .Null }
+    for i in 0..effects.len() {
+        let found = effects.at(i) ?? std.json.Value.Null
+        if matches(found) { return found }
+    }
+    .Null
+}
+
+/// The worker's own terminal or brief, not one a helper in the same worktree got.
+priv fn agent_effect(worker: std.json.Value, kind: str) -> std.json.Value {
+    let handle = member(worker, "agentTerminalHandle")
+    effect(worker) { found =>
+        let role = member(found, "role")
+        let id = member(found, "id")
+        let state = member(found, "state")
+        text_of(found, "kind") == .Some(kind.clone())
+            && (role.is_null() || role.as_str() == .Some("agent"))
+            && (id.is_null() || handle.is_null() || id == handle)
+            && (kind != "dispatch_input" || state.is_null() || state.as_str() == .Some("accepted"))
+    }
+}

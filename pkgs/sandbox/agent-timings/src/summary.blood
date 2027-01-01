@@ -1,0 +1,138 @@
+namespace timings
+
+fn Intervals.summary(log: Intervals, rows: Vec<Row>) -> str {
+    let text: str = "{"
+    for kind in groups(rows, { row => .Some(row.kind.clone()) }) {
+        text.push("\"$kind\":${summarize(kind, [row.clone() for row in rows if row.kind == kind])},")
+    }
+    let gaps = log.gaps
+    text.push("\"duplicates\":${log.duplicates},\"gaps\":{\"malformed\":${gaps.malformed},\"oversized\":${gaps.oversized},\"missingId\":${gaps.missing_id},\"conflict\":${gaps.conflict},\"undated\":${gaps.undated}},\"occupiedMs\":${span_stats(rows).occupied}}")
+    text
+}
+
+/// The distinct names `of` gives, in the order they first appear.
+priv fn groups(rows: Vec<Row>, of: Row -> Option<str>) -> Vec<str> {
+    let names: Vec<str> = []
+    for row in rows { if of(row) is .Some(name) && !names.contains(name) { names.push(name.clone()) } }
+    names
+}
+
+priv fn summarize(kind: str, rows: Vec<Row>) -> str {
+    let fields: Vec<str> = ["project", "request", "start", "result", "parent"]
+    if kind == "orca" { fields.append_cloned(["created", "dispatched", "accepted", "checkout", "terminal", "input", "firstTool"]) }
+    if kind == "execution" { fields.append_cloned(["process", "reportedMs"]) }
+    if kind == "reader" { fields.append_cloned(["exit", "nextAction"]) }
+    let missing = ["\"$field\":${count(rows) { row => !row.has(field) }}" for field in fields]
+    let spans = span_stats(rows)
+    let text = "{\"count\":${rows.len()},\"linked\":${spans.linked},\"totalMs\":${spans.total},\"occupiedMs\":${spans.occupied}"
+    text.push(",\"matched\":${spans.matched},\"measured\":${spans.measured},\"error\":${spans.error}")
+    text.push(",\"polls\":${count(rows) { row => row.is("poll") }},\"failures\":${count(rows) { row => row.is("failed") }}")
+    text.push(",\"cancellations\":${count(rows) { row => row.is("cancelled") || row.has("cancel") }}")
+    text.push(",\"missing\":{${std.text.join(missing, ",")}}")
+    if kind == "reader" { text.push(",\"wake\":${wake(rows)}") }
+    if kind == "orca" { text.push(",\"readiness\":${readiness(rows)}") }
+    if kind == "execution" { text.push(",\"windowCandidates\":${count(rows) { row => row.has("windowParent") }}") }
+    if ["codex", "claude", "execution"].to_vec().contains(kind) { text.push(",\"elapsed\":${timing(rows, "request", "result")}") }
+    text.push("}")
+    text
+}
+
+priv fn count(rows: Vec<Row>, matches: Row -> bool) -> u64 {
+    let total: u64 = 0
+    for row in rows { if matches(row) { total += 1 } }
+    total
+}
+
+@derive(Copy)
+priv struct Spans {
+    linked: u64 = 0
+    total: i64 = 0
+    occupied: i64 = 0
+    matched: i64 = 0
+    measured: i64 = 0
+    error: i64 = 0
+}
+
+priv fn span_stats(rows: Vec<Row>) -> Spans {
+    let spans: Vec<(i64, i64)> = []
+    let stats = Spans {}
+    for row in rows {
+        let .Some(begin) = row.first_of(["request", "start", "created"]) else { continue }
+        let .Some(end) = row.number("result") else { continue }
+        if begin > end { continue }
+        spans.push((begin, end))
+        if row.number("reportedMs") is .Some(reported) && row.number("start") is .Some(start) && end >= start {
+            stats.matched += 1
+            stats.measured += reported
+            let off = end - start - reported
+            stats.error += if off < 0 { -off } else { off }
+        }
+    }
+    spans.sort_by { (a: (i64, i64), b: (i64, i64)) -> std.Ordering => a.0.cmp(b.0) }
+    let last: i64 = 0
+    for span in spans {
+        stats.occupied += std.num.max(0, span.1 - std.num.max(span.0, last))
+        stats.total += span.1 - span.0
+        last = std.num.max(span.1, last)
+    }
+    stats.linked = spans.len()
+    stats
+}
+
+priv fn p95(values: Vec<i64>) -> str {
+    if values.is_empty() { return "null" }
+    let sorted = values.clone()
+    sorted.sort()
+    "${sorted[(sorted.len() * 95 + 99) / 100 - 1]}"
+}
+
+priv fn timing(rows: Vec<Row>, from: str, to: str) -> str {
+    let values: Vec<i64> = []
+    let missing: u64 = 0
+    let reversed: u64 = 0
+    let total: i64 = 0
+    for row in rows {
+        match (row.number(from), row.number(to)) {
+            (.Some(start), .Some(end)) => if end < start { reversed += 1 } else {
+                values.push(end - start)
+                total += end - start
+            },
+            _ => missing += 1,
+        }
+    }
+    let sum = if values.is_empty() { "null" } else { "$total" }
+    "{\"count\":${values.len()},\"missing\":$missing,\"reversed\":$reversed,\"totalMs\":$sum,\"p95Ms\":${p95(values)}}"
+}
+
+/// How long readers that were waiting when a job ended took to hear of it and to act.
+priv fn wake(rows: Vec<Row>) -> str {
+    let delivered: Vec<i64> = []
+    let resumed: Vec<i64> = []
+    let after_delivery: Vec<i64> = []
+    for row in rows {
+        if row.is("poll") || row.has("cancel") || !row.ordered("request", "exit") || !row.ordered("exit", "result") { continue }
+        let exit = row.number("exit") ?? 0
+        let result = row.number("result") ?? 0
+        delivered.push(result - exit)
+        if row.number("nextAction") is .Some(action) && action >= result {
+            resumed.push(action - exit)
+            after_delivery.push(action - result)
+        }
+    }
+    "{\"waitingAtExit\":${delivered.len()},\"resumed\":${resumed.len()},\"deliveryP95Ms\":${p95(delivered)},\"exitToActionP95Ms\":${p95(resumed)},\"deliveryToActionP95Ms\":${p95(after_delivery)}}"
+}
+
+priv fn readiness(rows: Vec<Row>) -> str {
+    let parts: Vec<str> = []
+    for name in groups(rows, { row => row.text("route") }) {
+        let group = [row.clone() for row in rows if row.text("route") == .Some(name.clone())]
+        let steps = [
+            ("requestToTerminal", "request", "terminal"), ("terminalToInput", "terminal", "input"),
+            ("inputToAcceptance", "input", "accepted"), ("acceptanceToFirstTool", "accepted", "firstTool"),
+            ("requestToFirstTool", "request", "firstTool"),
+        ]
+        let timings = ["\"${step.0}\":${timing(group, step.1, step.2)}" for step in steps]
+        parts.push("\"$name\":{\"count\":${group.len()},${std.text.join(timings, ",")}}")
+    }
+    "{${std.text.join(parts, ",")}}"
+}

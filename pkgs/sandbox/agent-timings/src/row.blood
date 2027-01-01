@@ -1,0 +1,203 @@
+namespace timings
+
+const MAX_ROWS: u64 = 250_000
+
+@derive(Eq)
+pub enum Field { Number(i64), Flag(bool), Text(str) }
+
+/// One interval. Fields keep the order they arrived in, which is the order `--events` prints.
+pub struct Row { pub kind: str, pub id: str, pub fields: Vec<(str, Field)> = [] }
+
+@derive(Copy)
+pub struct Gaps {
+    pub malformed: i64 = 0
+    pub oversized: i64 = 0
+    pub missing_id: i64 = 0
+    pub conflict: i64 = 0
+    pub undated: i64 = 0
+}
+
+pub struct Intervals {
+    pub rows: Vec<Row> = []
+    index: Map<str, u64> = Map.new()
+    pub duplicates: i64 = 0
+    pub gaps: Gaps = Gaps {}
+}
+
+/// The fields one record adds. An absent value adds nothing.
+pub struct Times { pub fields: Vec<(str, Field)> = [] }
+
+fn Times.at(mut times: Times, name: str, value: Option<i64>) {
+    if value is .Some(number) { times.fields.push((name.clone(), .Number(number))) }
+}
+
+fn Times.flag(mut times: Times, name: str, value: Option<bool>) {
+    if value is .Some(flag) { times.fields.push((name.clone(), .Flag(flag))) }
+}
+
+fn Times.text(mut times: Times, name: str, value: Option<str>) {
+    if value is .Some(text) { times.fields.push((name.clone(), .Text(text.clone()))) }
+}
+
+fn Row.find(row: Row, name: str) -> Option<u64> {
+    for i in 0..row.fields.len() { if row.fields[i].0 == name { return .Some(i) } }
+    .None
+}
+
+fn Row.has(row: Row, name: str) -> bool { row.find(name).is_some() }
+
+fn Row.number(row: Row, name: str) -> Option<i64> {
+    let .Some(i) = row.find(name) else { return .None }
+    if row.fields[i].1 is .Number(number) { .Some(number) } else { .None }
+}
+
+fn Row.is(row: Row, name: str) -> bool {
+    let .Some(i) = row.find(name) else { return false }
+    row.fields[i].1 is .Flag(true)
+}
+
+fn Row.text(row: Row, name: str) -> Option<str> {
+    let .Some(i) = row.find(name) else { return .None }
+    if row.fields[i].1 is .Text(text) { .Some(text.clone()) } else { .None }
+}
+
+fn Row.set(mut row: Row, name: str, move value: Field) { row.fields.push((name.clone(), move value)) }
+
+fn Row.as_json(row: Row) -> str {
+    let text = "{\"kind\":\"${row.kind}\",\"id\":\"${row.id}\""
+    for field in row.fields {
+        text.push(",\"${field.0}\":")
+        match field.1 {
+            .Number(number) => text.push("$number"),
+            .Flag(flag) => text.push("$flag"),
+            .Text(value) => text.push("\"$value\""),
+        }
+    }
+    text.push("}")
+    text
+}
+
+/// Adds what a record says about the interval `id` of `scope`, answering the interval's hashed ID.
+fn Intervals.record(mut log: Intervals, kind: str, scope: str, id: Option<str>, move times: Times) -> Option<str>
+    fails { kit.Failed }
+{
+    if id is .Some(name) && is_token(name) {
+        return log.merge(kind, key([kind.clone(), scope.clone(), name.clone()]), move times)?
+    }
+    log.gaps.missing_id += 1
+    .None
+}
+
+fn Intervals.merge(mut log: Intervals, kind: str, id: str, move times: Times) -> Option<str> fails { kit.Failed } {
+    let at = match log.index.lookup(id) {
+        .Some(at) => at,
+        .None => {
+            if log.rows.len() >= MAX_ROWS { fail kit.failed("more than $MAX_ROWS intervals; pass fewer files at once") }
+            log.rows.push(Row { kind: kind.clone(), id: id.clone() })
+            log.index.insert(id.clone(), log.rows.len() - 1)
+            log.rows.len() - 1
+        },
+    }
+    if log.rows[at].kind != kind {
+        log.gaps.conflict += 1
+        return .None
+    }
+    let changed = false
+    for field in times.fields {
+        match log.rows[at].find(field.0) {
+            .None => {
+                log.rows[at].set(field.0, field.1.clone())
+                changed = true
+            },
+            .Some(i) => if field.0 != "observed" && log.rows[at].fields[i].1 != field.1 { log.gaps.conflict += 1 },
+        }
+    }
+    if !changed { log.duplicates += 1 }
+    .Some(id.clone())
+}
+
+/// The rows in the window, with the fields that need the whole input added.
+fn Intervals.within(mut log: Intervals, window: Window) -> Vec<Row> {
+    let kept: Vec<Row> = []
+    for row in mut log.rows {
+        if row.kind == "orca" { row.set("route", .Text(route(row))) }
+        if ["codex", "claude", "execution"].to_vec().contains(row.kind) && row.ordered("request", "result") {
+            row.set("elapsed", .Number((row.number("result") ?? 0) - (row.number("request") ?? 0)))
+        }
+        match row.first_of(DATED.to_vec()) {
+            .Some(at) => {
+                let early = if window.until is .Some(until) { at < until } else { true }
+                if at >= window.since && early { kept.push(row.clone()) }
+            },
+            .None => {
+                log.gaps.undated += 1
+                if window.until.is_none() { kept.push(row.clone()) }
+            },
+        }
+    }
+    kept
+}
+
+const DATED: [str; 10] = [
+    "request", "start", "created", "result", "nextAction", "dispatched", "terminal", "input", "accepted", "firstTool",
+]
+
+fn Row.first_of(row: Row, names: Vec<str>) -> Option<i64> {
+    for name in names { if row.number(name) is .Some(at) { return .Some(at) } }
+    .None
+}
+
+/// Whether both times are known and `from` is no later than `to`.
+fn Row.ordered(row: Row, from: str, to: str) -> bool {
+    match (row.number(from), row.number(to)) { (.Some(start), .Some(end)) => start <= end, _ => false }
+}
+
+priv fn route(row: Row) -> str {
+    if row.is("queued") { return "queued" }
+    if !row.has("followUp") { return "unknown" }
+    if !row.is("followUp") { return "initial" }
+    if row.is("inPlace") && row.has("accepted") { "idle" } else { "otherFollowUp" }
+}
+
+@derive(Copy)
+priv struct Moment { row: u64, at: i64, order: u8 }
+
+const OPENED: u8 = 0
+const RAN: u8 = 1
+const CLOSED: u8 = 2
+
+/// Names the one wrapper that was open around a command which doesn't name its own. This is only a
+/// candidate: a detached child can outlive its actual wrapper.
+fn Intervals.find_windows(mut log: Intervals) {
+    let moments: Vec<Moment> = []
+    for i in 0..log.rows.len() {
+        let row = log.rows[i]
+        if !row.has("turn") { continue }
+        if row.kind == "codex" && row.number("request") is .Some(at) {
+            moments.push(Moment { row: i, at, order: OPENED })
+            if row.number("result") is .Some(end) && end >= at { moments.push(Moment { row: i, at: end, order: CLOSED }) }
+        }
+        if row.kind == "execution" && !row.has("parent") && row.first_of(["request", "start"]) is .Some(at) {
+            if row.number("result") is .Some(end) && end >= at { moments.push(Moment { row: i, at, order: RAN }) }
+        }
+    }
+    moments.sort_by { (a: Moment, b: Moment) -> std.Ordering => if a.at != b.at { a.at.cmp(b.at) } else { a.order.cmp(b.order) } }
+    let active: Map<str, Vec<u64>> = Map.new()
+    for moment in moments {
+        let turn = log.rows[moment.row].text("turn") ?? ""
+        let open = active.lookup(turn) ?? []
+        if moment.order == OPENED {
+            open.push(moment.row)
+            active.insert(turn, open)
+        } else if moment.order == CLOSED {
+            active.insert(turn, [row for row in open if row != moment.row])
+        } else if open.len() == 1 {
+            let wrapper = log.rows[open[0]]
+            let inside = (wrapper.number("result") ?? -1) >= (log.rows[moment.row].number("result") ?? 0)
+            if inside && wrapper.has("project") && wrapper.text("project") == log.rows[moment.row].text("project") {
+                let id = wrapper.id.clone()
+                log.rows[moment.row].set("windowParent", .Text(id))
+            }
+        }
+    }
+}
