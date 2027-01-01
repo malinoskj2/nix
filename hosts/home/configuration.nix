@@ -221,7 +221,10 @@ in
     "fs.inotify.max_user_watches" = 2097152;
     "vm.swappiness" = 180;
     "vm.page-cluster" = 0;
-    "vm.watermark_boost_factor" = 0;
+    # NVIDIA's DRM driver needs unbroken 32 KiB blocks. Without a reserve, fragmented memory
+    # triggers the OOM killer while tens of GiB of swap are still free.
+    "vm.min_free_kbytes" = 1048576;
+    "vm.watermark_boost_factor" = 15000;
     "vm.watermark_scale_factor" = 125;
   };
 
