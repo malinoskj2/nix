@@ -241,8 +241,14 @@ let
       }
       // args
     );
-  # Tests put stand-ins on PATH, which the installed wrapper would hide.
-  unwrapped = tool: "${tool}/bin/.${tool.meta.mainProgram}-wrapped";
+  # A tool without its wrapper, whose PATH would hide the tests' stand-ins and whose environment can
+  # hold the whole image.
+  unwrapped =
+    pname:
+    lib.getExe (bloodTool {
+      inherit pname;
+      description = "${pname} for its tests";
+    });
   unrealMcp = import ./unreal-mcp.nix;
   mcpClients = import ../../mcp/agent-mcp-clients.nix { inherit lib; };
   mcpServers =
@@ -1290,7 +1296,7 @@ symlinkJoin {
         (
           packageManagerEnv
           // {
-            AGENT_SANDBOX_CLEAN = unwrapped clean;
+            AGENT_SANDBOX_CLEAN = unwrapped "agent-sandbox-clean";
             nativeBuildInputs = [
               bashInteractive
               git
@@ -1370,7 +1376,7 @@ symlinkJoin {
     displayTests =
       runCommand "sandbox-display-tests"
         {
-          SANDBOX_DISPLAY = unwrapped sandboxDisplay;
+          SANDBOX_DISPLAY = unwrapped "sandbox-display";
           nativeBuildInputs = [
             python3
             socat
@@ -1398,8 +1404,8 @@ symlinkJoin {
     execTests =
       runCommand "agent-sandbox-exec-tests"
         {
-          AGENT_SANDBOX_CLEAN = unwrapped clean;
-          AGENT_SANDBOX_EXEC = unwrapped execAgent;
+          AGENT_SANDBOX_CLEAN = unwrapped "agent-sandbox-clean";
+          AGENT_SANDBOX_EXEC = unwrapped "agent-sandbox-exec";
           nativeBuildInputs = [
             bashInteractive
             git
@@ -1423,8 +1429,8 @@ symlinkJoin {
     killTests =
       runCommand "agent-sandbox-kill-tests"
         {
-          AGENT_SANDBOX_CLEAN = unwrapped clean;
-          AGENT_SANDBOX_KILL = unwrapped killAll;
+          AGENT_SANDBOX_CLEAN = unwrapped "agent-sandbox-clean";
+          AGENT_SANDBOX_KILL = unwrapped "agent-sandbox-kill";
           nativeBuildInputs = [
             procps
             python3

@@ -249,6 +249,7 @@
                 '';
             orca-restart = self'.packages.orca-restart.tests.unit;
             orca-restart-refusals = self'.packages.orca-restart.tests.refusals;
+            switch-and-reset-sandboxes = self'.packages.switch-and-reset-sandboxes.tests.unit;
             blood = self'.packages.blood.tests.program;
             blood-kit = self'.packages.blood-kit;
             broker-client = self'.packages.broker-client;
