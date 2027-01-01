@@ -1,0 +1,6 @@
+Package {
+    name: "worktree-closeout"
+    entry: "closeout.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+}

@@ -206,6 +206,7 @@
             secrets-unlock = self'.packages.secret.tests.unlock;
             secrets-agents = self'.packages.secret.tests.agents;
             worktree-closeout = self'.packages.worktree-closeout.tests.closeout;
+            worktree-closeout-unit = self'.packages.worktree-closeout.tests.unit;
             mcp-lazy = self'.packages.mcp-lazy.tests.protocol;
             mcp-lazy-clippy = self'.packages.mcp-lazy.tests.clippy;
             mcp-lazy-unit = self'.packages.mcp-lazy.tests.unit;

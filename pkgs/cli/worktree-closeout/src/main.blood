@@ -1,0 +1,84 @@
+namespace closeout
+
+const TOOL: str = "worktree-closeout"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Close out a finished Orca worktree: keep its evidence in the main checkout, then remove it.\n\nIts HEAD must be merged into --into, by default its parent worktree's HEAD or the main checkout's branch, and it must have no tracked changes. Its .tmp/ and untracked files are copied with rsync -a --partial, without checksums or overwriting, into the main checkout's .tmp/<worktree-name>/ (untracked files under untracked/), except build outputs (recognized compiler artifacts, installed dependencies with manifests and lockfiles, Python bytecode), which are deleted. Ignored files outside .tmp/ and directories the caller can't read, enter or write anywhere in the checkout block closeout before anything is copied or removed; --dry-run lists them and exits 1. Move ignored files into .tmp/ to keep them; make directories writable with chmod -R u+rwX.\n\nLive Orca agents and attached terminals block closeout. Supervised workers must have settled, exited and been released by Orca. Retry after automatic release. Closeout never clears keep-open or stops processes. The worktree is moved aside and its copies are compared byte for byte before Git removes the quarantined checkout, forced only when untracked files would block removal. Processes are checked during --dry-run, before moving the checkout and again in quarantine.\n\nThe process scan skips and counts unreadable processes with other UIDs. For the caller's UID, permission errors block closeout unless the process clearly predates the worktree, is an isolated passt/pasta network helper with no checkout file options, or is one of the three processes a login starts: the caller's systemd user manager, its (sd-pam) helper and ssh-agent in ssh-agent.service. Unreadable same-user zword-mcp servers block even with --allow-uninspectable and regardless of age. Readable references still block removal.\n\nA refusal before Git removal triggers a restoration attempt. SIGKILL can leave the checkout in quarantine, and a partial Git removal can leave only the preserved backups and any files Git had yet to delete.",
+    after_help: "Exit codes:\n  0 removed, or a preview found nothing in the way\n  1 refused or failed, with the worktree put back\n  2 refused command line\n  75 with --landed, Orca has yet to release the worker's terminal\n  129, 130, 143 stopped by a hangup, Ctrl-C or a termination signal\n\nExamples:\n  worktree-closeout --dry-run ~/orca/workspaces/app/task\n  worktree-closeout 'id:repo::/home/me/orca/workspaces/app/task' --into main",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "WORKTREE", help: "The worktree, as a path or an Orca selector (path:, name:, branch:, id:...)")
+    worktree: Option<str>
+    @cli.Command(value_name: "REF", help: "Where the worktree's commits must have been merged")
+    into: Option<str>
+    @cli.Command(help: "Delete the worktree's branch too, if Git finds it merged")
+    delete_branch: bool
+    @cli.Command(help: "Change nothing and show what would be copied, deleted and refused")
+    dry_run: bool
+    @cli.Command(help: "Delete ignored files outside .tmp/ with the worktree")
+    discard_ignored: bool
+    @cli.Command(help: "Skip entries the process scan can't read for the caller's UID, even when a process may still hold checkout files")
+    allow_uninspectable: bool
+    @cli.Command(help: "Accepted for compatibility. No longer bypasses the safety checks")
+    skip_idle_check: bool
+    @cli.Command(arity: 6, conflicts: "worktree into delete_branch discard_ignored allow_uninspectable", value_name: "ITEM DISPATCH TOOL EXPECT_SHA LANDED_SHA IDENTITY", help: "What item-close supplies after a successful landing and item closure. Requires the original coordinator and checkout")
+    landed: Vec<str>
+}
+
+/// A landing that item-close vouches for.
+pub struct Landing {
+    worker: Landed
+    tool: str
+    expected: str
+    landed: str
+    identity: str
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    provide { SystemProc } { kit.run<Args>(TOOL) { args => try run(args) } }
+}
+
+fn run(args: Args)
+    needs { Proc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let landing = parse_landing(args.landed)?
+    let selector = if landing is .Some(landing) { landing.identity.clone() } else {
+        selector_of(args.worktree.clone() ?? fail kit.usage("name the worktree to close out"))?
+    }
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup]) catch { error => fail kit.failed("cannot watch for signals: ${error.kind.message()}") }
+    let result = try close_out(args, landing, selector, signals)
+    std.sys.Signals.close(move signals) ?? ()
+    result?
+}
+
+fn parse_landing(words: [str]) -> Option<Landing> fails { kit.Failed } {
+    if words.is_empty() { return .None }
+    let landing = Landing {
+        worker: Landed { item: words[0].clone(), dispatch: words[1].clone() }, tool: words[2].clone(), expected: words[3].clone(),
+        landed: words[4].clone(), identity: words[5].clone(),
+    }
+    let item = landing.worker.item
+    let dispatch = std.text.strip_prefix(landing.worker.dispatch, "ctx_") ?? ""
+    let valid = !item.is_empty() && !item.starts_with("0") && std.bytes.of_str(item).all { b => b >= '0' && b <= '9' } && !dispatch.is_empty() &&
+        std.bytes.of_str(dispatch).all { b => std.text.is_ascii_alnum(b) || b == '_' || b == '-' } && one_of(landing.tool, ["nix-land", "repo-land"]) &&
+        is_sha(landing.expected) && is_sha(landing.landed) && landing.identity.starts_with("identity:") && landing.identity.len() > 9
+    if !valid { fail kit.usage("invalid landing request") }
+    .Some(landing)
+}
+
+priv fn is_sha(text: str) -> bool {
+    (text.len() == 40 || text.len() == 64) && std.bytes.of_str(text).all { b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }
+}
+
+priv fn selector_of(worktree: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    if worktree.contains(":") { return worktree.clone() }
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(worktree))
+    if stat.is_none() { fail kit.failed("no such worktree path: $worktree") }
+    "path:${real_path(worktree)?}"
+}
+
+fn real_path(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.resolve(path) catch { error => fail kit.failed("cannot resolve $path: ${error.kind.message()}") }
+}

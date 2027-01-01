@@ -1,0 +1,82 @@
+namespace closeout
+
+/// The value at a dotted path, or nothing when any step is missing.
+fn at(value: std.json.Value, path: str) -> Option<std.json.Value> {
+    let found = value.clone()
+    for key in path.split(".") {
+        let next: Option<std.json.Value> = try found.get(key)
+        found = next ?? return .None
+    }
+    .Some(found)
+}
+
+/// The text at `path`, or an empty one for anything else.
+fn text(value: std.json.Value, path: str) -> str {
+    let found = at(value, path) ?? return ""
+    found.as_str() ?? ""
+}
+
+fn says(value: std.json.Value, path: str, wanted: str) -> bool { at(value, path) == .Some(.Str { value: wanted.clone() }) }
+
+fn flagged(value: std.json.Value, path: str, wanted: bool) -> bool { at(value, path) == .Some(.Bool { value: wanted }) }
+
+/// Whether `path` holds an explicit null. A missing field isn't one.
+fn is_null(value: std.json.Value, path: str) -> bool { at(value, path) == .Some(.Null) }
+
+fn is_absent(value: std.json.Value, path: str) -> bool { (at(value, path) ?? .Null).is_null() }
+
+fn is_missing(value: std.json.Value, path: str) -> bool { at(value, path) is .None }
+
+fn is_empty_list(value: std.json.Value, path: str) -> bool {
+    let found = at(value, path) ?? return false
+    found.is_array() && found.len() == 0
+}
+
+fn count(value: std.json.Value, path: str) -> Option<u64> { (at(value, path) ?? .Null).as_u64() }
+
+/// Whether both paths hold the same value, or neither holds one.
+fn agree(left: std.json.Value, left_path: str, right: std.json.Value, right_path: str) -> bool {
+    match at(left, left_path) {
+        .Some(one) => at(right, right_path) is .Some(other) && same(one, other),
+        .None => is_missing(right, right_path),
+    }
+}
+
+fn list(value: std.json.Value, path: str) -> Option<Vec<std.json.Value>> {
+    let found = at(value, path) ?? return .None
+    if !found.is_array() { return .None }
+    let items: Vec<std.json.Value> = []
+    for i in 0..found.len() { if (try found.at(i)) is .Ok(item) { items.push(item.clone()) } }
+    .Some(items)
+}
+
+fn texts(value: std.json.Value, path: str) -> Option<Vec<str>> {
+    let found: Vec<str> = []
+    for item in list(value, path) ?? return .None { found.push(item.as_str() ?? return .None) }
+    .Some(found)
+}
+
+/// Equality that ignores the order of an object's fields.
+fn same(left: std.json.Value, right: std.json.Value) -> bool {
+    match left {
+        .Object { keys, .. } => {
+            if !right.is_object() || left.len() != right.len() { return false }
+            for i in 0..keys.len() { if !agree_on(left, right, keys.get(i)) { return false } }
+            true
+        },
+        .List { items } => {
+            if !right.is_array() || left.len() != right.len() { return false }
+            for i in 0..items.len() {
+                if !((try right.at(i)) is .Ok(other) && same(items.get(i), other)) { return false }
+            }
+            true
+        },
+        _ => left == right,
+    }
+}
+
+priv fn agree_on(left: std.json.Value, right: std.json.Value, key: str) -> bool {
+    left.get_view(key) is .Some(one) && right.get_view(key) is .Some(other) && same(one, other)
+}
+
+fn parsed(json: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(json)? }

@@ -1,0 +1,279 @@
+namespace closeout
+
+/// The dispatch that landed, for a closeout `item-close` asks for.
+pub struct Landed { item: str, dispatch: str }
+
+struct Inventory {
+    scope: std.json.Value
+    /// The Run a bound list is limited to.
+    run: Option<str>
+    rows: Vec<std.json.Value>
+}
+
+/// A dispatch whose worker has settled, exited and been released.
+struct Member {
+    dispatch: str
+    run: str
+    task: str
+    outcome: str
+    incarnation: Option<str>
+    follow_up_of: Option<str>
+    created: str
+    host: std.json.Value
+    pane: std.json.Value
+    runtime: std.json.Value
+}
+
+/// The dispatches that one terminal resource served, oldest first.
+struct Served { resource: std.json.Value, members: Vec<Member> }
+
+/// The exit code for a worker that only waits for Orca to release its terminal.
+const PENDING: u8 = 75
+
+/// Explicit worker-release clears a concurrent worker-keep-open, and even a retained or pending
+/// receipt can exit zero. Only observe Orca's own release. Never stop a worker, settle a Dispatch or
+/// close a terminal by handle here.
+///
+/// Answers a snapshot that changes when anything about the workers does.
+fn check_workers(worktree: std.json.Value, landed: Option<Landed>) -> str
+    needs { std.sys.Clock, std.sys.Env, std.sys.Process }
+    fails { kit.Failed }
+{
+    let orca = Orca { deadline: std.time.wall_ns() + 60_000_000_000 }
+    let found = orca.inventory()?
+    let id = text(worktree, "id")
+    let path = text(worktree, "path")
+    let matches: Vec<std.json.Value> = []
+    for row in found.rows {
+        let workspace = text(row, "projection.workspace.id")
+        let resource = text(row, "resource.worktreeId")
+        if workspace.is_empty() && resource.is_empty() {
+            if orca.never_had_checkout(row)? { continue }
+            fail kit.failed("unknown workspace for ${text(row, "dispatchId")}")
+        }
+        for key in [workspace, resource] {
+            if key == id || key == path || key.ends_with("::$path") {
+                matches.push(row.clone())
+                break
+            }
+        }
+    }
+    check_origin(worktree, matches, landed.is_some())?
+    if matches.is_empty() {
+        if found.run.is_some() { fail kit.failed("a Run-scoped list cannot prove this worktree has no workers") }
+        return found.scope.encode()
+    }
+    let owner = orca.coordinator(found, worktree)?
+    if landed is .Some(closed) { orca.check_landing(worktree, matches, found, closed)? }
+    let lines: Vec<str> = [found.scope.encode(), owner]
+    for served in orca.released_workers(matches, found.rows, id)? {
+        lines.push(served.resource.encode())
+        for member in served.members { lines.push(member.summary()) }
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn Member.summary(member: Member) -> str {
+    std.text.join([
+        member.dispatch.clone(), member.run.clone(), member.task.clone(), member.outcome.clone(), member.incarnation.clone() ?? "-",
+        member.follow_up_of.clone() ?? "-", member.created.clone(), member.host.encode(), member.pane.encode(), member.runtime.encode(),
+    ], " ")
+}
+
+/// A worktree made for a task needs that task's own worker among the matches.
+priv fn check_origin(worktree: std.json.Value, matches: [std.json.Value], landing: bool) fails { kit.Failed } {
+    let lineage = first_of(worktree, ["workspaceLineage", "lineage"])
+    let provenance = first_of(worktree, ["orchestrationProvenance"])
+    let run = first_of(worktree, ["orchestrationRunId"])
+    let task = first_of(worktree, ["taskId"])
+    if run is .Null { run = first_of(lineage, ["orchestrationRunId"]) }
+    if run is .Null { run = first_of(provenance, ["orchestrationRunId"]) }
+    if task is .Null { task = first_of(lineage, ["taskId"]) }
+    if task is .Null { task = first_of(provenance, ["taskId"]) }
+    if !landing && !is_truthy(run) && !is_truthy(task) && !says(lineage, "origin", "orchestration") { return }
+    let run_id = run.as_str() ?? ""
+    let task_id = task.as_str() ?? ""
+    let fits = (is_absent(lineage, "taskId") || says(lineage, "taskId", task_id)) &&
+        (is_absent(lineage, "orchestrationRunId") || says(lineage, "orchestrationRunId", run_id)) &&
+        (provenance is .Null || (says(provenance, "taskId", task_id) && says(provenance, "orchestrationRunId", run_id)))
+    let present = false
+    for row in matches { if says(row, "runId", run_id) && says(row, "taskId", task_id) { present = true } }
+    if run_id.is_empty() || task_id.is_empty() || !fits || !present {
+        fail kit.failed("worker inventory does not include the worktree's original task and Run")
+    }
+}
+
+/// The first of `keys` that holds anything but null.
+fn first_of(value: std.json.Value, keys: [str]) -> std.json.Value {
+    for key in keys { if !is_absent(value, key) { return at(value, key) ?? .Null } }
+    .Null
+}
+
+priv fn is_truthy(value: std.json.Value) -> bool {
+    !(value.is_null() || value.as_bool() == .Some(false) || value.as_str() == .Some("") || value.as_f64() == .Some(0.0))
+}
+
+/// Orca, asked only for what it knows, until the deadline.
+@derive(Copy)
+struct Orca { deadline: i64 }
+
+fn Orca.ask(orca: Orca, argv: Vec<str>) -> std.json.Value needs { std.sys.Clock, std.sys.Process } fails { kit.Failed } {
+    let left = (orca.deadline - std.time.wall_ns()) / 1_000_000_000
+    if left <= 0 { fail kit.failed("Orca took longer than 60 s to answer about the workers") }
+    let words = argv.clone()
+    words.append_cloned(["--environment", "local"])
+    let reply = kit.orca_reply(words, left.to_u64() + 1)?
+    if !reply.ok || reply.result is .Null {
+        let reason = reply.error.map { move error => ": ${error.message}" } ?? ""
+        fail kit.failed("cannot verify ${argv[1]}$reason")
+    }
+    reply.result.clone()
+}
+
+fn Orca.inspect(orca: Orca, argv: Vec<str>) -> std.json.Value needs { std.sys.Clock, std.sys.Process } fails { kit.Failed } {
+    let words: Vec<str> = ["orchestration"]
+    words.append_cloned(argv)
+    words.push("--full")
+    orca.ask(words)?
+}
+
+/// Every worker row, from pages that agree with each other.
+priv fn Orca.inventory(orca: Orca) -> Inventory needs { std.sys.Clock, std.sys.Process } fails { kit.Failed } {
+    let found = Inventory { scope: .Null, run: .None, rows: [] }
+    let ids: Set<str> = Set.new()
+    let cursors: Set<str> = Set.new()
+    let total: u64 = 0
+    let first: std.json.Value = .Null
+    let cursor = ""
+    for i in 0..100 {
+        let argv: Vec<str> = ["worker-list", "--limit", "100"]
+        if !cursor.is_empty() { argv.append_cloned(["--cursor", cursor.clone()]) }
+        let result = orca.inspect(argv)?
+        if i == 0 {
+            first = result.clone()
+            found.scope = at(result, "scope") ?? .Null
+            total = count(result, "page.total") ?? fail incomplete()
+            if says(result, "scope.source", "bound") {
+                found.run = .Some(text(result, "scope.run"))
+                if text(result, "scope.run").is_empty() { fail incomplete() }
+            } else if !says(result, "scope.source", "all") {
+                fail incomplete()
+            }
+        }
+        let .Some(workers) = list(result, "workers") else { fail incomplete() }
+        let limit = count(result, "page.limit")
+        let whole = (is_missing(result, "partialHostErrors") || is_empty_list(result, "partialHostErrors")) &&
+            (is_missing(result, "truncated") || flagged(result, "truncated", false)) &&
+            (is_missing(result, "partial") || flagged(result, "partial", false)) &&
+            (is_missing(result, "page.limit") || ((limit ?? 0) >= 1 && (limit ?? 0) <= 100))
+        if !whole || !agree(first, "scope", result, "scope") || count(result, "page.total") != .Some(total) || !agree(first, "page.limit", result, "page.limit") {
+            fail incomplete()
+        }
+        // Relay filtering can shrink a page without changing the inventory total.
+        let remaining = total - found.rows.len()
+        if workers.len() > remaining { fail incomplete() }
+        let more = workers.len() < remaining
+        cursor = text(result, "page.nextCursor")
+        let continued = if more { !cursor.trim().is_empty() && !cursors.contains(cursor) } else { is_null(result, "page.nextCursor") }
+        let fits = workers.len() <= 100 && (!workers.is_empty() || total == 0) &&
+            (limit is .None || workers.len() == std.num.min<u64>(limit ?? 0, remaining))
+        if !continued || !fits || !flagged(result, "page.hasMore", more) || !has_known_warnings(result, workers.len(), total, more) { fail incomplete() }
+        for row in workers {
+            let id = text(row, "dispatchId")
+            let foreign = found.run is .Some(run) && !says(row, "runId", run)
+            if id.is_empty() || foreign || !ids.insert(id) { fail kit.failed("ambiguous worker-list inventory") }
+            found.rows.push(row.clone())
+        }
+        if !more { return found }
+        let _ = cursors.insert(cursor.clone())
+    }
+    fail kit.failed("incomplete or filtered worker-list inventory")
+}
+
+priv fn incomplete() -> kit.Failed { kit.failed("incomplete or incompatible worker-list accounting") }
+
+/// Orca counts this page's Dispatches in the advisory, even after page one. Only a verified
+/// continuation can carry it. Other warnings still block.
+priv fn has_known_warnings(result: std.json.Value, shown: u64, total: u64, more: bool) -> bool {
+    if is_missing(result, "warnings") || is_empty_list(result, "warnings") { return true }
+    more && texts(result, "warnings") == .Some([
+        "Showing $shown of $total Dispatches, newest first; more are on later pages. Follow page.nextCursor with --cursor.",
+    ])
+}
+
+/// Who started these workers, which must be the caller.
+priv fn Orca.coordinator(orca: Orca, found: Inventory, worktree: std.json.Value) -> str
+    needs { std.sys.Clock, std.sys.Env, std.sys.Process }
+    fails { kit.Failed }
+{
+    let result = orca.inspect(["run-current"])?
+    let run = found.run.clone() ?? ""
+    if run.is_empty() || !says(result, "run.id", run) { fail kit.failed("worker inventory is not bound to the current Run") }
+    let lineage = first_of(worktree, ["workspaceLineage", "lineage"])
+    if !is_absent(lineage, "coordinatorHandle") && !agree(lineage, "coordinatorHandle", result, "run.coordinator_handle") {
+        fail kit.failed("worktree coordinator differs from the current Run")
+    }
+    let handle = text(result, "run.coordinator_handle")
+    if !handle.is_empty() {
+        let variable = std.sys.Env.var_non_empty("ORCA_AGENT_SESSION_ID") ?? ""
+        let session = std.text.strip_prefix(variable, "orca_session_id:") ?? variable
+        if (std.sys.Env.var_non_empty("ORCA_TERMINAL_HANDLE") ?? "") == handle || (!session.is_empty() && handle == "orca_session_id:$session") {
+            return handle
+        }
+    }
+    // A Home chat can lack a terminal handle. The CLI resolves both calls from the caller, without
+    // --from or --run. Tie that binding to the original task and this exact checkout instance, not
+    // just a reusable path.
+    let instance = text(worktree, "instanceId")
+    if is_null(result, "run.coordinator_handle") && count(result, "run.legacy") == .Some(0) && is_explicit_link(worktree, run) &&
+        (is_absent(worktree, "lineage.worktreeInstanceId") || says(worktree, "lineage.worktreeInstanceId", instance)) {
+        return "$run ${text(worktree, "workspaceLineage.taskId")} $instance"
+    }
+    fail kit.failed("cannot verify this coordinator owns the worker Run")
+}
+
+/// Whether Orca itself recorded that a task of `run` made this exact checkout.
+priv fn is_explicit_link(worktree: std.json.Value, run: str) -> bool {
+    let link = at(worktree, "workspaceLineage") ?? .Null
+    let instance = text(worktree, "instanceId")
+    says(link, "origin", "orchestration") && says(link, "capture.source", "orchestration-context") && says(link, "capture.confidence", "explicit") &&
+        says(link, "orchestrationRunId", run) && !text(link, "taskId").is_empty() && !text(worktree, "id").is_empty() &&
+        says(link, "childWorkspaceKey", "worktree:${text(worktree, "id")}") && !instance.is_empty() && says(link, "childInstanceId", instance)
+}
+
+priv fn Orca.check_landing(orca: Orca, worktree: std.json.Value, matches: [std.json.Value], found: Inventory, landed: Landed)
+    needs { std.sys.Clock, std.sys.Process }
+    fails { kit.Failed }
+{
+    let task = text(worktree, "workspaceLineage.taskId")
+    let workers: u64 = 0
+    let finished = false
+    for row in matches {
+        if says(row, "taskId", task) { workers += 1 }
+        if says(row, "dispatchId", landed.dispatch) && has_succeeded(row) { finished = true }
+    }
+    if !is_explicit_link(worktree, found.run.clone() ?? "") || workers != 1 || !finished {
+        fail kit.failed("cannot tie the landed Dispatch to this original Run, task and checkout instance")
+    }
+    let reply = orca.ask(["bot", "item", "show", landed.item.clone()])?
+    let linked = false
+    let waiting = false
+    for link in list(reply, "item.links") ?? [] {
+        if !says(link, "kind", "dispatch") || flagged(link, "neverStarted", true) { continue }
+        if (first_of(link, ["latest", "ref"]).as_str() ?? "") == landed.dispatch && says(link, "state", "completed") { linked = true }
+        if !one_of(text(link, "state"), ["completed", "failed", "stopped"]) { waiting = true }
+    }
+    if !says(reply, "item.status", "done") || !linked || waiting {
+        fail kit.failed("item must be done with the completed Dispatch linked and no pending workers")
+    }
+    for row in matches {
+        let id = text(row, "dispatchId")
+        if one_of(text(row, "terminalState"), ["reclaimable", "release_pending"]) && !is_absent(row, "resource.autoReleaseAt") &&
+            is_absent(row, "resource.retainedReason") && is_absent(row, "resource.releaseError") &&
+            says(row, "resource.worktreeId", text(worktree, "id")) && says(row, "resource.ownerDispatchId", id) && has_succeeded(row) {
+            fail kit.Failed { kind: "pending", message: "$id awaits automatic release", code: PENDING }
+        }
+    }
+}
+
+priv fn has_succeeded(row: std.json.Value) -> bool { says(row, "workerState", "succeeded") && says(row, "dispatchStatus", "completed") }

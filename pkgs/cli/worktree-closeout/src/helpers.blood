@@ -1,0 +1,129 @@
+namespace closeout
+
+/// A sandbox's port bridges and session daemons start in its worktree and run until the sandbox
+/// stops. A working directory alone doesn't stop Git removing the checkout.
+const HELPERS: [str; 12] = [
+    "socat", "socat1", "docker-init", "tini", "dbus-daemon", "pipewire", "pipewire-pulse", "wireplumber", "wayvnc", "sway",
+    "Xwayland", ".swaybg-wrapped",
+]
+
+const PASST_PATH_OPTIONS: [str; 9] = [
+    "--pcap", "--log-file", "--pid", "--socket", "--socket-path", "--conf-path", "--repair-path", "--netns", "--userns",
+]
+
+/// pasta and passt isolate themselves in a user namespace with an empty read-only tmpfs root and a
+/// seccomp filter, which hides their cwd, fd and maps from host processes of the same user.
+fn Look.is_isolated_passt(look: Look, status: Status) -> bool needs { Proc } {
+    is_passt_name(status.name) && status.confined && has_empty_root(Proc.read("${look.directory}/mountinfo") ?? "") &&
+        passt_names_no_checkout(Proc.read("${look.directory}/cmdline") ?? "", look.scan.roots())
+}
+
+fn is_passt_name(name: str) -> bool {
+    for program in ["passt", "pasta"] {
+        if name == program { return true }
+        let variant = std.text.strip_prefix(name, "$program.") ?? continue
+        return !variant.is_empty() && std.bytes.of_str(variant).all { b =>
+            (b >= 'a' && b <= 'z') || (b >= '0' && b <= '9') || b == '_' || b == '+' || b == '-'
+        }
+    }
+    false
+}
+
+fn has_empty_root(mountinfo: str) -> bool {
+    let lines = mountinfo.trim().split("\n")
+    if lines.len() != 1 { return false }
+    let halves = lines[0].split(" - ")
+    if halves.len() < 2 { return false }
+    let before = halves[0].split(" ")
+    let rest = lines[0][halves[0].len() + 3..lines[0].len()].clone()
+    let after = rest.split(" ")
+    if before.len() < 6 || after.len() < 3 { return false }
+    let options = after[2].split(",")
+    before[4] == "/" && before[5].split(",").contains("ro") && after[0] == "tmpfs" && options.contains("ro") &&
+        (options.contains("size=0k") || options.contains("nr_inodes=2"))
+}
+
+/// Whether the command line is passt's and every file option names a path outside the checkout.
+fn passt_names_no_checkout(cmdline: str, roots: [str]) -> bool {
+    let words = (std.text.strip_suffix(cmdline, "\0") ?? cmdline).split("\0")
+    if !is_passt_name(base_name(words[0])) { return false }
+    let i: u64 = 1
+    while i < words.len() {
+        let word = words[i]
+        i += 1
+        if word == "--" { break }
+        let value: Option<str> = .None
+        if word.starts_with("--") {
+            let equals: Option<u64> = try word.find("=")
+            if !one_of(word[0..equals ?? word.len()], PASST_PATH_OPTIONS) { continue }
+            value = equals.map { move at => word[at + 1..word.len()].clone() }
+        } else if word.starts_with("-") {
+            let at: u64 = 1
+            while at < word.len() && !"plPsc".contains(word[at..at + 1]) { at += 1 }
+            if at >= word.len() { continue }
+            if at + 1 < word.len() { value = .Some(word[at + 1..word.len()].clone()) }
+        } else {
+            continue
+        }
+        if value.is_none() {
+            value = .Some(if i < words.len() { words[i].clone() } else { "" })
+            i += 1
+        }
+        if !is_outside(value ?? "", roots) { return false }
+    }
+    true
+}
+
+/// Whether `path` is absolute, doesn't climb and is not in the checkout.
+fn is_outside(path: str, roots: [str]) -> bool {
+    if !path.starts_with("/") || path.split("/").contains("..") { return false }
+    let end = path.len()
+    while end > 1 && path.byte(end - 1) == '/' { end -= 1 }
+    !inside(path[0..end], roots)
+}
+
+/// Every login starts these three, and not even their own user can read them, so after a restart
+/// they are newer than every checkout. A name alone proves nothing, as any process can take it.
+fn login_process(directory: str, status: Status, caller: Caller, roots: [str]) -> Option<str> needs { Proc } {
+    let unit = match status.name {
+        "systemd" | "(sd-pam)" => "init.scope",
+        "ssh-agent" => "app.slice/ssh-agent.service",
+        _ => return .None,
+    }
+    if !status.owned_only { return .None }
+    let uid = caller.uid
+    if (Proc.read("$directory/cgroup") ?? "") != "0::/user.slice/user-$uid.slice/user@$uid.service/$unit\n" { return .None }
+    let cmdline = Proc.read("$directory/cmdline") ?? return .None
+    let end = cmdline.len()
+    while end > 0 && cmdline.byte(end - 1) == 0 { end -= 1 }
+    let line = cmdline[0..end].clone()
+    let words = line.split("\0")
+    if status.name == "systemd" {
+        let manager = status.parent == "1" && base_name(words[0]) == "systemd" && is_outside(words[0], roots) && is_user_manager(words)
+        return if manager { .Some("systemd user manager") } else { .None }
+    }
+    let parent = "/proc/${status.parent}"
+    let manager = (try status_of(parent, caller)).unwrap_or(.None) ?? return .None
+    if manager.name != "systemd" || login_process(parent, manager, caller, roots).is_none() { return .None }
+    if status.name == "(sd-pam)" {
+        return if words == ["(sd-pam)"] { .Some("login helper of the systemd user manager") } else { .None }
+    }
+    if base_name(words[0]) != "ssh-agent" || !is_outside(words[0], roots) || words.len() % 2 == 0 { return .None }
+    let i: u64 = 1
+    while i < words.len() {
+        let value = words[i + 1]
+        let harmless = (words[i] == "-a" && is_outside(value, roots)) ||
+            (words[i] == "-t" && !value.is_empty() && std.bytes.of_str(value).all { b => std.text.is_ascii_alnum(b) || b == '_' })
+        if !harmless { return .None }
+        i += 2
+    }
+    .Some("ssh-agent of the login session")
+}
+
+/// systemd restarts itself with --deserialize when it is updated.
+fn is_user_manager(words: [str]) -> bool {
+    if words.len() < 2 || words[1] != "--user" { return false }
+    if words.len() == 2 { return true }
+    let number = if words.len() == 3 { std.text.strip_prefix(words[2], "--deserialize=") ?? "" } else if words.len() == 4 && words[2] == "--deserialize" { words[3].clone() } else { "" }
+    !number.is_empty() && std.bytes.of_str(number).all { b => b >= '0' && b <= '9' }
+}

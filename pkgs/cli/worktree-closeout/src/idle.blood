@@ -1,0 +1,83 @@
+namespace closeout
+
+const FINISHED: [str; 7] = ["done", "exited", "failed", "completed", "succeeded", "stopped", "abandoned"]
+
+/// What must not change about a worktree while it is closed out.
+const IDENTITY: [str; 18] = [
+    "id", "path", "repoId", "hostId", "instanceId", "isMainWorktree", "address.worktree", "orchestrationRunId", "taskId", "lineage",
+    "workspaceLineage", "orchestrationProvenance", "isPinned", "isArchived", "childWorktreeIds", "linkedItems", "workspaceStatus", "head",
+]
+
+fn show_worktree(selector: str) -> std.json.Value needs { std.sys.Process } fails { kit.Failed } {
+    let reply = kit.orca(["worktree", "show", "--worktree", selector.clone(), "--environment", "local"])?
+    let found = at(reply, "worktree") ?? .Null
+    if !found.is_object() { fail kit.failed("Orca's answer has no worktree") }
+    found
+}
+
+/// Checks that the workers have been released and are the same as at the first check.
+fn Closeout.check_workers(mut c: Closeout) needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    let worker = c.landing.clone().map { move landing => landing.worker }
+    let snapshot = check_workers(c.info, worker) catch {
+        failure => {
+            if failure.code == PENDING && c.workers.is_empty() { fail failure }
+            fail kit.failed("cannot verify Orca worker accounting for ${c.original}: ${failure.message}")
+        },
+    }
+    if !c.workers.is_empty() && snapshot != c.workers { fail kit.failed("Orca worker inventory changed for ${c.original}") }
+    c.workers = snapshot
+}
+
+/// Checks that Orca knows the same worktree and nothing of it is in use.
+fn Closeout.check_idle(mut c: Closeout) needs { std.sys.Clock, std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    let identity = text(c.info, "address.worktree")
+    if !identity.starts_with("identity:") || !says(c.info, "hostId", "local") { fail kit.failed("can't verify the local Orca identity for ${c.path}") }
+    c.check_workers()?
+    let current = show_worktree(identity) catch { failure => fail kit.failed("lost the Orca identity for ${c.original}: ${failure.message}") }
+    for key in IDENTITY { if !is_unchanged(c.info, current, key) { fail kit.failed("Orca identity changed for ${c.original}") } }
+    if !is_unchanged(c.info, current, "branch") { fail kit.failed("Orca identity changed for ${c.original}") }
+
+    let terminals = ask(["terminal", "list", "--limit", "1", "--worktree", identity.clone()])
+    if !is_whole(terminals) || !is_empty_list(terminals, "terminals") {
+        fail kit.failed("attached Orca terminals or unavailable terminal inventory for ${c.path}")
+    }
+    // Sidebar-hidden worktrees (for example externalWorktreeVisibility: "hide") are omitted from
+    // worktree ps, so fall back to agent list --worktree, which includes hidden checkouts.
+    let id = text(c.info, "id")
+    let agents = listed_agents(ask(["worktree", "ps", "--limit", "10000"]), id) ??
+        attached_agents(ask(["agent", "list", "--worktree", identity]), id) ??
+        fail kit.failed("can't verify agents for ${c.path} because neither worktree ps nor agent list returned its local agent inventory")
+    for agent in agents { if !one_of(text(agent, "state"), FINISHED) { fail kit.failed("attached Orca agents for ${c.path}") } }
+}
+
+priv fn is_unchanged(before: std.json.Value, now: std.json.Value, key: str) -> bool { same(at(before, key) ?? .Null, at(now, key) ?? .Null) }
+
+/// Orca's answer, or null when it refused.
+priv fn ask(argv: Vec<str>) -> std.json.Value needs { std.sys.Process } {
+    let words = argv.clone()
+    words.append_cloned(["--environment", "local"])
+    kit.orca(words) ?? .Null
+}
+
+/// Whether a list covers everything on this computer.
+fn is_whole(reply: std.json.Value) -> bool {
+    let omitted = texts(reply, "hostScope.omittedHostIds") ?? return false
+    flagged(reply, "truncated", false) && one_of("local", texts(reply, "hostScope.hostIds") ?? []) && !one_of("local", omitted)
+}
+
+/// The agents `worktree ps` shows for the worktree.
+fn listed_agents(reply: std.json.Value, id: str) -> Option<Vec<std.json.Value>> {
+    let rows: Vec<std.json.Value> = []
+    for row in list(reply, "worktrees") ?? return .None { if says(row, "worktreeId", id) && says(row, "hostId", "local") { rows.push(row.clone()) } }
+    if rows.len() == 1 { list(rows[0], "agents") } else { .None }
+}
+
+/// The agents `agent list` shows, when all of them are the worktree's.
+fn attached_agents(reply: std.json.Value, id: str) -> Option<Vec<std.json.Value>> {
+    if !is_whole(reply) { return .None }
+    let agents = list(reply, "agents") ?? return .None
+    for agent in agents {
+        if !says(agent, "worktreeId", id) || !(is_absent(agent, "hostId") || says(agent, "hostId", "local")) { return .None }
+    }
+    .Some(agents)
+}
