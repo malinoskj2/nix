@@ -1,5 +1,36 @@
 #!/usr/bin/env bash
 
+usage() {
+  cat <<'USAGE'
+Usage: google-flow-usage [--json]
+
+Shows how many Google Flow credits are left, using the saved Flow sign-in.
+
+Options:
+  --json      Print one object: period, left, limit, used, top_up, resets_at, plan_code and note
+  -h, --help  Show this help
+
+Exit codes: 0 the credits were read, 1 they weren't, 2 wrong arguments.
+
+Example: google-flow-usage --json | jq .left
+USAGE
+}
+
+json=
+for argument in "$@"; do
+  case $argument in
+    -h | --help)
+      usage
+      exit
+      ;;
+    --json) json=1 ;;
+    *)
+      echo "google-flow-usage: unknown argument $argument; see google-flow-usage --help" >&2
+      exit 2
+      ;;
+  esac
+done
+
 readonly flow_url='https://flow.google.com'
 readonly secret_name='google-flow-cookie'
 
@@ -23,7 +54,12 @@ format_duration() {
 }
 
 unavailable() {
-  printf '  unavailable: %s\n' "$1"
+  if [[ -n $json ]]; then
+    jq -n --arg message "$1" '{error: {kind: "failed", message: $message}}'
+  else
+    printf 'Google Flow\n  unavailable\n'
+  fi
+  printf 'google-flow-usage: %s\n' "$1" >&2
 }
 
 sign_in_again() {
@@ -96,6 +132,15 @@ print_credits() {
     note="Flow doesn't report the limit, and more is left than Google's published allowance"
   fi
 
+  if [[ -n $json ]]; then
+    jq -n --arg period "$period" --argjson left "$left" --arg limit "$limit" --argjson top_up "$top_up" \
+      --arg reset "$reset_epoch" --argjson plan_code "$plan" --arg note "$note" '
+      ($limit | if . == "" then null else tonumber end) as $limit
+      | {$period, $left, $limit, used: (if $limit then $limit - $left else null end), $top_up,
+         resets_at: (if $reset == "-" then null else $reset | tonumber | todate end), $plan_code, $note}'
+    return
+  fi
+
   if [[ -n "$limit" ]]; then
     used="$((limit - left)) used"
     # Daily credits refill during the month, which hides some use.
@@ -107,6 +152,7 @@ print_credits() {
     reset+=" (in $(format_duration "$((reset_epoch - EPOCHSECONDS))"))"
   fi
 
+  printf 'Google Flow\n'
   printf '  %-8s %s  %d left  limit %s  %s\n' \
     "$period" "$used" "$left" "${limit:-unknown}" "$reset"
   if ((top_up > 0)); then
@@ -118,8 +164,6 @@ print_credits() {
 show_flow_usage() {
   local cookie_file cookie response status page token build session
   local reply credits code plan left top_up reset_epoch
-
-  printf 'Google Flow\n'
 
   if ! cookie_file="$(find_cookie_file)"; then
     unavailable "no $secret_name secret; run 'secret unlock' if the store is locked, or sign in to $flow_url and pipe its Cookie header into 'secret add $secret_name'"
