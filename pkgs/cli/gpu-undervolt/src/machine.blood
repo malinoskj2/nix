@@ -1,0 +1,106 @@
+namespace gpu
+
+const LACTD: str = "lactd.service"
+const VERIFIER: str = "gpu-undervolt-verify.service"
+const SERVICE_SECONDS: u64 = 45
+/// Longer than the check itself takes to give up twice.
+const VERIFY_SECONDS: u64 = 240
+
+/// The systemctl to run and the directory holding the helper's own records.
+pub struct Machine { pub systemctl: str, pub run_dir: str }
+
+/// Prints a line of the report. One that can't be written never stops a reset.
+fn say(line: str) needs { std.sys.Stdio } {
+    kit.print("$line\n") catch { failure => std.sys.Stdio.eprintln("$TOOL: ${failure.message}: $line") }
+}
+
+priv struct Ran { ok: bool, ending: str, stdout: str }
+
+priv fn Machine.run(machine: Machine, action: str, unit: str, seconds: u64) -> Ran needs { std.sys.Process } fails { kit.Failed } {
+    let command = std.sys.argv_command([machine.systemctl.clone(), action.clone(), unit.clone()])
+    command.stdout = .Capture
+    std.sys.timeout(mut command, seconds * 1_000_000_000)
+    let output = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => return Ran { ok: false, ending: "timed out", stdout: "" },
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ${machine.systemctl}: ${kind.message()}"),
+    }
+    let ending = match output.status {
+        .Code(code) => "returned $code",
+        .Signal(number) => "was killed by signal $number",
+        .Unknown => "ended abnormally",
+    }
+    Ran { ok: output.status is .Code(0), ending, stdout: output.stdout.trim().clone() }
+}
+
+fn Machine.restart_lactd(machine: Machine) -> bool needs { std.sys.Process } fails { kit.Failed } {
+    machine.run("restart", LACTD, SERVICE_SECONDS)?.ok
+}
+
+/// Stops lactd, or answers why it may still be writing to the card.
+fn Machine.stop_lactd(machine: Machine) -> Option<str> needs { std.sys.Process } fails { kit.Failed } {
+    let stopped = machine.run("stop", LACTD, SERVICE_SECONDS)?
+    let state = machine.run("is-active", LACTD, SERVICE_SECONDS)?.stdout
+    if state == "inactive" || state == "failed" { return .None }
+    .Some("systemctl stop lactd ${stopped.ending}, and lactd is ${if state.is_empty() { "unknown" } else { state }}")
+}
+
+fn Machine.stop_verifier(machine: Machine) needs { std.sys.Process } fails { kit.Failed } {
+    let _ = machine.run("stop", VERIFIER, SERVICE_SECONDS)?
+}
+
+fn Machine.restart_verifier(machine: Machine) -> bool needs { std.sys.Process } fails { kit.Failed } {
+    machine.run("restart", VERIFIER, VERIFY_SECONDS)?.ok
+}
+
+fn Machine.marker(machine: Machine) -> str { std.path.join(machine.run_dir, "manual-reset") }
+
+priv fn Machine.lock_record(machine: Machine) -> str { std.path.join(machine.run_dir, "lock") }
+
+fn Machine.held_at_stock(machine: Machine) -> bool needs { std.sys.Fs } { present(machine.marker()) }
+
+fn Machine.hold_at_stock(machine: Machine) needs { std.sys.Fs } fails { kit.Failed } {
+    machine.record(machine.marker(), "")?
+}
+
+fn Machine.release(machine: Machine) needs { std.sys.Fs } fails { kit.Failed } { forget(machine.marker())? }
+
+/// The lock the helper last set without an NVML error. NVML can't report the lock itself.
+fn Machine.recorded_lock(machine: Machine) -> std.json.Value needs { std.sys.Fs } {
+    try { std.json.Value.parse(std.sys.Fs.read_text(machine.lock_record())?)? } catch {
+        std.sys.IoError { .. } | std.Malformed | std.json.Bad { .. } => .Null,
+    }
+}
+
+fn Machine.record_lock(machine: Machine, bounds: Bounds) needs { std.sys.Fs } fails { kit.Failed } {
+    machine.record(machine.lock_record(), bounds.text())?
+}
+
+fn Machine.forget_lock(machine: Machine) needs { std.sys.Fs } fails { kit.Failed } { forget(machine.lock_record())? }
+
+priv fn Machine.record(machine: Machine, path: str, text: str) needs { std.sys.Fs } fails { kit.Failed } {
+    try {
+        std.sys.Fs.make_dir_all(machine.run_dir)?
+        std.sys.Fs.write(path, std.bytes.of_str(text))?
+    } catch { e => fail kit.failed("cannot write $path: ${e.kind.message()}") }
+}
+
+priv fn present(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+priv fn forget(path: str) needs { std.sys.Fs } fails { kit.Failed } {
+    if !present(path) { return }
+    std.sys.Fs.remove(path) catch { e => fail kit.failed("cannot remove $path: ${e.kind.message()}") }
+}
+
+/// A recorded lock as the report shows it: "[180, 2895]", or "None" without a record.
+fn lock_text(lock: std.json.Value) -> str {
+    match lock {
+        .Null => "None",
+        .Str { value } => value.clone(),
+        .List { items } => {
+            let texts: Vec<str> = []
+            for i in 0..items.len() { texts.push(lock_text(items[i])) }
+            "[${std.text.join(texts, ", ")}]"
+        },
+        _ => lock.encode(),
+    }
+}

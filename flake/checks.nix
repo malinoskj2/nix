@@ -149,10 +149,8 @@
                   node --test nix-annotate.test.ts
                   touch "$out"
                 '';
-            gpu-undervolt =
-              (pkgs.callPackage ../hosts/home/gpu-undervolt/package.nix {
-                expected = pkgs.writeText "gpu-undervolt-test-expected.json" "{}";
-              }).tests.unit;
+            gpu-undervolt = self'.packages.gpu-undervolt.tests.unit;
+            gpu-undervolt-driver = self'.packages.gpu-undervolt.tests.driver;
             agent-egress = self'.packages.agent-egress.tests.egress;
             agent-github = self'.packages.agent-github.tests.github;
             agent-github-client = self'.packages.agent-github.tests.unit;

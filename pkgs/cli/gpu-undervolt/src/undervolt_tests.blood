@@ -1,0 +1,518 @@
+namespace gpu
+
+const BOUNDS: Bounds = Bounds { low: 180, high: 2895 }
+const STATES: [u32; 5] = [0, 1, 3, 5, 8]
+const STOCK: str = "the GPU is back at stock clocks, offsets, curve and power limit"
+const KEPT_LOCK: str = "kept the core clock lock, which is in place, because the core offsets or curve aren't stock"
+const REFUSED_RESET: str = "not resetting the GPU while lactd may still write it"
+const CONFIG: str = "{\"cap_voltage\":900,\"power_limit_mw\":575000,\"core_offsets\":{},\"memory_offset\":500,\"locked_clocks\":[180,2895],\"curve\":{\"0\":{\"voltage\":880,\"offset\":390},\"1\":{\"voltage\":890,\"offset\":390},\"2\":{\"voltage\":900,\"offset\":893},\"3\":{\"voltage\":910,\"offset\":803}}}"
+
+/// The stock curve in mV and MHz, with the offset the undervolt gives each point.
+const CURVE: [(u32, u32, i32); 4] = [(880, 1700, 390), (890, 1830, 390), (900, 2002, 893), (910, 2092, 803)]
+
+/// A card and the lactd that writes to it.
+priv struct World {
+    power: u32 = 575000
+    core: Vec<i32> = std.Vec.filled(16, 0)
+    memory: Vec<i32> = std.Vec.filled(16, 0)
+    curve: Vec<i32> = [0, 0, 0, 0]
+    locked: Option<Bounds> = .None
+    /// The driver calls that fail.
+    failing: Vec<str> = []
+    writes: Vec<str> = []
+    lactd: bool = false
+    curve_written: bool = false
+    stop_works: bool = true
+    /// lactd sets and releases a clock lock of its own.
+    owns_lock: bool = false
+    /// Applies that stop after the memory offset.
+    partial: u64 = 0
+    calls: Vec<str> = []
+}
+
+fn World.stock(world: World) -> bool {
+    let all = world.core.clone()
+    all.append_cloned(world.memory)
+    all.append_cloned(world.curve)
+    world.locked.is_none() && !all.any({ offset => offset != 0 })
+}
+
+fn World.apply(mut world: World) {
+    world.power = 575000
+    if world.owns_lock { world.locked = .Some(BOUNDS) }
+    for state in STATES { world.memory[state.to_u64()] = 500 }
+    if world.partial > 0 {
+        world.partial -= 1
+        return
+    }
+    if world.locked.is_none() { world.writes.push("uncapped curve") }
+    world.writes.push("lactd curve")
+    for i in 0..4 { world.curve[i] = CURVE[i].2 }
+    world.curve_written = true
+}
+
+fn World.clean_up(mut world: World) {
+    world.core = std.Vec.filled(16, 0)
+    world.memory = std.Vec.filled(16, 0)
+    if world.owns_lock {
+        world.writes.push("lactd unlock")
+        world.locked = .None
+    }
+    if world.curve_written && !world.failing.contains("curve") {
+        world.curve = [0, 0, 0, 0]
+        world.curve_written = false
+    }
+}
+
+pub shareable service Bench {
+    fn look() -> World
+    fn put(move world: World)
+}
+
+layer Store(): Bench {
+    let state: std.sync.Shared<std.sync.Mutex<World>> = std.sync.Shared.new_mutex<World>(World {})
+    fn look() -> World { std.sync.Shared.with_mutex<World, World>(state, |mut world: World| -> World { world.clone() }) }
+    fn put(move world: World) { std.sync.Shared.with_mutex<World, ()>(state, |mut held: World| { held = world.clone() }) }
+}
+
+fn refuse(call: str) needs { Bench } fails { DriverError } {
+    if Bench.look().failing.contains(call) { fail DriverError { message: "$call failed" } }
+}
+
+fn wrote(what: str) -> World needs { Bench } {
+    let world = Bench.look()
+    world.writes.push(what.clone())
+    world
+}
+
+layer FakeCard: Gpu needs { Bench } {
+    fn pstates() -> Vec<u32> fails { DriverError } {
+        refuse("pstates")?
+        STATES.to_vec()
+    }
+    fn power_limit() -> u32 fails { DriverError } { Bench.look().power }
+    fn clock_offset(clock: Clock, pstate: u32) -> i32 fails { DriverError } {
+        if !STATES.to_vec().contains(pstate) { fail DriverError { message: "unsupported P-state" } }
+        let world = Bench.look()
+        if clock == .Core { world.core[pstate.to_u64()] } else { world.memory[pstate.to_u64()] }
+    }
+    fn set_clock_offset(clock: Clock, pstate: u32, offset: i32) fails { DriverError } {
+        refuse("offset")?
+        if !STATES.to_vec().contains(pstate) { fail DriverError { message: "unsupported P-state" } }
+        let world = wrote("offset")
+        if clock == .Core {
+            world.core[pstate.to_u64()] = offset
+        } else {
+            for state in STATES { world.memory[state.to_u64()] = offset }
+        }
+        Bench.put(move world)
+    }
+    fn voltage() -> u32 fails { DriverError } { 900 }
+    fn curve() -> Vec<Point> fails { DriverError } {
+        let world = Bench.look()
+        let points: Vec<Point> = []
+        for i in 0..4 {
+            let (voltage, factory, _) = CURVE[i]
+            let offset = world.curve[i]
+            points.push(Point {
+                index: i.to_u32(), voltage, factory, frequency: (factory.to_i32() + offset).to_u32(), offset_khz: offset * 1000,
+            })
+        }
+        points
+    }
+    fn reset_curve() fails { DriverError } {
+        refuse("curve")?
+        let world = wrote("curve")
+        world.curve = [0, 0, 0, 0]
+        Bench.put(move world)
+    }
+    fn reset_power_limit() fails { DriverError } {
+        let world = wrote("power")
+        world.power = 575000
+        Bench.put(move world)
+    }
+    fn lock(bounds: Bounds) fails { DriverError } {
+        refuse("lock")?
+        let world = wrote("lock")
+        world.locked = .Some(bounds)
+        Bench.put(move world)
+    }
+    fn unlock() fails { DriverError } {
+        let world = wrote("unlock")
+        world.locked = .None
+        Bench.put(move world)
+    }
+}
+
+/// The systemctl that starts and stops the fake lactd.
+layer FakeServices: std.sys.Process needs { Bench, std.sys.Fs } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let call = std.text.join(cmd.args, " ")
+        let world = Bench.look()
+        world.calls.push(call.clone())
+        let answer: (u8, str) = (0, "")
+        match call {
+            "restart lactd.service" => {
+                if world.lactd { world.stop() }
+                Bench.put(world.clone())
+                start_lactd()
+                return ended(0, "")
+            },
+            "stop lactd.service" => {
+                if !world.stop_works {
+                    Bench.put(move world)
+                    fail std.sys.io(.TimedOut, "systemctl")
+                }
+                if world.lactd { world.stop() }
+            },
+            "is-active lactd.service" => { answer = if world.lactd { (0, "active\n") } else { (3, "inactive\n") } },
+            _ => {},
+        }
+        Bench.put(move world)
+        ended(answer.0, answer.1)
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.io(.NotFound, "") }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ESRCH } }
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+fn ended(code: u8, stdout: str) -> std.sys.Output {
+    std.sys.Output { status: .Code(code), stdout: stdout.clone(), stderr: "" }
+}
+
+fn World.stop(mut world: World) {
+    world.clean_up()
+    world.clean_up()
+    world.lactd = false
+}
+
+fn machine() -> Machine { Machine { systemctl: "systemctl", run_dir: "/run/gpu-undervolt" } }
+
+fn config() -> std.json.Value { std.json.Value.parse(CONFIG) ?? .Null }
+
+/// Starts lactd, which doesn't come up unless the clock lock before it can be set and recorded.
+fn start_lactd() needs { Bench, std.sys.Fs } {
+    let world = Bench.look()
+    if world.lactd || machine().held_at_stock() { return }
+    if world.failing.contains("lock") {
+        let _ = try machine().forget_lock()
+        return
+    }
+    world.writes.push("lock")
+    world.locked = .Some(BOUNDS)
+    world.lactd = (try machine().record_lock(BOUNDS)).is_ok()
+    world.apply()
+    Bench.put(move world)
+}
+
+/// Boots lactd and runs the check, answering whether the check passed.
+fn boot() -> bool needs { Bench, Gpu, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    start_lactd()
+    (try verify(machine(), config())).is_ok()
+}
+
+/// Suspends and resumes, which loses the clock lock, and answers whether the suspend went ahead.
+fn sleep(relock_fails: bool) -> bool needs { Bench, Gpu, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let slept = (try suspend(machine(), config())).is_ok()
+    let world = Bench.look()
+    if slept { world.locked = .None }
+    if relock_fails { world.failing.push("lock") }
+    if world.lactd {
+        world.clean_up()
+        world.apply()
+    }
+    Bench.put(move world)
+    slept
+}
+
+fn change(edit: |mut World|) needs { Bench } {
+    let world = Bench.look()
+    edit(mut world)
+    world.writes = []
+    world.calls = []
+    Bench.put(move world)
+}
+
+/// A card with the undervolt on it and lactd gone.
+fn put_in_place() needs { Bench, std.sys.Fs } {
+    start_lactd()
+    change({ mut world =>
+        world.lactd = false
+        world.curve_written = false
+    })
+}
+
+fn count(words: Vec<str>, word: str) -> u64 {
+    let found: u64 = 0
+    for each in words { if each == word { found += 1 } }
+    found
+}
+
+fn last(words: Vec<str>, word: str) -> u64 {
+    let at: u64 = 0
+    for i in 0..words.len() { if words[i] == word { at = i } }
+    at
+}
+
+layer Rig = { Store, FakeCard, FakeServices, std.sys.MemFs, std.sys.Clock.Test, std.sys.Stdio.Capture }
+
+test "the check accepts the applied curve without restarting lactd" {
+    provide { Rig } {
+        assert boot()
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("900 mV point 2895 MHz (+893)")
+        assert count(Bench.look().calls, "restart lactd.service") == 0
+    }
+}
+
+test "the check recovers when a restart completes a partial apply" {
+    provide { Rig } {
+        change({ mut world => world.partial = 1 })
+        assert boot()
+        assert count(Bench.look().calls, "restart lactd.service") == 1
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("  curve point 2 (900 mV) offset +0, expected +893\n")
+    }
+}
+
+test "the check resets to stock when both attempts fail" {
+    provide { Rig } {
+        change({ mut world => world.partial = 2 })
+        assert !boot()
+        let world = Bench.look()
+        assert !world.lactd && world.stock()
+        assert std.sys.Stdio.Capture.stdout_text()?.ends_with("$STOCK\n")
+        assert std.sys.Clock.TestControl.reading() >= 100_000_000_000
+    }
+}
+
+test "the check writes nothing while lactd won't stop" {
+    provide { Rig } {
+        change({ mut world =>
+            world.partial = 2
+            world.stop_works = false
+        })
+        start_lactd()
+        change({ mut world => world.partial = 1 })
+        let .Err(failure) = try verify(machine(), config()) else {
+            assert false
+            return
+        }
+        assert failure.message.starts_with(REFUSED_RESET)
+        let world = Bench.look()
+        assert world.lactd
+        assert world.writes == std.Vec.filled(count(world.writes, "lock"), "lock")
+    }
+}
+
+test "the check fails when a curve point moved to another voltage" {
+    provide { Rig } {
+        start_lactd()
+        let moved = std.json.Value.parse(CONFIG.replace("900,\"offset", "905,\"offset").replace("cap_voltage\":900", "cap_voltage\":905"))?
+        assert (try verify(machine(), moved)).is_err()
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("  curve point 2 is at 900 mV, expected 905 mV\n")
+        assert Bench.look().stock()
+    }
+}
+
+test "offsets are compared in every P-state" {
+    provide { Rig } {
+        start_lactd()
+        let expected = read_expected(config())?
+        assert problems(machine(), expected)?.is_empty()
+        change({ mut world =>
+            world.memory[3] = 0
+            world.core[1] = 15
+        })
+        assert problems(machine(), expected)? == ["core offset P1 is +15, expected +0", "memory offset P3 is +0, expected +500"]
+    }
+}
+
+test "a manual reset holds stock through sleep and the check" {
+    provide { Rig } {
+        assert boot()
+        reset(machine(), config())?
+        assert Bench.look().stock()
+        assert sleep(false)
+        change({ _ => () })
+        assert boot()
+        let world = Bench.look()
+        assert !world.lactd && world.writes.is_empty() && world.stock()
+        assert count(world.calls, "restart lactd.service") == 0
+    }
+}
+
+test "a manual reset keeps its marker and writes nothing when lactd won't stop" {
+    provide { Rig } {
+        assert boot()
+        change({ mut world => world.stop_works = false })
+        assert (try reset(machine(), config())).is_err()
+        assert machine().held_at_stock()
+        assert Bench.look().writes.is_empty()
+    }
+}
+
+test "the clock lock stays if the curve reset fails" {
+    provide { Rig } {
+        assert boot()
+        change({ mut world => world.failing = ["curve"] })
+        assert (try reset(machine(), config())).is_err()
+        let world = Bench.look()
+        assert world.locked == .Some(BOUNDS)
+        assert count(world.writes, "unlock") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("  reset: $KEPT_LOCK\n")
+    }
+}
+
+test "the clock is locked again right after lactd releases its own lock" {
+    provide { Rig } {
+        change({ mut world => world.owns_lock = true })
+        assert boot()
+        change({ mut world => world.failing = ["curve"] })
+        assert (try reset(machine(), config())).is_err()
+        let world = Bench.look()
+        assert count(world.writes, "lactd unlock") > 0
+        assert world.writes[last(world.writes, "lactd unlock") + 1] == "lock"
+        assert world.locked == .Some(BOUNDS)
+        assert count(world.writes, "unlock") == 0
+    }
+}
+
+test "a lock that can't be set again is reported as unknown" {
+    provide { Rig } {
+        change({ mut world => world.owns_lock = true })
+        assert boot()
+        change({ mut world => world.failing = ["curve", "lock"] })
+        assert (try reset(machine(), config())).is_err()
+        let world = Bench.look()
+        assert world.locked.is_none()
+        assert count(world.writes, "unlock") == 0
+        let said = std.sys.Stdio.Capture.stdout_text()?
+        assert said.contains("didn't issue an unlock, but no core clock lock is known")
+        assert !said.contains(KEPT_LOCK)
+    }
+}
+
+test "lactd applies no curve if the lock can't be set" {
+    provide { Rig } {
+        change({ mut world => world.failing = ["lock"] })
+        assert !boot()
+        let world = Bench.look()
+        assert !world.curve_written && world.curve == [0, 0, 0, 0]
+    }
+}
+
+test "the clock is locked before lactd applies the curve after resume" {
+    provide { Rig } {
+        assert boot()
+        change({ _ => () })
+        assert sleep(false) && boot()
+        let world = Bench.look()
+        assert world.lactd && world.locked == .Some(BOUNDS)
+        assert count(world.writes, "uncapped curve") == 0
+        assert last(world.writes, "unlock") < last(world.writes, "lock")
+        assert last(world.writes, "lock") < last(world.writes, "lactd curve")
+    }
+}
+
+test "a resume that can't lock the clock ends at stock" {
+    provide { Rig } {
+        assert boot()
+        assert sleep(true) && !boot()
+        let world = Bench.look()
+        assert !world.lactd && !world.curve_written && world.stock()
+        assert count(world.writes, "uncapped curve") == 0
+        let said = std.sys.Stdio.Capture.stdout_text()?
+        assert said.contains("could not lock the core clock")
+        assert said.contains("  recorded clock lock None, expected [180, 2895]\n")
+    }
+}
+
+test "a suspend leaves the card at stock without a lock record" {
+    provide { Rig } {
+        assert boot()
+        suspend(machine(), config())?
+        assert Bench.look().stock()
+        assert machine().recorded_lock() is .Null
+        assert std.sys.Stdio.Capture.stdout_text()?.ends_with("$STOCK\n")
+    }
+}
+
+test "a suspend is refused, and the lock kept, if the curve reset fails" {
+    provide { Rig } {
+        assert boot()
+        change({ mut world => world.failing = ["curve"] })
+        let .Err(failure) = try suspend(machine(), config()) else {
+            assert false
+            return
+        }
+        assert failure.message == "not sleeping: the GPU isn't confirmed stock"
+        let world = Bench.look()
+        assert world.locked == .Some(BOUNDS)
+        assert lock_text(machine().recorded_lock()) == "[180, 2895]"
+        assert count(world.writes, "unlock") == 0
+    }
+}
+
+test "a suspend is refused while lactd keeps running" {
+    provide { Rig } {
+        assert boot()
+        change({ mut world => world.stop_works = false })
+        assert !sleep(false)
+        let world = Bench.look()
+        assert world.lactd && world.locked == .Some(BOUNDS)
+        assert count(world.writes, "uncapped curve") == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains(REFUSED_RESET)
+    }
+}
+
+test "a reset unlocks last, once everything reads back at stock" {
+    provide { Rig } {
+        put_in_place()
+        assert reset_to_stock(true) == Reset { errors: [], unlocked: true }
+        let world = Bench.look()
+        assert world.stock() && world.writes[world.writes.len() - 1] == "unlock"
+    }
+}
+
+test "a reset without the P-state list still resets everything" {
+    provide { Rig } {
+        put_in_place()
+        change({ mut world =>
+            world.power = 400000
+            world.failing = ["pstates"]
+        })
+        assert !reset_to_stock(true).errors.is_empty()
+        let world = Bench.look()
+        assert world.curve == [0, 0, 0, 0] && world.power == 575000
+        assert world.core == std.Vec.filled(16, 0) && world.memory == std.Vec.filled(16, 0)
+    }
+}
+
+test "a reset keeps the lock if core offsets read back nonzero" {
+    provide { Rig } {
+        put_in_place()
+        change({ mut world =>
+            world.core[0] = 100
+            world.failing = ["offset"]
+        })
+        let done = reset_to_stock(true)
+        assert done.errors.contains("core offset P0 reads +100") && done.errors.contains(KEPT_LOCK)
+        let world = Bench.look()
+        assert world.locked == .Some(BOUNDS) && world.curve == [0, 0, 0, 0]
+    }
+}
+
+test "MHz round down" {
+    assert thousandths(-390001) == -391
+    assert thousandths(-390000) == -390
+    assert thousandths(893999) == 893
+}
+
+test "a configuration lists everything wrong with it" {
+    let .Err(bad) = try read_expected(std.json.Value.parse("{\"locked_clocks\":[2895,180],\"curve\":{\"255\":1},\"core_offsets\":[]}")?) else {
+            assert false
+            return
+        }
+    assert bad.problem == "locked_clocks: expected two whole clocks from 0 to 4294967295, the lower first; cap_voltage: expected a whole number; power_limit_mw: expected a whole number; memory_offset: expected a whole number; core_offsets: expected an object keyed by decimal index; curve.255: expected a decimal index from 0 to 254"
+}

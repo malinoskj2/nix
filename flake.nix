@@ -182,6 +182,7 @@
           "safe-git"
           "goose"
           "google-flow-usage"
+          "gpu-undervolt"
           "h1-reports"
           "host-switch"
           "htop-vim-navigation"

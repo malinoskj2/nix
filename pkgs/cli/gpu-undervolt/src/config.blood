@@ -1,0 +1,119 @@
+namespace gpu
+
+const MAX_PSTATE: i64 = 15
+const MAX_POINT: i64 = 254
+
+@derive(Copy)
+pub struct Target { pub index: u32, pub voltage: i64, pub offset: i64 }
+
+/// The undervolt that gpu-undervolt.nix configures, in mV, mW and MHz.
+pub struct Expected {
+    pub cap_voltage: i64
+    pub power_limit_mw: i64
+    pub core_offsets: Vec<(u32, i64)>
+    pub memory_offset: i64
+    pub locked_clocks: Bounds
+    pub curve: Vec<Target>
+}
+
+fn Expected.core_offset(expected: Expected, pstate: u32) -> i64 {
+    for (state, offset) in expected.core_offsets { if state == pstate { return offset } }
+    0
+}
+
+/// Everything wrong with a configuration, as one line.
+@derive(Eq, Show)
+pub struct BadConfig { pub problem: str }
+
+/// The clock lock a configuration asks for. A reset needs only this part to be valid.
+fn read_bounds(config: std.json.Value) -> Bounds fails { BadConfig } {
+    let problem = "locked_clocks: expected two whole clocks from 0 to ${std.u32.MAX}, the lower first"
+    let value = config.get("locked_clocks") catch { _ => fail BadConfig { problem } }
+    if !value.is_array() || value.len() != 2 { fail BadConfig { problem } }
+    let low = clock_at(value, 0) ?? -1
+    let high = clock_at(value, 1) ?? -1
+    if low < 0 || high < low { fail BadConfig { problem } }
+    Bounds { low: low.to_u32(), high: high.to_u32() }
+}
+
+priv fn clock_at(value: std.json.Value, at: u64) -> Option<i64> {
+    let clock = whole(try value.at(at))?
+    if clock >= 0 && clock <= std.u32.MAX.to_i64() { .Some(clock) } else { .None }
+}
+
+/// The whole undervolt, or everything that is wrong with it.
+fn read_expected(config: std.json.Value) -> Expected fails { BadConfig } {
+    let problems: Vec<str> = []
+    let locked_clocks = match try read_bounds(config) {
+        .Ok(bounds) => bounds,
+        .Err(bad) => {
+            problems.push(bad.problem.clone())
+            Bounds { low: 0, high: 0 }
+        },
+    }
+    let cap_voltage = number(config, "cap_voltage", "", mut problems)
+    let power_limit_mw = number(config, "power_limit_mw", "", mut problems)
+    let memory_offset = number(config, "memory_offset", "", mut problems)
+    let core_offsets: Vec<(u32, i64)> = []
+    for (index, value) in indexed(config, "core_offsets", MAX_PSTATE, mut problems) {
+        match whole(.Some(value.clone())) {
+            .Some(offset) => core_offsets.push((index, offset)),
+            .None => problems.push("core_offsets.$index: expected a whole number"),
+        }
+    }
+    let curve: Vec<Target> = []
+    for (index, value) in indexed(config, "curve", MAX_POINT, mut problems) {
+        let at = "curve.$index."
+        let voltage = number(value, "voltage", at, mut problems)
+        curve.push(Target { index, voltage, offset: number(value, "offset", at, mut problems) })
+    }
+    if problems.is_empty() && !curve.any({ target => target.voltage == cap_voltage }) {
+        problems.push("cap_voltage: expected a cap voltage present in the curve")
+    }
+    if !problems.is_empty() { fail BadConfig { problem: std.text.join(problems, "; ") } }
+    Expected { cap_voltage, power_limit_mw, core_offsets, memory_offset, locked_clocks, curve }
+}
+
+priv fn number(value: std.json.Value, name: str, at: str, mut problems: Vec<str>) -> i64 {
+    match whole(try value.get(name)) {
+        .Some(found) => found,
+        .None => {
+            problems.push("$at$name: expected a whole number")
+            0
+        },
+    }
+}
+
+priv fn whole(value: Option<std.json.Value>) -> Option<i64> {
+    let .Some(found) = value else { return .None }
+    if found.is_number() { found.as_i64() } else { .None }
+}
+
+/// The values of an object keyed by decimal index, in index order.
+priv fn indexed(config: std.json.Value, name: str, max: i64, mut problems: Vec<str>) -> Vec<(u32, std.json.Value)> {
+    let found: Vec<(u32, std.json.Value)> = []
+    let seen: Vec<i64> = []
+    let .Object { keys, values } = config.get(name) ?? .Null else {
+        problems.push("$name: expected an object keyed by decimal index")
+        return found
+    }
+    for i in 0..keys.len() {
+        let index = decimal(keys[i])
+        if index < 0 || index > max {
+            problems.push("$name.${keys[i]}: expected a decimal index from 0 to $max")
+        } else if seen.contains(index) {
+            problems.push("$name.${keys[i]}: duplicate decimal index $index")
+        } else {
+            seen.push(index)
+            found.push((index.to_u32(), values[i].clone()))
+        }
+    }
+    found.sort_by_key { entry => entry.0 }
+    found
+}
+
+/// The index a key names, or -1.
+priv fn decimal(key: str) -> i64 {
+    let digits = key.trim()
+    std.num.parse_i64(std.text.strip_prefix(digits, "+") ?? digits) ?? -1
+}

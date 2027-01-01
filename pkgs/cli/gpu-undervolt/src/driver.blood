@@ -1,0 +1,50 @@
+namespace gpu
+
+@derive(Copy, Eq)
+pub enum Clock { Core, Memory }
+
+const CLOCKS: [Clock; 2] = [.Core, .Memory]
+
+fn Clock.name(clock: Clock) -> str { if clock == .Core { "core" } else { "memory" } }
+
+/// The lowest and highest core clock a lock allows, in MHz.
+@derive(Copy, Eq)
+pub struct Bounds { pub low: u32, pub high: u32 }
+
+fn Bounds.text(bounds: Bounds) -> str { "[${bounds.low}, ${bounds.high}]" }
+
+/// One editable point of the V/F curve, in mV and MHz.
+@derive(Copy, Eq)
+pub struct Point {
+    pub index: u32
+    pub voltage: u32
+    pub frequency: u32
+    pub factory: u32
+    pub offset_khz: i32
+}
+
+fn Point.offset(point: Point) -> i64 { thousandths(point.offset_khz.to_i64()) }
+
+/// The driver refused a call, or reads back something else than it was given.
+@derive(Eq, Show)
+pub struct DriverError { pub message: str }
+
+pub service Gpu {
+    fn pstates() -> Vec<u32> fails { DriverError }
+    fn power_limit() -> u32 fails { DriverError }
+    fn clock_offset(clock: Clock, pstate: u32) -> i32 fails { DriverError }
+    fn set_clock_offset(clock: Clock, pstate: u32, offset: i32) fails { DriverError }
+    fn voltage() -> u32 fails { DriverError }
+    fn curve() -> Vec<Point> fails { DriverError }
+    fn reset_curve() fails { DriverError }
+    fn reset_power_limit() fails { DriverError }
+    fn lock(bounds: Bounds) fails { DriverError }
+    fn unlock() fails { DriverError }
+}
+
+/// A thousandth, rounded down, so -390001 kHz is -391 MHz.
+fn thousandths(value: i64) -> i64 {
+    if value < 0 && value % 1000 != 0 { value / 1000 - 1 } else { value / 1000 }
+}
+
+fn signed(value: i64) -> str { if value < 0 { "$value" } else { "+$value" } }

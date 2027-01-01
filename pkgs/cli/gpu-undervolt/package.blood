@@ -1,0 +1,7 @@
+Package {
+    name: "gpu-undervolt"
+    entry: "gpu.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+    ffi: Ffi { symbols: ["@indirect", "dlerror", "dlopen", "dlsym"] }
+}
