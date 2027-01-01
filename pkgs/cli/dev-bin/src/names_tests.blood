@@ -1,0 +1,24 @@
+namespace devbin
+
+fn is_new(name: str) -> bool { (try new_name(name)).is_ok() }
+
+test "every name gets one dev- prefix" {
+    assert full_name("grep")? == "dev-grep" && full_name("dev-grep")? == "dev-grep"
+    for name in ["", "dev-", "../x", ".hidden", "-x", "a/b", "a b", "é"] { assert (try full_name(name)).is_err() }
+}
+
+test "a version in the name is refused" {
+    for name in ["foo-1.2.0", "foo_v2.0", "foo-1.2-rc.1", "foo-1.2+build5"] { assert !is_new(name) }
+    for name in ["foo", "foo-2", "foo-v2", "foo1.2", "foo-1.2x", "foo-1.2-rc-1", "2fa"] { assert is_new(name) }
+}
+
+test "leftovers are the name's versioned, backup and temporary copies only" {
+    let stale: Vec<str> = ["dev-foo-0.1.0", "dev-foo-v2", "dev-foo.old", "dev-foo~", "dev-foo.bak", "dev-foo-1-rc.1+b2", ".dev-bin-tmp.dev-foo.0123456789abcdef"]
+    let other: Vec<str> = ["dev-foo", "dev-foo-bar", "dev-foobar", "dev-foo-2fa", "dev-foo-3", ".dev-bin-tmp.dev-foo-bar.0123456789abcdef", ".dev-bin-tmp.dev-foo.0123"]
+    other.append_cloned(stale)
+    assert leftovers("dev-foo", other, ["dev-foo", "dev-foo-3"]) == stale
+}
+
+test "the recorded time has milliseconds" {
+    assert iso_time(std.time.Timestamp { ns: 1_798_761_600_007_999_999 }) == "2027-01-01T00:00:00.007Z"
+}

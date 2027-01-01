@@ -8,6 +8,7 @@
   agent-colab,
   agent-fal,
   dev-bin,
+  dev-bin-broker,
   media-inspect,
   antigravity-cli,
   at-spi2-core,
@@ -1132,7 +1133,7 @@ let
     runtimeEnv = imageEnv // {
       AGENT_SANDBOX_CODEX = lib.getExe codex;
       AGENT_SANDBOX_CODEX_SYSTEM_CONFIG = "${codexSystemConfig}";
-      AGENT_SANDBOX_DEV_BIN = lib.getExe dev-bin;
+      AGENT_SANDBOX_DEV_BIN = lib.getExe dev-bin-broker;
       AGENT_SANDBOX_EGRESS_LIB = "${./egress.sh}";
       AGENT_SANDBOX_EGRESS_ENV = egressEnv;
       AGENT_SANDBOX_EGRESS_DIRECT_ENV = egressDirectEnv;

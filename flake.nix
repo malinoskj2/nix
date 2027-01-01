@@ -157,6 +157,7 @@
           "amd-co"
           "antigravity-cli"
           "dev-bin"
+          "dev-bin-broker"
           "discord-sentiment-shield"
           "basalt"
           "basalt-a3b"

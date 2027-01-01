@@ -1,0 +1,150 @@
+namespace devbin
+
+const MANIFEST: str = ".dev-bin.json"
+
+@derive(std.Json)
+pub struct Installer {
+    pub kind: str
+    @std.Json(omit_empty)
+    pub user: Option<str> = .None
+    @std.Json(omit_empty)
+    pub sandbox: Option<str> = .None
+    @std.Json(omit_empty)
+    pub owner: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Entry {
+    pub name: str
+    pub sha256: str
+    pub size: u64
+    pub source: str
+    @std.Json(rename: "installedAt")
+    pub installed_at: str
+    @std.Json(rename: "installedBy")
+    pub installed_by: Installer
+    @std.Json(omit_empty)
+    pub git: Option<Checkout> = .None
+    /// Set only in a listing.
+    @std.Json(omit_empty)
+    pub state: Option<str> = .None
+}
+
+/// What the directory's record file holds. The sandboxes' broker writes the same file, so entries
+/// pass through unread.
+@derive(std.Json)
+pub struct Manifest { pub version: u64 = 1, pub entries: std.OrderedMap<str, std.json.Value> }
+
+@derive(std.Json)
+pub struct Listing { pub entries: Vec<Entry>, pub unmanaged: Vec<str> }
+
+fn Entry.describe(entry: Entry) -> str {
+    let origin = entry.source.clone()
+    if entry.git is .Some(git) {
+        let commit = if git.commit is .Some(sha) { " @ ${short(sha)}" } else { "" }
+        origin = "$origin (${git.worktree}$commit)"
+    }
+    "installed ${entry.name} from $origin\nrun it as ${entry.name}"
+}
+
+priv fn short(sha: str) -> str { if sha.len() > 12 { sha[0..12].clone() } else { sha.clone() } }
+
+fn read_manifest(dir: str) -> Manifest needs { std.sys.Fs, std.sys.Stdio } {
+    try { std.json.decode<Manifest>(std.sys.Fs.read_text("$dir/$MANIFEST")?)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => Manifest { entries: std.OrderedMap.new() },
+        std.sys.IoError { kind, .. } => start_over(kind.message()),
+        std.Malformed => start_over("it is not text"),
+        std.json.Bad { .. } => start_over("it is not the expected JSON"),
+    }
+}
+
+priv fn start_over(reason: str) -> Manifest needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$TOOL: $MANIFEST is unreadable; starting a new one: $reason")
+    Manifest { entries: std.OrderedMap.new() }
+}
+
+fn write_manifest(dir: str, manifest: Manifest) needs { std.sys.Fs, std.sys.Random } fails { kit.Failed } {
+    let temporary = temporary_path(dir, MANIFEST)?
+    std.sys.Fs.write(temporary, std.bytes.of_str("${std.json.encode_pretty(manifest)}\n")) catch {
+        e => fail kit.failed("cannot write $temporary: ${e.kind.message()}"),
+    }
+    std.sys.Fs.rename(temporary, "$dir/$MANIFEST") catch {
+        e => fail kit.failed("cannot replace $dir/$MANIFEST: ${e.kind.message()}"),
+    }
+}
+
+fn temporary_path(dir: str, name: str) -> str needs { std.sys.Random } fails { kit.Failed } {
+    let random = std.sys.Random.bytes(8) catch { e => fail kit.failed("cannot name a temporary file: ${e.message()}") }
+    "$dir/$TEMPORARY$name.${std.enc.hex_str(random)}"
+}
+
+fn list(dir: str) -> Listing needs { std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    let manifest = read_manifest(dir)
+    let entries: Vec<Entry> = []
+    for (name, value) in manifest.entries.entries() {
+        let entry = std.json.decode<Entry>(value.encode()) catch { _ => fail kit.failed("the record of $name in $dir/$MANIFEST is damaged; install or remove it again") }
+        entry.state = .Some(state_of(dir, entry))
+        entries.push(entry)
+    }
+    entries.sort_by { (a: Entry, b: Entry) -> std.Ordering => a.name.cmp(b.name) }
+    let unmanaged: Vec<str> = []
+    for file in files_in(dir) {
+        if !file.starts_with(".") && !manifest.entries.contains(file) { unmanaged.push(file.clone()) }
+    }
+    unmanaged.sort()
+    Listing { entries, unmanaged }
+}
+
+/// The file names in `dir`, or none when it can't be read.
+fn files_in(dir: str) -> Vec<str> needs { std.sys.Fs } {
+    let names: Vec<str> = []
+    for entry in (std.sys.Fs.list(dir) ?? []) { names.push(entry.name.clone()) }
+    names
+}
+
+priv fn state_of(dir: str, entry: Entry) -> str needs { std.sys.Fs } {
+    match try std.sys.Fs.lstat("$dir/${entry.name}") {
+        .Ok(found) => if found.kind == .File && found.len == entry.size { "ok" } else { "size-differs" },
+        .Err(_) => "missing",
+    }
+}
+
+fn Listing.table(listing: Listing, dir: str) -> str {
+    let rows: Vec<Vec<str>> = [["NAME", "INSTALLED", "BY", "COMMIT", "SOURCE"]]
+    for entry in listing.entries { rows.push(entry.row()) }
+    let text: str = ""
+    if listing.entries.is_empty() { text.push("nothing installed in $dir\n") } else { text.push(columns(rows)) }
+    for file in listing.unmanaged { text.push("unmanaged: $file\n") }
+    text
+}
+
+priv fn Entry.row(entry: Entry) -> Vec<str> {
+    let by = entry.installed_by
+    let installer = if by.kind == "sandbox" { "sandbox ${by.sandbox ?? "?"}" } else { "host ${by.user ?? ""}".trim() }
+    let commit = if entry.git is .Some(git) && git.commit is .Some(sha) { short(sha) } else { "-" }
+    let note = match entry.state ?? "ok" {
+        "ok" => "",
+        "missing" => " [missing]",
+        _ => " [size differs from the record]",
+    }
+    [entry.name.clone(), without_fraction(entry.installed_at), installer, commit, "${entry.source}$note"]
+}
+
+priv fn without_fraction(time: str) -> str {
+    let dot = time.find(".") catch { std.NotFound => return time.clone() }
+    "${time[0..dot]}Z"
+}
+
+priv fn columns(rows: Vec<Vec<str>>) -> str {
+    let last = rows[0].len() - 1
+    let text: str = ""
+    for row in rows {
+        for i in 0..last {
+            let width: u64 = 0
+            for other in rows { if other[i].len() > width { width = other[i].len() } }
+            text.push("${row[i]}${" ".repeat(width - row[i].len() + 2)}")
+        }
+        text.push("${row[last]}\n")
+    }
+    text
+}

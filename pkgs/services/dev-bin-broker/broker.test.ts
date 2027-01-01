@@ -9,11 +9,10 @@ import { join } from "node:path";
 import { after, before, describe, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { promisify } from "node:util";
-import { devName, ensureDir, install, leftoverNames, list, MANIFEST, Refused, remove, type Entry, type InstallOptions, type SourceLimits } from "./install.ts";
+import { devName, ensureDir, install, leftoverNames, MANIFEST, Refused, type Entry, type InstallOptions, type SourceLimits } from "./install.ts";
 import { fileLog, serve, sourceLimits, type Reply } from "./server.ts";
 
 const run = promisify(execFile);
-const CLI = new URL("./dev-bin.ts", import.meta.url).pathname;
 const GIT_ENV = {
   ...process.env,
   GIT_AUTHOR_NAME: "test",
@@ -229,45 +228,6 @@ describe("install", () => {
 
     const elsewhere = await install(options(dir, source, { cwd: work }));
     assert.equal(elsewhere.git?.worktree, repo);
-
-    const listing = await list(dir);
-    assert.equal(listing.entries[0]?.state, "ok");
-    const { stdout: output } = await run(process.execPath, [CLI, "list"], { env: { ...process.env, DEV_BIN: dir }, encoding: "utf8" });
-    assert.match(output, /^NAME +INSTALLED +BY +COMMIT +SOURCE$/m);
-    assert.match(output, new RegExp(`^dev-goose-grep +\\S+ +host test +${head.slice(0, 12)} +${source}$`, "m"));
-  });
-
-  test("remove drops the file and its record", async () => {
-    const { dir, work } = await scratch();
-    await install(options(dir, await binary(join(work, "gone"), "x\n")));
-    assert.equal(await remove(dir, "gone"), true);
-    await assert.rejects(fs.stat(join(dir, "dev-gone")), { code: "ENOENT" });
-    assert.deepEqual(await manifest(dir), {});
-  });
-});
-
-describe("cli", () => {
-  test("installs on the host with provenance and the prefixed name", async () => {
-    const { dir, work } = await scratch();
-    const source = await binary(join(work, "hello"), "#!/bin/sh\necho hi\n");
-    const { stdout: output } = await run(process.execPath, [CLI, "install", source], {
-      env: { ...process.env, DEV_BIN: dir, AGENT_SANDBOX_INSTANCE: "" },
-      encoding: "utf8",
-    });
-    assert.match(output, /installed dev-hello/);
-    assert.equal((await manifest(dir))["dev-hello"].installedBy.kind, "host");
-  });
-
-  test("a sandbox without the broker is told to ask Tohru", async () => {
-    const { dir, work } = await scratch();
-    const source = await binary(join(work, "hello"), "x\n");
-    const result = await run(process.execPath, [CLI, "install", source, "--name", "hi"], {
-      env: { ...process.env, DEV_BIN: dir, AGENT_SANDBOX_INSTANCE: "agent-sandbox-x", DEV_BIN_SOCKET: join(work, "none.sock") },
-      encoding: "utf8",
-    }).then(() => assert.fail("expected a refusal"), (error: { code: number; stderr: string }) => error);
-    assert.equal(result.code, 1);
-    assert.equal(result.stderr, `dev-bin: this sandbox has no dev-bin broker; ask Tohru to run: dev-bin install ${source} --name hi\n`);
-    await assert.rejects(fs.stat(join(dir, "dev-hi")), { code: "ENOENT" });
   });
 });
 
@@ -460,14 +420,6 @@ describe("directory and log hygiene", () => {
     await assert.rejects(ensureDir("/tmp/a/../b"), /without ':' or '..'/);
   });
 
-  test("list names its size-only check", async () => {
-    const { dir, work } = await scratch();
-    await install(options(dir, await binary(join(work, "drift"), "12\n")));
-    await fs.chmod(join(dir, "dev-drift"), 0o755);
-    await fs.appendFile(join(dir, "dev-drift"), "more");
-    assert.equal((await list(dir)).entries[0]?.state, "size-differs");
-  });
-
   test("the server log rotates under its limit", async () => {
     const { work } = await scratch();
     const path = join(work, "dev-bin.log");
@@ -475,38 +427,6 @@ describe("directory and log hygiene", () => {
     for (let index = 0; index < 20; index++) log({ event: "refused", index });
     assert.ok((await fs.stat(path)).size <= 200);
     assert.ok((await fs.stat(`${path}.1`)).size <= 200);
-  });
-});
-
-describe("cli refusals", () => {
-  test("remove takes only a dev-* name, never a path", async () => {
-    const { dir, work } = await scratch();
-    await fs.mkdir(dir, { recursive: true });
-    const sentinel = join(dir, "..", "sentinel");
-    await fs.writeFile(sentinel, "keep");
-    await fs.writeFile(join(work, "dev-sentinel"), "keep");
-    for (const name of ["../sentinel", "dev-../sentinel", "x/../../sentinel", sentinel, join(work, "dev-sentinel"), "dev-a/b"]) {
-      const result = await run(process.execPath, [CLI, "remove", name], { env: { ...process.env, DEV_BIN: dir, AGENT_SANDBOX_INSTANCE: "" } })
-        .then(() => assert.fail(`removed ${name}`), (error: { code: number; stderr: string }) => error);
-      assert.equal(result.code, 1);
-      assert.match(result.stderr, /invalid name/);
-    }
-    assert.equal(await fs.readFile(sentinel, "utf8"), "keep");
-    assert.equal(await fs.readFile(join(work, "dev-sentinel"), "utf8"), "keep");
-  });
-
-  test("a sandbox can't ask for --allow-shadow, and DEV_BIN can't hold ':' or '..'", async () => {
-    const { dir, work } = await scratch();
-    const source = await binary(join(work, "x"), "x\n");
-    const shadow = await run(process.execPath, [CLI, "install", source, "--allow-shadow"], {
-      env: { ...process.env, DEV_BIN: dir, AGENT_SANDBOX_INSTANCE: "agent-sandbox-x" },
-    }).then(() => assert.fail("allowed"), (error: { code: number; stderr: string }) => error);
-    assert.equal(shadow.stderr, `dev-bin: --allow-shadow is host-only; ask Tohru to run: dev-bin install ${source} --allow-shadow\n`);
-    for (const bad of [`${dir}:/usr/bin`, `${dir}/../elsewhere`]) {
-      const result = await run(process.execPath, [CLI, "install", source], { env: { ...process.env, DEV_BIN: bad, AGENT_SANDBOX_INSTANCE: "" } })
-        .then(() => assert.fail("accepted"), (error: { code: number; stderr: string }) => error);
-      assert.match(result.stderr, /without ':' or '..'/);
-    }
   });
 });
 

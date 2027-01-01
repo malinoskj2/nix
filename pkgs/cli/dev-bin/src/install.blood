@@ -1,0 +1,188 @@
+namespace devbin
+
+const LOCK: str = ".dev-bin.lock"
+const LOCK_SECONDS: u64 = 120
+const MAX_SIZE: u64 = 1_073_741_824
+const CHUNK: u64 = 1_048_576
+
+/// Copies `source` into `dir` under its `dev-` name and records where it came from.
+fn install(dir: str, source: str, wanted: str, allow_shadow: bool, here: str) -> Entry
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let name = new_name(wanted)?
+    ensure_private(dir)?
+    let file = open_source(source)?
+    defer std.sys.Fs.close_quiet(move file)
+    let real = std.sys.Fs.read_link("/proc/self/fd/${file.borrow().raw_fd()}") catch {
+        e => fail kit.failed("cannot read $source: ${e.kind.message()}"),
+    }
+    if !allow_shadow && shadowed(name, dir) is .Some(command) {
+        fail kit.failed("$name would shadow $command; pick another --name, or pass --allow-shadow if that is intended")
+    }
+    let git = provenance(real, here)
+    let lock = take_lock(dir)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let manifest = read_manifest(dir)
+    let (sha256, size) = copy_into(file, dir, name)?
+    let entry = Entry {
+        name: name.clone(),
+        sha256,
+        size,
+        source: real,
+        installed_at: iso_time(std.sys.Clock.wall()),
+        installed_by: Installer { kind: "host", user: .Some(user_name()) },
+        git,
+    }
+    manifest.entries.insert(name.clone(), std.json.Value.parse(std.json.encode(entry)) ?? .Null)
+    remove_leftovers(dir, name, manifest)
+    write_manifest(dir, manifest)?
+    std.sys.Fs.sync_dir_os(std.path.OsPath.from_str(dir)) catch { e => fail kit.failed("cannot sync $dir: ${e.kind.message()}") }
+    entry
+}
+
+/// Whether there was anything to remove.
+fn remove(dir: str, name: str) -> bool
+    needs { std.os.Libc, std.sys.Clock, std.sys.Fs, std.sys.Random, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    ensure_private(dir)?
+    let lock = take_lock(dir)?
+    defer std.sys.Fs.close_quiet(move lock)
+    let manifest = read_manifest(dir)
+    let known = manifest.entries.remove(name).is_some()
+    let removed = (try std.sys.Fs.remove("$dir/$name")).is_ok()
+    remove_leftovers(dir, name, manifest)
+    write_manifest(dir, manifest)?
+    known || removed
+}
+
+priv fn remove_leftovers(dir: str, name: str, manifest: Manifest) needs { std.sys.Fs, std.sys.Stdio } {
+    for file in leftovers(name, files_in(dir), manifest.entries.keys()) {
+        if (try std.sys.Fs.lstat("$dir/$file")) is .Ok(found) && found.kind == .Dir { continue }
+        std.sys.Fs.remove("$dir/$file") catch { e => std.sys.Stdio.eprintln("$TOOL: cannot remove the old copy $dir/$file: ${e.kind.message()}") }
+    }
+}
+
+/// Creates `dir` if needed and refuses one that somebody else could put commands in.
+priv fn ensure_private(dir: str) needs { std.os.Libc, std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.make_dir_all(dir) catch { e => fail kit.failed("cannot create DEV_BIN $dir: ${e.kind.message()}") }
+    let found = std.sys.Fs.lstat(dir) catch { e => fail kit.failed("cannot read DEV_BIN $dir: ${e.kind.message()}") }
+    if found.kind != .Dir { fail kit.failed("DEV_BIN $dir must be a directory, not a symlink") }
+    let opened = std.sys.Fs.open(dir, .ReadNonBlockNoFollow) catch { e => fail kit.failed("cannot read DEV_BIN $dir: ${e.kind.message()}") }
+    defer std.sys.Fs.close_quiet(move opened)
+    let status = opened.fstat() catch { e => fail kit.failed("cannot read DEV_BIN $dir: ${e.message()}") }
+    if std.os.current_euid() != .Some(std.sys.stat_uid(status)) { fail kit.failed("DEV_BIN $dir must belong to this user") }
+    if found.mode & 0o022 != 0 { fail kit.failed("DEV_BIN $dir must not be writable by group or others") }
+}
+
+priv fn open_source(source: str) -> std.os.Fd needs { std.sys.Fs } fails { kit.Failed } {
+    let found = std.sys.Fs.lstat(source) catch { e => fail kit.failed("cannot read $source: ${e.kind.message()}") }
+    if found.kind == .Symlink { fail kit.failed("$source is a symlink; pass the file it points to") }
+    if found.kind != .File { fail kit.failed("$source is not a regular file") }
+    let file = std.sys.Fs.open(source, .ReadNonBlockNoFollow) catch { e => fail kit.failed("cannot open $source: ${e.kind.message()}") }
+    errdefer std.sys.Fs.close_quiet(move file)
+    let opened = std.sys.Fs.stat_fd(file) catch { e => fail kit.failed("cannot read $source: ${e.kind.message()}") }
+    if opened.kind != .File { fail kit.failed("$source is not a regular file") }
+    if opened.len == 0 { fail kit.failed("$source is empty") }
+    if opened.len > MAX_SIZE { fail kit.failed("$source is larger than ${MAX_SIZE >> 20} MiB") }
+    file
+}
+
+/// The command that `name` would hide, looked up in the profiles, Home Manager's session path and
+/// the caller's PATH.
+priv fn shadowed(name: str, dir: str) -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let home = std.sys.home_dir() ?? ""
+    let dirs: Vec<str> = ["/run/wrappers/bin", "$home/.nix-profile/bin", "$home/.local/state/nix/profile/bin"]
+    dirs.append_cloned(["/etc/profiles/per-user/${user_name()}/bin", "/nix/var/nix/profiles/default/bin", "/run/current-system/sw/bin"])
+    dirs.append_cloned((setting("DEV_BIN_SHADOW_PATH") ?? "").split(":"))
+    dirs.append_cloned((setting("PATH") ?? "").split(":"))
+    let own = std.sys.Fs.resolve(dir) ?? dir
+    for other in dirs {
+        if !std.path.is_abs(other) || (std.sys.Fs.resolve(other) ?? other) == own { continue }
+        let command = std.path.join(other, name)
+        if (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(command))) is .Ok(found) && found.kind == .File && found.mode & 0o111 != 0 {
+            return .Some(command)
+        }
+    }
+    .None
+}
+
+/// Waits for the lock that the sandboxes' broker takes too.
+priv fn take_lock(dir: str) -> std.os.Fd needs { std.sys.Clock, std.sys.Fs } fails { kit.Failed } {
+    let file = std.sys.Fs.open("$dir/$LOCK", .ReadCreate) catch { e => fail kit.failed("cannot open $dir/$LOCK: ${e.kind.message()}") }
+    errdefer std.sys.Fs.close_quiet(move file)
+    let deadline = std.sys.Clock.now() + LOCK_SECONDS * 1_000_000_000
+    while true {
+        std.sys.Fs.lock(file, .ExclusiveNonBlocking) catch {
+            std.sys.IoError { kind: .WouldBlock, .. } => {
+                if std.sys.Clock.now() >= deadline { fail kit.failed("another dev-bin install held the lock for two minutes; try again") }
+                std.sys.Clock.sleep(std.time.millis(20))
+                continue
+            },
+            std.sys.IoError { kind, .. } => fail kit.failed("cannot lock $dir/$LOCK: ${kind.message()}"),
+        }
+        break
+    }
+    file
+}
+
+/// Copies `file` beside its target and renames it into place, so nobody runs half a file.
+priv fn copy_into(file: std.os.Fd, dir: str, name: str) -> (str, u64) needs { std.sys.Fs, std.sys.Random } fails { kit.Failed } {
+    let temporary = temporary_path(dir, name)?
+    match try copy_all(file, temporary, "$dir/$name") {
+        .Ok(copied) => copied,
+        .Err(failure) => {
+            std.sys.Fs.remove(temporary) ?? ()
+            fail failure
+        },
+    }
+}
+
+priv fn copy_all(file: std.os.Fd, temporary: str, target: str) -> (str, u64) needs { std.sys.Fs } fails { kit.Failed } {
+    let copied = try { write_copy(file, temporary)? } catch {
+        std.sys.IoError { kind, path } => fail kit.failed("cannot copy to $temporary: ${if path.is_empty() { "" } else { "$path: " }}${kind.message()}"),
+        kit.Failed { kind, message, code } => fail kit.Failed { kind, message, code },
+    }
+    std.sys.Fs.rename(temporary, target) catch { e => fail kit.failed("cannot replace $target: ${e.kind.message()}") }
+    copied
+}
+
+priv fn write_copy(file: std.os.Fd, temporary: str) -> (str, u64) needs { std.sys.Fs } fails { kit.Failed, std.sys.IoError } {
+    let output = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(temporary), .CreateNew, 0o600)?
+    defer std.sys.Fs.close_quiet(move output)
+    let hash = std.crypto.Sha256.new()
+    let chunk = std.bytes.Bytes.new()
+    let size: u64 = 0
+    while true {
+        chunk.clear()
+        let count = std.sys.Fs.read_at(file, size, CHUNK, mut chunk)?
+        if count == 0 { break }
+        size += count
+        if size > MAX_SIZE { fail kit.failed("the source grew past ${MAX_SIZE >> 20} MiB while copying") }
+        hash.update(chunk)
+        std.sys.Fs.write_all(output, chunk)?
+    }
+    if size == 0 { fail kit.failed("the source was emptied while copying") }
+    std.sys.set_file_mode(output, 0o755)?
+    std.sys.Fs.sync(output, .Stable)?
+    (std.enc.hex_str(hash.finish()), size)
+}
+
+/// The account's name, which the profile directory and the record use.
+priv fn user_name() -> str needs { std.sys.Env, std.sys.Fs } {
+    let uid = std.os.current_euid()
+    for line in (std.sys.Fs.read_text("/etc/passwd") ?? "").lines() {
+        let fields = line.split(":")
+        if fields.len() > 2 && uid.is_some() && fields[2] == "${uid ?? 0}" { return fields[0].clone() }
+    }
+    setting("USER") ?? "unknown"
+}
+
+/// The time as JavaScript writes it, which is what the broker records.
+fn iso_time(at: std.time.Timestamp) -> str {
+    let text = std.time.format_rfc3339(std.time.Timestamp { ns: at.ns / 1_000_000_000 * 1_000_000_000 })
+    let whole = "${text[0..text.len() - 1]}."
+    std.text.push_u64_pad_start(mut whole, (at.ns / 1_000_000 % 1000).to_u64(), 3, std.text.Char('0'))
+    "${whole}Z"
+}

@@ -175,7 +175,9 @@
             agent-fal-client = self'.packages.agent-fal.tests.unit;
             agent-colab = self'.packages.agent-colab.tests.colab;
             agent-colab-client = self'.packages.agent-colab.tests.unit;
-            dev-bin = self'.packages.dev-bin.tests.install;
+            dev-bin = self'.packages.dev-bin.tests.unit;
+            dev-bin-install = self'.packages.dev-bin.tests.install;
+            dev-bin-broker = self'.packages.dev-bin-broker.tests.broker;
             drive-writes = self'.packages.drive-writes.tests.drives;
             target-sweep = self'.packages.target-sweep.tests.sweep;
             target-sweep-unit = self'.packages.target-sweep.tests.unit;

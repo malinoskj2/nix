@@ -74,7 +74,7 @@ export function within(path: string, dirs: readonly string[]): boolean {
 }
 
 /** A single `dev-*` file name inside DEV_BIN, never a path. */
-export function existingName(raw: string): string {
+function existingName(raw: string): string {
   const name = raw.startsWith(PREFIX) ? raw : `${PREFIX}${raw}`;
   if (!NAME.test(name)) {
     throw new Refused(`invalid name ${JSON.stringify(name)}: use letters, digits, '.', '_', '+' and '-', starting with a letter or digit`);
@@ -398,36 +398,4 @@ async function removeLeftovers(dir: string, name: string, manifest: Manifest, te
     if (info !== undefined && !info.isDirectory()) await fs.unlink(join(dir, file));
   }
   return leftovers;
-}
-
-export async function remove(dir: string, raw: string, flock = "flock"): Promise<boolean> {
-  const name = existingName(raw);
-  await ensureDir(dir);
-  return withLock(dir, flock, async () => {
-    const manifest = await readManifest(dir);
-    const known = name in manifest.entries;
-    manifest.entries = Object.fromEntries(Object.entries(manifest.entries).filter(([key]) => key !== name));
-    const removed = await fs.unlink(join(dir, name)).then(() => true, () => false);
-    await removeLeftovers(dir, name, manifest);
-    await writeManifest(dir, manifest);
-    return known || removed;
-  });
-}
-
-export interface Listing {
-  readonly entries: readonly (Entry & { readonly state: "ok" | "missing" | "size-differs" })[];
-  readonly unmanaged: readonly string[];
-}
-
-export async function list(dir: string): Promise<Listing> {
-  const files = await fs.readdir(dir).catch(() => [] as string[]);
-  const manifest = await readManifest(dir);
-  const entries: Listing["entries"][number][] = [];
-  for (const entry of Object.values(manifest.entries).sort((a, b) => a.name.localeCompare(b.name))) {
-    const info = await fs.lstat(join(dir, entry.name)).catch(() => undefined);
-    const state = info === undefined ? "missing" as const : info.isFile() && info.size === entry.size ? "ok" as const : "size-differs" as const;
-    entries.push({ ...entry, state });
-  }
-  const unmanaged = files.filter((file) => !file.startsWith(".") && !(file in manifest.entries)).sort();
-  return { entries, unmanaged };
 }

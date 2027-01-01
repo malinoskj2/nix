@@ -1,0 +1,92 @@
+namespace devbin
+
+const MAX_DEPTH: u64 = 64
+const SMALL: u64 = 4096
+const MAX_PACKED_REFS: u64 = 16_777_216
+
+/// The Git checkout a binary came from.
+@derive(std.Json)
+pub struct Checkout {
+    pub worktree: str
+    pub repo: str
+    @std.Json(omit_empty, rename: "ref")
+    pub branch: Option<str> = .None
+    @std.Json(omit_empty)
+    pub commit: Option<str> = .None
+}
+
+/// The checkout to credit for `source`. A linked worktree builds into its main checkout's target
+/// directory, so the worktree the command ran in wins when both belong to one repository.
+fn provenance(source: str, here: str) -> Option<Checkout> needs { std.sys.Fs } {
+    let built = find_checkout(std.path.parent(source) ?? "/")
+    let ran = find_checkout(here)
+    if built is .Some(b) && ran is .Some(r) && b.repo == r.repo { ran } else { built }
+}
+
+/// Reads the checkout containing `start` from its files, never running Git in it.
+priv fn find_checkout(start: str) -> Option<Checkout> needs { std.sys.Fs } {
+    let .Ok(dir) = try std.sys.Fs.resolve(start) else { return .None }
+    for _ in 0..MAX_DEPTH {
+        let dot_git = std.path.join(dir, ".git")
+        if (try std.sys.Fs.lstat(dot_git)) is .Ok(found) && (found.kind == .Dir || found.kind == .File) {
+            let .Some(gitdir) = gitdir_of(dir, dot_git, found.kind == .File) else { return .None }
+            return read_checkout(dir, gitdir)
+        }
+        let .Ok(parent) = try std.path.parent(dir) else { return .None }
+        if parent == dir { return .None }
+        dir = parent
+    }
+    .None
+}
+
+priv fn gitdir_of(worktree: str, dot_git: str, linked: bool) -> Option<str> needs { std.sys.Fs } {
+    if !linked { return real(dot_git) }
+    for line in (read_small(dot_git, SMALL) ?? "").lines() {
+        if (try std.text.strip_prefix(line, "gitdir: ")) is .Ok(target) { return real(std.path.join(worktree, target.trim())) }
+    }
+    .None
+}
+
+priv fn read_checkout(worktree: str, gitdir: str) -> Option<Checkout> needs { std.sys.Fs } {
+    let shared = (read_small("$gitdir/commondir", SMALL) ?? "").trim()
+    let common = if shared.is_empty() { gitdir.clone() } else { real(std.path.join(gitdir, shared)) ?? "" }
+    if common.is_empty() { return .None }
+    let repo = if (std.path.file_name(common) ?? common) == ".git" { std.path.parent(common) ?? common } else { common.clone() }
+    let head = (read_small("$gitdir/HEAD", SMALL) ?? "").trim()
+    let found = Checkout { worktree: worktree.clone(), repo }
+    if is_sha(head) {
+        found.commit = .Some(head)
+    } else if (try std.text.strip_prefix(head, "ref: ")) is .Ok(branch) && !branch.contains(" ") {
+        found.commit = resolve_ref(gitdir, common, branch)
+        found.branch = .Some(branch)
+    }
+    .Some(found)
+}
+
+priv fn resolve_ref(gitdir: str, common: str, branch: str) -> Option<str> needs { std.sys.Fs } {
+    if !branch.starts_with("refs/") || branch.split("/").contains("..") { return .None }
+    for base in [gitdir.clone(), common.clone()] {
+        let sha = (read_small("$base/$branch", SMALL) ?? "").trim()
+        if is_sha(sha) { return .Some(sha) }
+    }
+    for line in (read_small("$common/packed-refs", MAX_PACKED_REFS) ?? "").lines() {
+        let words = line.split(" ")
+        if words.len() == 2 && words[1] == branch && is_sha(words[0]) { return .Some(words[0].clone()) }
+    }
+    .None
+}
+
+priv fn real(path: str) -> Option<str> needs { std.sys.Fs } { (try std.sys.Fs.resolve(path)).ok() }
+
+priv fn read_small(path: str, limit: u64) -> Option<str> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(path, limit) else { return .None }
+    .Some(std.text.from_utf8_lossy(bytes))
+}
+
+priv fn is_sha(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    text.len() == 40 || text.len() == 64
+}
