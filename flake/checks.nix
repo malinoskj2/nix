@@ -155,6 +155,7 @@
             agent-github = self'.packages.agent-github.tests.github;
             agent-github-push = self'.packages.agent-github.tests.push;
             agent-mail = self'.packages.agent-mail.tests.mail;
+            agent-mail-client = self'.packages.agent-mail.tests.unit;
             media-inspect = self'.packages.media-inspect.tests.redaction;
             reddit-answers = self'.packages.reddit-answers.tests.cli;
             reddit-read = self'.packages.reddit-read.tests.read;
