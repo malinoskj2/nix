@@ -23,8 +23,8 @@ For repeated Node checks in a trusted checkout, use `NODE_COMPILE_CACHE="$XDG_RU
 `tiktok-search` collects TikTok video links and metadata through Chromium, with
 local date and popularity filters. It runs only when invoked; use the
 `tiktok-search` skill for limits, browser-session requirements and coverage.
-`reddit-answers` asks Reddit Answers, Reddit's AI search, signed out over plain
-HTTP and prints the answer with its cited threads; use the `reddit-answers` skill.
+`reddit-read` reads subreddit listings and posts with comments, and
+`reddit-answers` asks Reddit's AI search, both signed out; use the `reddit` skill.
 `h1-reports` lists, fetches and exports publicly disclosed HackerOne Hacktivity
 reports to Markdown; use the `h1-reports` skill.
 `last30days` provides YouTube research and optional paid TikTok search;

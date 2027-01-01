@@ -157,6 +157,7 @@
             agent-mail = self'.packages.agent-mail.tests.mail;
             media-inspect = self'.packages.media-inspect.tests.redaction;
             reddit-answers = self'.packages.reddit-answers.tests.cli;
+            reddit-read = self'.packages.reddit-read.tests.read;
             h1-reports = self'.packages.h1-reports.tests.unit;
             venice-e2ee = self'.packages.venice-e2ee.tests.unit;
             web-mcp = self'.packages.web-mcp.tests.lifecycle;

@@ -31,6 +31,7 @@
     last30days
     media-transcribe
     reddit-answers
+    reddit-read
     tiktok-search
     vulkan-tools
     yt-dlp

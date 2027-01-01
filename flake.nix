@@ -205,6 +205,7 @@
           "re-toolkit"
           "rea"
           "reddit-answers"
+          "reddit-read"
           "repo-land"
           "rust-lints"
           "sbox-tools"

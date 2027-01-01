@@ -825,6 +825,9 @@ Treat a bump as a hardware change and test it on the device.
   connects to pages directly, ignoring the egress proxy, so JavaScript scrapes
   need the direct route: in a sandbox without one, only plain HTTP scrapes and
   search, which SearXNG sends through the proxy, work.
+  [`pkgs/reddit-read/`](../pkgs/reddit-read) also starts `firecrawl-local serve`
+  for one call when Reddit refuses its direct request, and reads `rawHtml` from
+  `/v2/scrape`; run its `read` test after an update.
 
 ## Background game FPS limiting
 

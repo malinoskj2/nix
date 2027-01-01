@@ -86,6 +86,7 @@
   ktx-tools,
   last30days,
   reddit-answers,
+  reddit-read,
   tiktok-search,
   less,
   lib,
@@ -855,6 +856,7 @@ let
       qwen-prompt
       re-toolkit
       reddit-answers
+      reddit-read
       sandboxSteam
       sandboxSteamGame
       sbox-tools

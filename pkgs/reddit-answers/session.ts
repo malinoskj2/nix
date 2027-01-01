@@ -13,6 +13,11 @@ export type ErrorKind =
   | "network"
   | "timeout";
 
+export interface Page {
+  readonly url: string;
+  readonly html: string;
+}
+
 interface Request {
   readonly method?: "GET" | "POST";
   readonly headers: Readonly<Record<string, string>>;
@@ -21,10 +26,12 @@ interface Request {
 
 export class AnswersError extends Error {
   readonly kind: ErrorKind;
+  readonly status: number | null;
 
-  constructor(kind: ErrorKind, message: string) {
+  constructor(kind: ErrorKind, message: string, status: number | null = null) {
     super(message);
     this.kind = kind;
+    this.status = status;
   }
 }
 
@@ -53,6 +60,7 @@ const supportedFeatures = [
   "ra:subreddit_sources",
   "ra:subreddit_source",
 ];
+const captcha = /g-recaptcha|prove your humanity/iu;
 const maxRedirects = 3;
 const challengeSolution = /\(\s*async\s+e\s*=>\s*e\s*\+\s*e\s*\)\s*\(\s*"([0-9a-f]{8,128})"\s*\)/u;
 
@@ -79,9 +87,9 @@ export function solveChallenge(html: string, page: string): URL | null {
 }
 
 function statusError(status: number, what: string): AnswersError {
-  if (status === 401 || status === 403) return new AnswersError("blocked", `${what} was refused with HTTP ${status}`);
-  if (status === 429) return new AnswersError("rate_limited", `${what} was rate limited (HTTP 429)`);
-  return new AnswersError("changed", `${what} returned unexpected HTTP ${status}`);
+  if (status === 401 || status === 403) return new AnswersError("blocked", `${what} was refused with HTTP ${status}`, status);
+  if (status === 429) return new AnswersError("rate_limited", `${what} was rate limited (HTTP 429)`, status);
+  return new AnswersError("changed", `${what} returned unexpected HTTP ${status}`, status);
 }
 
 function transportError(error: unknown, what: string): AnswersError {
@@ -139,6 +147,10 @@ export class Session {
   }
 
   async #request(url: string, init: Request, what: string): Promise<Response> {
+    return (await this.#follow(url, init, what)).response;
+  }
+
+  async #follow(url: string, init: Request, what: string): Promise<{ response: Response; url: string }> {
     let target = url;
     for (let hop = 0; hop <= maxRedirects; hop++) {
       let response: Response;
@@ -155,7 +167,7 @@ export class Session {
       }
       if (new URL(target).origin === origin) this.#store(response);
       const location = response.headers.get("location");
-      if (response.status < 300 || response.status >= 400 || location === null) return response;
+      if (response.status < 300 || response.status >= 400 || location === null) return { response, url: target };
       await response.body?.cancel();
       const next = new URL(location, target);
       if (next.origin !== origin || (init.method ?? "GET") !== "GET") {
@@ -166,18 +178,28 @@ export class Session {
     throw new AnswersError("changed", `${what} redirected too many times`);
   }
 
-  async #page(url: string, what: string): Promise<{ response: Response; html: string }> {
-    const response = await this.#request(
-      url,
-      { headers: { accept: "text/html", cookie: this.#cookieHeader() } },
-      what,
-    );
+  async #page(target: string, what: string, form?: URLSearchParams): Promise<Page> {
+    const headers = { accept: "text/html", cookie: this.#cookieHeader() };
+    const init: Request =
+      form === undefined
+        ? { headers }
+        : {
+            method: "POST",
+            headers: {
+              ...headers,
+              "content-type": "application/x-www-form-urlencoded",
+              origin,
+              referer: `${origin}/`,
+            },
+            body: form.toString(),
+          };
+    const { response, url } = await this.#follow(target, init, what);
     if (!response.ok) {
       await response.body?.cancel();
       throw statusError(response.status, what);
     }
     try {
-      return { response, html: await response.text() };
+      return { url, html: await response.text() };
     } catch (error) {
       throw transportError(error, what);
     }
@@ -189,7 +211,7 @@ export class Session {
     const solved = solveChallenge(html, page);
     if (solved !== null) ({ html } = await this.#page(solved.href, "Answering Reddit's JS challenge"));
     if (this.#cookies.has("csrf_token")) return;
-    if (/g-recaptcha|prove your humanity/iu.test(html)) {
+    if (captcha.test(html)) {
       throw new AnswersError("challenge", "Reddit served a CAPTCHA instead of the page");
     }
     throw new AnswersError(
@@ -198,6 +220,24 @@ export class Session {
         ? "Reddit's anonymous session bootstrap changed (no JS challenge or csrf_token cookie)"
         : "Reddit did not accept the JS challenge solution",
     );
+  }
+
+  async page(path: string, what: string): Promise<Page> {
+    return this.#content(path, what);
+  }
+
+  async partial(path: string, cursor: string, what: string): Promise<Page> {
+    return this.#content(path, what, new URLSearchParams({ cursor, csrf_token: this.#cookies.get("csrf_token") ?? "" }));
+  }
+
+  async #content(path: string, what: string, form?: URLSearchParams): Promise<Page> {
+    const target = new URL(path, origin);
+    if (target.origin !== origin) throw new AnswersError("changed", `${what} pointed outside reddit.com`);
+    const page = await this.#page(target.href, what, form);
+    if (!page.html.includes("<shreddit-") && (captcha.test(page.html) || solveChallenge(page.html, page.url) !== null)) {
+      throw new AnswersError("challenge", `${what} was answered with another bot check`);
+    }
+    return page;
   }
 
   async token(): Promise<void> {

@@ -150,7 +150,7 @@ export function renderDocument(document: unknown): RenderedAnswer {
   return { text, citations: renderer.citations };
 }
 
-function decodeEntities(value: string): string {
+export function decodeEntities(value: string): string {
   return value.replaceAll(/&(#x[0-9a-f]+|#\d+|quot|amp|apos|lt|gt);/giu, (_, entity: string) => {
     const lower = entity.toLowerCase();
     if (lower.startsWith("#x")) return String.fromCodePoint(Number.parseInt(lower.slice(2), 16));
