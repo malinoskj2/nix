@@ -56,6 +56,14 @@ test "a failure exits 1 and names the tool" {
     assert failed.stderr == "greet: nobody is here; name somebody\n"
 }
 
+test "a program can answer with its own exit code" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.push_arg("ana")
+        assert kit.run_for_code<Args>("greet") { args => if args.name == "ana" { .Ok(3) } else { .Ok(0) } } == 3
+        assert std.sys.Stdio.Capture.stderr_text()? == ""
+    }
+}
+
 test "a refused command line exits 2 and points at help" {
     let refusals: Vec<Vec<str>> = [["ana", "--nope"], ["ana", "bob"], ["1"], []]
     for words in refusals {

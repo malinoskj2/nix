@@ -59,6 +59,7 @@ in [`pkgs/cli/blood-kit`](../pkgs/cli/blood-kit), adds what the standard needs:
 | Call | Use |
 | --- | --- |
 | `kit.run<Args>(name) { args => try work(args) }` | Parses, runs, reports and picks the exit code |
+| `kit.run_for_code<Args>(name) { args => try work(args) }` | The same when `work` answers the exit code itself |
 | `fail kit.failed(message)`, `fail kit.usage(message)` | Stop with exit 1 or 2 |
 | `kit.print(text)`, `kit.print_json(value)` | Write data to stdout |
 | `kit.capture(argv, seconds)` | Run a program and take its output, with a time limit |
@@ -69,9 +70,12 @@ in [`pkgs/cli/blood-kit`](../pkgs/cli/blood-kit), adds what the standard needs:
 Only the top-level help shows `after_help`, so put an example for each subcommand
 there.
 
+Code that only some tools share goes in a library of its own, built with
+`blood-kit.buildLibrary`. A tool names it in `libraries` and in its `deps`.
+
 `pkgs/workspace.blood` joins the tools for work outside Nix. In a tool's folder,
 run `blood test`, `blood lint` and `blood build -o /tmp/tool`. Nix gives each tool
-only its own folder and `kit`, so a change to one tool never rebuilds another:
+only its own folder, its `libraries` and `kit`, so a change to one tool never rebuilds another:
 
 ```sh
 nix build '.#game-latency-check'
