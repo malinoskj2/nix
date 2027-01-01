@@ -12,7 +12,6 @@ import { human } from './transfer.ts'
 
 export const ssdRetirements = new Map<string, string>([
   ['vecshape', 'models--wushuang98--VecShape'],
-  ['direct3d-v3-1.1', 'models--wushuang98--Direct3D-V3-1.1'],
   ['hunyuan3d-2', 'models--tencent--Hunyuan3D-2'],
   ['hunyuan3d-2mv', 'models--tencent--Hunyuan3D-2mv'],
   ['dory-1.0-4b', 'models--nvidia--NVIDIA-Nemotron-Labs-Dory1.0-4B-BF16'],

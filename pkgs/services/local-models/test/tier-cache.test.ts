@@ -151,8 +151,8 @@ test('SSD retirement waits for the last VecShape consumer and limits geometry cl
   assert.equal(await retireSSD(f.root, active, 'preview', log, mount), false)
   assert.match(messages.join('\n'), /deploy the catalog/u)
 
-  const retired = ['wushuang98--VecShape', 'wushuang98--Direct3D-V3-1.1', 'tencent--Hunyuan3D-2', 'tencent--Hunyuan3D-2mv']
-  for (const repo of [...retired, 'microsoft--TRELLIS.2-4B']) {
+  const retired = ['wushuang98--VecShape', 'tencent--Hunyuan3D-2', 'tencent--Hunyuan3D-2mv']
+  for (const repo of [...retired, 'wushuang98--Direct3D-V3-1.1', 'microsoft--TRELLIS.2-4B']) {
     const path = join('huggingface', `models--${repo}`, 'snapshots', revision, 'weights.bin')
     await write(join(stores.install, path), model)
     await write(join(stores.media, path), model)

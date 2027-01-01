@@ -315,7 +315,7 @@ covers canonical storage and views. Inventory SSD copies and generated
 Strata packs separately before a maintenance window.
 
 On home, `local-models retire-ssd` previews SSD cleanup for VecShape,
-Direct3D-V3 1.1, Hunyuan3D-2 and 2mv, Dory 1.0, Wan 2.1 FLF2V, both
+Hunyuan3D-2 and 2mv, Dory 1.0, Wan 2.1 FLF2V, both
 Qwen3.8 27B GGUFs, VFIMamba, EMA-VFI, and GMFSS. Once the updated
 catalog is deployed, stop any direct consumers of the retired files and
 run `node pkgs/services/local-models/archive-retired-models.mjs --preview` from
