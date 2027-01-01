@@ -1,0 +1,31 @@
+namespace guard
+
+const TOOL: str = "git-repo-guard"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Check that a repository's own Git state runs nothing.\n\nIt passes when <repository>/.git is a directory without a commondir redirect, its config sets only allowlisted keys (no include, extension, hook, filter, helper, program or command), its remotes and submodules use https, ssh or scp-style URLs, submodules set only url and a boolean active, and its hooks directory holds only the *.sample files git init writes. The same holds for every directory under .git/modules, and for the git directory of every submodule an index records, nested submodules included: those may also set core.worktree, inside the repository. No git directory borrows objects through alternates. A submodule's .git file must point into .git/modules, no symlink may lead to a submodule, and nothing under .git/modules is a symlink. The config is parsed, never evaluated.\n\nEach problem is printed on a line of its own. Whatever can't be read counts as a problem.",
+    after_help: "Exit codes:\n  0 the repository runs nothing, 1 it has a problem or can't be read, 2 refused command line\n\nExample:\n  git-repo-guard ~/nix",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "REPOSITORY", help: "The repository to check")
+    repository: str
+}
+
+pub fn main() -> u8 needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    kit.run_for_code<Args>(TOOL) { args => try check(args.repository) }
+}
+
+fn check(repository: str) -> u8
+    needs { std.os.Libc, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let root = std.sys.Fs.resolve(repository) catch { e => fail cannot_scan(repository, e.kind.message()) }
+    let guard = Guard { root, path: std.sys.Env.var("PATH") ?? "" }
+    guard.repository(repository)?
+    for problem in guard.problems { std.sys.Stdio.eprintln("$TOOL: $problem") }
+    if guard.problems.is_empty() { 0 } else { 1 }
+}
+
+/// A traversal that fails must never read as an empty, safe directory.
+fn cannot_scan(what: str, why: str) -> kit.Failed { kit.failed("cannot scan $what: $why") }

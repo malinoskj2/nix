@@ -477,6 +477,7 @@
             agent-sandbox-claude-login = self'.packages.agent-sandbox.claudeLoginTests;
             agent-sandbox-preview-ports = self'.packages.agent-sandbox.previewPortsTests;
             git-repo-guard = self'.packages.git-repo-guard.tests.guard;
+            git-repo-guard-unit = self'.packages.git-repo-guard.tests.unit;
             safe-git = self'.packages.safe-git.tests.safe-git;
             nix-land = self'.packages.nix-land.tests.landing;
             host-check-mapping =
