@@ -7,6 +7,7 @@ const commands = ['init', 'batch', 'inline', 'add', 'mark', 'edit', 'remove', 's
   'review-submit', 'review-result', 'review-access', '_run', 'review-ticket', 'review-notify', 'link', 'feedback-result',
   'feedback-notify', 'audit', '_orca'] as const;
 type Command = typeof commands[number];
+const shown = commands.filter(command => !command.startsWith('_'));
 type Scope = 'main' | Command;
 type Option = 'caption' | 'note' | 'ask' | 'section' | Status | 'dir' | 'title' | 'section-note' | 'all' | 'local' | 'port' | 'bind' | 'url' | 'discover'
   | 'generation' | 'model' | 'prompt' | 'seed' | 'gallery' | 'archive' | 'first';
@@ -114,8 +115,8 @@ function optionUsage(scope: Scope, options: readonly OptionSpec[]): string[] {
 
 function positionalHelp(scope: Scope): HelpPage['positionals'] {
   if (scope === 'main') {
-    const label = `{${commands.join(',')}}`;
-    const rows = commands.flatMap(command => {
+    const label = `{${shown.join(',')}}`;
+    const rows = shown.flatMap(command => {
       const text = specs[command].summary;
       return text === undefined ? [] : [{ label: command, text, nested: true }];
     });
@@ -307,7 +308,7 @@ export function parseArguments(args: string[]): { kind: 'help'; text: string } |
     const name = tokens.shift();
     if (name === undefined) throw new UsageError('main', 'the following arguments are required: command');
     const command = commands.find(value => value === name);
-    if (!command) throw new UsageError('main', `argument command: invalid choice: ${repr(name)} (choose from ${commands.map(repr).join(', ')})`);
+    if (!command) throw new UsageError('main', `argument command: invalid choice: ${repr(name)} (choose from ${shown.map(repr).join(', ')})`);
     const { extra, ...parsed } = collect(command, tokens);
     const unrecognized = [...root.extra, ...extra];
     if (unrecognized.length) throw new UsageError('main', `unrecognized arguments: ${unrecognized.join(' ')}`);

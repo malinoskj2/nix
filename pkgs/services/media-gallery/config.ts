@@ -33,7 +33,7 @@ export const config = {
   template: process.env['MEDIA_GALLERY_TEMPLATE'] ?? join(import.meta.dirname, 'gallery.html'),
   fonts: process.env['MEDIA_GALLERY_FONTS'] ?? join(import.meta.dirname, 'fonts'),
   mimeTypes: process.env['MEDIA_GALLERY_MIME_TYPES'],
-  serverVersion: process.env['MEDIA_GALLERY_SERVER_VERSION'] ?? 'media-gallery Python/3.13.17',
+  serverVersion: 'media-gallery',
   columns: columns(),
   previewPortList: process.env['AGENT_PREVIEW_PORTS'] ?? '',
   previewUrl: (port: number): string | undefined => nonEmpty(process.env[`AGENT_PREVIEW_URL_${port}`]),

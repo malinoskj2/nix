@@ -53,7 +53,6 @@ let
     text = builtins.readFile ./hub-jail.sh;
   };
   mimeTypes = "${mailcap}/etc/mime.types";
-  serverVersion = "media-gallery Python/3.13.17";
 in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "media-gallery";
@@ -87,7 +86,6 @@ stdenvNoCC.mkDerivation (finalAttrs: {
       cp -r ${./tests} tests
       export PATH="${runtimePath}:$PATH"
       export MEDIA_GALLERY_MIME_TYPES=${mimeTypes}
-      export MEDIA_GALLERY_SERVER_VERSION=${lib.escapeShellArg serverVersion}
       node --test tests/*.test.ts
       runHook postCheck
     '';
@@ -111,7 +109,6 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     makeWrapper ${lib.getExe nodejs_24} $out/bin/media-gallery \
       --add-flags $out/lib/media-gallery/cli.ts \
       --set MEDIA_GALLERY_MIME_TYPES ${mimeTypes} \
-      --set MEDIA_GALLERY_SERVER_VERSION ${lib.escapeShellArg serverVersion} \
       --prefix PATH : ${runtimePath}
     makeWrapper ${lib.getExe hubJail} $out/bin/media-gallery-hub --prefix PATH : $out/bin
     runHook postInstall
