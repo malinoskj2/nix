@@ -12,8 +12,9 @@ Tools in another language stay in it until they are ported.
   programs for anything secret or encrypted.
 - Its ownership checker still accepts some unsafe programs, so a passing build
   doesn't prove memory safety.
-- `pkgs.blood` is x86_64 Linux only, so a tool that `mac-vm` or `pi` installs
-  can't move to Blood yet.
+- `pkgs.blood` is the official x86_64 and arm64 Linux release, so tools that
+  `mac-vm` or `pi` installs can be written in it. `home` can't run the arm64
+  one: `checks.aarch64-linux` tests it on `mac-vm` or GitHub's arm64 runner.
 - If Blood can't do something a tool needs, leave the tool as it is and report it.
 
 ## Standard
@@ -79,7 +80,8 @@ nix build '.#game-latency-check.tests.unit'
 ```
 
 `tests.unit` runs the tool's tests and lints, then checks help, refused options,
-exit codes and JSON errors on the built program. Add it to `flake/checks.nix`.
+exit codes and JSON errors on the built program. Add it to `flake/checks.nix`,
+for both systems if `mac-vm` or `pi` installs the tool.
 
 Blood moves only when someone moves it ([updating.md](updating.md)). Build every
 Blood tool's tests when you do.

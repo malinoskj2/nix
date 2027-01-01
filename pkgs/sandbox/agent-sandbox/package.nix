@@ -701,6 +701,7 @@ let
       betterleaks-push-gate.betterleaks
       betterleaks-push-gate.gh
       betterleaks-push-gate.git
+      blood
       btop
       cargo
       cargo-audit
@@ -845,7 +846,6 @@ let
     ++ lib.optionals full [
       antigravity-cli
       blender'
-      blood
       frame-interpolation
       game-stream
       gflow-cli

@@ -9,6 +9,12 @@
 }:
 let
   inherit (lib.importJSON ./source.json) version sha256;
+  archives = {
+    aarch64-linux = "linux-arm64";
+    x86_64-linux = "linux-x86_64";
+  };
+  inherit (stdenv.hostPlatform) system;
+  archive = archives.${system} or (throw "blood has no release for ${system}");
   cc = clang.override { inherit (llvmPackages) bintools; };
 in
 stdenv.mkDerivation (finalAttrs: {
@@ -16,8 +22,8 @@ stdenv.mkDerivation (finalAttrs: {
   inherit version;
 
   src = fetchurl {
-    url = "https://github.com/anomalyco/blood/releases/download/v${version}/blood-${version}-linux-x86_64.tar.gz";
-    inherit sha256;
+    url = "https://github.com/anomalyco/blood/releases/download/v${version}/blood-${version}-${archive}.tar.gz";
+    sha256 = sha256.${system};
   };
   sourceRoot = ".";
 
@@ -67,7 +73,7 @@ stdenv.mkDerivation (finalAttrs: {
     description = "Compiler and tooling for the Blood programming language";
     homepage = "https://blood-lang.org";
     license = lib.licenses.mit;
-    platforms = [ "x86_64-linux" ];
+    platforms = lib.attrNames archives;
     sourceProvenance = [ lib.sourceTypes.binaryNativeCode ];
     mainProgram = "blood";
   };

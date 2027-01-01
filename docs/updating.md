@@ -512,13 +512,15 @@ Treat a bump as a hardware change and test it on the device.
   up. Orca reads agy's hook payloads and transcripts, so check that an agy
   session in a sandbox shows working and done in Orca's sidebar and resumes
   in a sandbox after Orca restarts.
-- **Blood.** [`pkgs/vendor/blood/`](../pkgs/vendor/blood) installs the official x86_64 Linux
-  release that `source.json` names, with its precompiled `std`, and points it at
-  Clang with LLD. Releases come almost daily and break code, so move it only when
-  a project needs to: `pkgs/vendor/blood/update.sh [VERSION]` takes the digest from the
-  release's `SHA256SUMS.txt`, then builds the package and
+- **Blood.** [`pkgs/vendor/blood/`](../pkgs/vendor/blood) installs the official x86_64
+  or arm64 Linux release that `source.json` names, with its precompiled `std`, and
+  points it at Clang with LLD. Releases come almost daily and break code, so move it only when
+  a project needs to: `pkgs/vendor/blood/update.sh [VERSION]` takes both digests from
+  the release's `SHA256SUMS.txt`, checks both archives against them, then builds the
+  package and
   `checks.x86_64-linux.blood`, which builds, tests and runs a program offline in
-  the Nix sandbox. Then build `checks.x86_64-linux.blood-kit` and each Blood tool's
+  the Nix sandbox. The same checks exist for `aarch64-linux` and need an arm64
+  machine. Then build `checks.x86_64-linux.blood-kit` and each Blood tool's
   tests ([command-line-tools.md](command-line-tools.md)). Blood's own packages lock
   to the compiler's version, so run `blood pkg update` in projects that use them.
   The wrapper sets
