@@ -38,7 +38,6 @@ in
     ../common/users/jesse/interactive.nix
 
     ./hardware-configuration.nix
-    ./backup.nix
     ./below.nix
     ./boot.nix
     ./firewall.nix

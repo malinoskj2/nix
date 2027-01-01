@@ -78,7 +78,6 @@ colab-job run --gpu L4 --limit 20 \
   time, so the machines' lines add up to more. It is for reading; the cap uses the saved state.
 - **Room.** Results stay 7 days (`resultDays`), or less when they pass 20 GiB together (`maxResultGiB`), oldest first.
   Code, inputs and large files have 10 GiB (`maxFileGiB`), and go 7 days after their last use or earlier when room is needed.
-  Nothing here is in the backup.
 
 ## What protects the login
 
