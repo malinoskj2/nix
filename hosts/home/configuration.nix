@@ -52,6 +52,7 @@ in
     ./nvidia.nix
     ./obs.nix
     ./scheduler.nix
+    ./sshd.nix
   ];
 
   # Every agent sandbox gets a bridge of its own. Docker's default pools hold about 30 networks
