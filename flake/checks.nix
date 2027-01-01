@@ -162,7 +162,7 @@
             agent-vault = self'.packages.agent-vault.tests.services;
             agent-vault-client = self'.packages.agent-vault.tests.unit;
             agent-mail-client = self'.packages.agent-mail.tests.unit;
-            media-inspect = self'.packages.media-inspect.tests.redaction;
+            media-inspect = self'.packages.media-inspect.tests.unit;
             reddit-answers = self'.packages.reddit-answers.tests.cli;
             reddit-read = self'.packages.reddit-read.tests.read;
             ai-usage = self'.packages.ai-usage.tests.responses;

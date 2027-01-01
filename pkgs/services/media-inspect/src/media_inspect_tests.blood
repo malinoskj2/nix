@@ -1,0 +1,82 @@
+namespace media_inspect
+
+const ID: str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+
+priv fn fake_docker(path: str, script: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o755)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, "#!/bin/sh\n$script")?
+}
+
+test "a snapshot holds states and counters, never Docker's words" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live } {
+        let root = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move root)?
+        let docker = root.join("docker")?
+        fake_docker(docker, r#"[ "$1 $2" = '--host unix:///run/docker.sock' ] && [ "$PATH$HOME" = /var/empty/var/empty ] || exit 2
+case $3 in
+  ps) printf '%s\tdemo\n--format\tbad\n%s\tbroken\n' aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb ;;
+  inspect) [ "$9" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ] || exit 1
+    printf 'running\thealthy\t1\t0\tfalse\n'; printf SECRET >&2 ;;
+  logs) [ "$4 $5 $6" = '--tail 100 --' ] || exit 2
+    [ "$7" = aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa ] || exit 1
+    printf 'WARN SECRET\n'; printf 'ERROR SECRET\n' >&2 ;;
+esac
+"#)?
+        publish(docker, root.path())?
+        let text = std.sys.Fs.read_text(root.join("status.json")?)?
+        assert text.ends_with(r#"Z","containers":[{"name":"demo","inspect":{"state":"running","health":"healthy","restarts":1,"exitCode":0,"oomKilled":false},"logs":{"lines":2,"warnings":1,"errors":1}},{"name":"broken","inspect":null,"logs":null}]}"#)
+        assert std.sys.Fs.list(root.path())?.len() == 2
+
+        let broken = root.join("broken")?
+        fake_docker(broken, "echo SECRET >&2; exit 1\n")?
+        let refused = try publish(broken, root.path())
+        assert refused is .Err(e) && e.message == "could not list containers"
+        assert std.sys.Fs.read_text(root.join("status.json")?)? == text
+    }
+}
+
+test "only container lines are listed" {
+    let listed = containers_in("$ID\tdemo\n$ID\t-x\nshort\tdemo\n\n$ID\ttwo\textra\n")
+    assert [c.name.clone() for c in listed] == ["demo", "two"]
+}
+
+test "a log level is read after a timestamp, a bracket or level=" {
+    let errors = ["ERROR x", "  fatal: y", "[error] z", "\u{a0}error", "level=error", "2027-01-01T10:00:00Z ERROR x", "2027-01-01T1\t[Fatal]"]
+    for line in errors { assert level_of(line) == .Error }
+    for line in ["warn", "WARNING: x", "level=warning msg"] { assert level_of(line) == .Warning }
+    let others = ["errors", "warned", "error_code", "an error", "[ error", "2027-01-01T error", "2027-01-01 error", "level=[error", ""]
+    for line in others { assert level_of(line) == .Other }
+}
+
+priv const SNAPSHOT: str = r#"{"capturedAt":"1970-01-01T00:16:40Z","containers":[{"name":"a","inspect":{"state":"running"},"logs":null},{"name":"b","inspect":null,"logs":{"lines":3}}]}"#
+
+test "ps and a container's parts come from the snapshot" {
+    let snapshot = std.json.Value.parse(SNAPSHOT)?
+    assert states(snapshot).encode() == r#"{"capturedAt":"1970-01-01T00:16:40Z","containers":[{"name":"a","state":"running"},{"name":"b","state":null}]}"#
+    assert summary_of(snapshot, "b", "logs")?.encode() == r#"{"capturedAt":"1970-01-01T00:16:40Z","name":"b","summary":{"lines":3}}"#
+    assert (try summary_of(snapshot, "a", "logs")) is .Err(e) && e.message.starts_with("summary unavailable")
+    assert (try summary_of(snapshot, "c", "logs")) is .Err(e) && e.message.starts_with("no such container 'c'")
+}
+
+priv fn refusal_at(seconds: u64) -> str needs { std.sys.Fs } {
+    provide { std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.seconds(seconds.to_i64()))
+        match try current_snapshot() {
+            .Ok(_) => "fresh",
+            .Err(e) => e.message.clone(),
+        }
+    }
+}
+
+test "a snapshot from the future or older than five minutes is refused" {
+    provide { std.sys.MemFs } {
+        assert (try read_snapshot()) is .Err(e) && e.message.starts_with("media snapshot is unavailable")
+        std.sys.Fs.make_dir_all("/mnt/media3/.media-inspect")?
+        std.sys.Fs.write("/mnt/media3/.media-inspect/status.json", std.bytes.of_str(SNAPSHOT))?
+        assert refusal_at(970) == "fresh"
+        assert refusal_at(1300) == "fresh"
+        assert refusal_at(969).contains("ahead of this clock")
+        assert refusal_at(1301).contains("older than five minutes")
+    }
+}

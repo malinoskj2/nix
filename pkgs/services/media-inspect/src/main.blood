@@ -1,0 +1,62 @@
+namespace media_inspect
+
+const TOOL: str = "media-inspect"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Read the container diagnostics that the media host publishes every minute.\n\nIt shows states and counters, never log text. Output is JSON with the time it was captured, and a snapshot older than five minutes is refused.",
+    after_help: "Examples:\n  media-inspect ps\n  media-inspect inspect sonarr\n  media-inspect logs sonarr",
+)
+pub enum Args {
+    @cli.Command(help: "List the newest 128 containers and their states")
+    Ps
+    @cli.Command(help: "Show a container's health, restarts, exit code and OOM status")
+    Inspect {
+        @cli.Command(positional: true, value_name: "CONTAINER_NAME", help: "A name from 'media-inspect ps'")
+        name: str
+    }
+    @cli.Command(help: "Count the warnings and errors in a container's last 100 log lines")
+    Logs {
+        @cli.Command(positional: true, value_name: "CONTAINER_NAME", help: "A name from 'media-inspect ps'")
+        name: str
+    }
+    @cli.Command(help: "Publish a snapshot; the media host's timer runs this")
+    Collect {
+        @cli.Command(positional: true, value_name: "DOCKER_PATH", help: "Absolute path of the docker command")
+        docker: str
+        @cli.Command(positional: true, value_name: "DIRECTORY", help: "Absolute path of the folder that gets status.json")
+        directory: str
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    kit.run<Args>(TOOL) { args => try act(args) }
+}
+
+fn act(args: Args) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    match args {
+        .Ps => kit.print_json(states(current_snapshot()?))?,
+        .Inspect { name } => kit.print_json(summary(name, "inspect")?)?,
+        .Logs { name } => kit.print_json(summary(name, "logs")?)?,
+        .Collect { docker, directory } => {
+            if !docker.starts_with("/") || !directory.starts_with("/") {
+                fail kit.usage("DOCKER_PATH and DIRECTORY must be absolute paths")
+            }
+            publish(docker, directory)?
+        },
+    }
+}
+
+fn summary(name: str, part: str) -> std.json.Value needs { std.sys.Clock, std.sys.Fs } fails { kit.Failed } {
+    if !is_container_name(name) { fail kit.usage("'$name' is not a container name; run 'media-inspect ps'") }
+    summary_of(current_snapshot()?, name, part)?
+}
+
+pub fn is_container_name(name: str) -> bool {
+    if name.len == 0 || name.len > 128 || !std.text.is_ascii_alnum(name.byte(0)) { return false }
+    for i in 0..name.len {
+        let b = name.byte(i)
+        if !std.text.is_ascii_alnum(b) && b != '_' && b != '.' && b != '-' { return false }
+    }
+    true
+}
