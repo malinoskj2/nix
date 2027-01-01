@@ -1425,7 +1425,7 @@ symlinkJoin {
           cp ${./prepare-orca-hooks.py} prepare-orca-hooks.py
           cp ${./test-agent-sandbox-exec.py} test-agent-sandbox-exec.py
           cp ${./test-prepare-orca-hooks.py} test-prepare-orca-hooks.py
-          SAFE_GIT_SCRIPT=${../../cli/safe-git/safe-git.sh} python3 -B test-agent-sandbox-exec.py -v
+          SAFE_GIT=${lib.getExe safe-git} python3 -B test-agent-sandbox-exec.py -v
           python3 -B test-prepare-orca-hooks.py -v
           touch $out
         '';

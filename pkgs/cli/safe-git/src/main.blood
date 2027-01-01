@@ -1,0 +1,77 @@
+namespace safegit
+
+const TOOL: str = "safe-git"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Run git in a checkout a sandbox can write, without letting the checkout choose any program git runs.\n\nA checkout is a main checkout, whose .git is a plain directory, or a linked worktree, whose .git is a regular file naming <main>/.git/worktrees/<name> with no symlink on the way.\n\nGit never reads the repository's config, config.worktree, hooks, info/attributes or modules: it runs against a private common directory whose config this tool writes, which links back only to the repository's objects, refs, logs, worktrees, shallow file and info/exclude. System config is off, global config is an empty private file, every GIT_* variable is cleared, replace refs and grafts are ignored, no protocol is allowed, and fsmonitor, hooks, the pager, the untracked cache and submodule recursion are off. A checkout whose index records a submodule is refused, since git would run inside it with its own config, and so is worktree remove without --force. Git reads a private copy of the index, so changes a command makes to the index are discarded.\n\nA FIFO or device where git expects a file would block git forever: the files this tool and git read first must be regular, and git is stopped after --timeout seconds for whatever else it opens. When it runs on a terminal, git stays in the terminal's foreground, so Ctrl-C stops it.",
+    after_help: "Exit codes:\n  Git's own, 1 when --get-config finds nothing, 2 refused command line, 128 when the checkout is refused or git times out\n\nExamples:\n  safe-git -C ~/orca/workspaces/app/task status --porcelain\n  safe-git --main ~/app --main-of ~/orca/workspaces/app/task\n  safe-git --get-config remote.origin.url -C ~/app",
+)
+pub struct Args {
+    @cli.Command(value_name: "CHECKOUT", help: "The main checkout that the checkout must belong to")
+    main: Option<str>
+    @cli.Command(short: "C", value_name: "DIR", help: "The checkout or a directory inside it, where git runs")
+    directory: Option<str>
+    @cli.Command(value_name: "DIR", conflicts: "directory bare respect_filemode get_config top_of git", help: "Print the main checkout's path, as the checkout's own .git pointer names it: a sandbox that writes both checkouts can make one name the other, so name a main checkout from records the host keeps")
+    main_of: Option<str>
+    @cli.Command(value_name: "DIR", conflicts: "main directory bare respect_filemode get_config git", help: "Print the top of the checkout holding the directory, found by looking for .git without reading anything")
+    top_of: Option<str>
+    @cli.Command(value_name: "KEY", require: "directory", conflicts: "git", help: "Print the values of one key from the repository's own config file, parsed without includes and never evaluated")
+    get_config: Option<str>
+    @cli.Command(help: "Run git without the work tree or index, for commands that only read objects and refs")
+    bare: bool
+    @cli.Command(help: "Honor the repository's core.filemode boolean; by default executable-bit changes stay visible even if the checkout asks to hide them")
+    respect_filemode: bool
+    @cli.Command(default: "300", value_name: "SECONDS", help: "Stop git after this many seconds")
+    timeout: u64
+    @cli.Command(positional: true, trailing_var_arg: true, allow_hyphen_values: true, value_name: "GIT_ARGUMENTS", help: "What to run, after git. Put -- before a first word that starts with --, such as --no-pager")
+    git: Vec<str>
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } {
+    kit.run_for_code<Args>(TOOL) { args => try run(args) }
+}
+
+fn run(args: Args) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    for word in std.os.args_bytes() {
+        if (try std.bytes.to_str(word)) is .Err(_) { fail kit.usage("an argument is not UTF-8") }
+    }
+    if args.timeout == 0 || args.timeout > 999999 { fail kit.usage("--timeout needs a number of seconds from 1 to 999999") }
+    if args.top_of is .Some(directory) {
+        kit.print("${find_top(start_of(directory)?, directory)?}\n")?
+        return 0
+    }
+    let named = if args.main_of.is_some() { args.main_of.clone() } else { args.directory.clone() }
+    let .Some(directory) = named else { fail kit.usage("name the checkout with -C, --main-of or --top-of") }
+    if args.main_of.is_none() && args.get_config.is_none() && args.git.is_empty() { fail kit.usage("give the git arguments to run") }
+    let checkout = locate(directory)?
+    if args.main is .Some(wanted) { checkout.must_belong_to(wanted)? }
+    if args.main_of.is_some() {
+        kit.print("${checkout.main}\n")?
+        return 0
+    }
+    if !forces_worktree_removal(args.git) { fail refused("worktree remove needs --force") }
+    in_private_directory(checkout, args)?
+}
+
+/// The checkout can't be trusted, or git didn't finish.
+fn refused(message: str) -> kit.Failed { kit.Failed { kind: "refused", message: message.clone(), code: 128 } }
+
+/// Without --force, worktree remove runs status inside the worktree it removes, which follows a
+/// gitlink into a submodule with its own config. Git also takes `--no-force` shortened.
+fn forces_worktree_removal(args: [str]) -> bool {
+    for i in 1..args.len() {
+        if args[i - 1] != "worktree" || args[i] != "remove" { continue }
+        let force = false
+        for arg in args[i + 1..args.len()] {
+            if arg == "--" { break }
+            if arg == "--force" || arg == "-f" { force = true }
+            if arg.starts_with("--no-f") { force = false }
+        }
+        if !force { return false }
+    }
+    true
+}

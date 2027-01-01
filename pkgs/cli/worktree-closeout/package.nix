@@ -63,7 +63,7 @@ writeShellApplication {
       ''
         ulimit -v 4194304
         node ${../../mcp/mcp-lazy/test.mjs} ${lib.getExe mcp-lazy}
-        TEST_BASH=${bash}/bin/bash node ${./test.mjs} ${./worktree-closeout.sh} ${./scan-proc.mjs} ${../safe-git/safe-git.sh} ${safe-git.plant} ${./check-workers.mjs} ${./archive.mjs} ${../item-close/item-close.sh} ${../item-close/retry.sh} ${lib.getExe mcp-lazy}
+        TEST_BASH=${bash}/bin/bash node ${./test.mjs} ${./worktree-closeout.sh} ${./scan-proc.mjs} ${lib.getExe safe-git} ${safe-git.plant} ${./check-workers.mjs} ${./archive.mjs} ${../item-close/item-close.sh} ${../item-close/retry.sh} ${lib.getExe mcp-lazy}
         touch "$out"
       '';
   meta.description = "Preserve a merged Orca worktree's .tmp and untracked files, then remove it";

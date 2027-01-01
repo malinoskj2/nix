@@ -479,6 +479,7 @@
             git-repo-guard = self'.packages.git-repo-guard.tests.guard;
             git-repo-guard-unit = self'.packages.git-repo-guard.tests.unit;
             safe-git = self'.packages.safe-git.tests.safe-git;
+            safe-git-unit = self'.packages.safe-git.tests.unit;
             nix-land = self'.packages.nix-land.tests.landing;
             host-check-mapping =
               let

@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -19,7 +20,7 @@ PREPARE_HOOKS = HERE / "prepare-orca-hooks.py"
 RESUME = HERE / "agent-sandbox-resume.sh"
 BOT_HOME = HERE / "agent-sandbox-bot-home.sh"
 TOHRU = "3001d2e5-f2ec-4efc-965d-7be4b9e99e02"
-SAFE_GIT = Path(os.environ.get("SAFE_GIT_SCRIPT", HERE.parent / "safe-git" / "safe-git.sh"))
+SAFE_GIT = os.environ.get("SAFE_GIT") or shutil.which("safe-git")
 
 
 def git_init(path):
@@ -37,7 +38,7 @@ class Harness(unittest.TestCase):
         self.bin = self.home / "bin"
         self.bin.mkdir()
         self.script("agent-sandbox-bot-home", f'exec bash "{BOT_HOME}"')
-        self.script("safe-git", f'SAFE_GIT_REAL="$(command -v git)" exec bash -euo pipefail "{SAFE_GIT}" "$@"')
+        self.script("safe-git", f'SAFE_GIT_REAL="$(command -v git)" exec "{SAFE_GIT}" "$@"')
         self.prepare_hooks = self.script(
             "agent-sandbox-prepare-orca-hooks", f'exec {shlex.join([sys.executable, str(PREPARE_HOOKS)])} "$@"'
         )

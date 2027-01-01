@@ -1,0 +1,6 @@
+Package {
+    name: "safe-git"
+    entry: "safegit.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+}

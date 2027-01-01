@@ -1,0 +1,30 @@
+namespace safegit
+
+test "worktree remove must be forced wherever it stands" {
+    assert forces_worktree_removal(["status"])
+    assert forces_worktree_removal(["worktree", "remove", "--force", "--", "/x"])
+    assert forces_worktree_removal(["-c", "a=b", "worktree", "remove", "-f", "/x"])
+    for refused in [
+        "worktree remove", "worktree remove /x", "worktree remove -- --force", "worktree remove --force --no-force /x",
+        "worktree remove -f --no-f /x", "-c a=b worktree remove /x",
+    ] { assert !forces_worktree_removal(refused.split(" ")) }
+}
+
+test "only a gitlink entry is a submodule" {
+    assert records_submodule(std.bytes.of_str("100644 a 0\ta\0160000 b 0\tsub\0"))
+    assert records_submodule(std.bytes.of_str("160000 b 0\tsub\0"))
+    assert !records_submodule(std.bytes.of_str("100644 a 0\tdir\n160000 x\0"))
+    assert !records_submodule(std.bytes.of_str("100644 a 0\ta\0160000"))
+    assert !records_submodule([])
+}
+
+test "the private config holds only what was checked" {
+    assert private_config(false, "", "") == "[core]\n\tbare = false\n\trepositoryformatversion = 0\n"
+    assert private_config(true, "sha256", "reftable")
+        == "[core]\n\tbare = true\n\trepositoryformatversion = 1\n[extensions]\n\tobjectformat = sha256\n\trefstorage = reftable\n"
+}
+
+test "a config key has only letters, digits, dots and dashes" {
+    for key in ["remote.origin.url", "core.bare", "a-1"] { assert is_config_key(key) }
+    for key in ["", "-x", ".x", "a b", "remote.a/b.url", "a\nb"] { assert !is_config_key(key) }
+}

@@ -12,7 +12,7 @@ import { fileURLToPath } from 'node:url'
 
 const script = resolve(process.argv[2] ?? fileURLToPath(new URL('./worktree-closeout.sh', import.meta.url)))
 const procScan = resolve(process.argv[3] ?? fileURLToPath(new URL('./scan-proc.mjs', import.meta.url)))
-const safeGit = resolve(process.argv[4] ?? fileURLToPath(new URL('../safe-git/safe-git.sh', import.meta.url)))
+const safeGit = resolve(process.argv[4] ?? 'safe-git')
 const plant = resolve(process.argv[5] ?? fileURLToPath(new URL('../safe-git/plant.sh', import.meta.url)))
 const workers = resolve(process.argv[6] ?? fileURLToPath(new URL('./check-workers.mjs', import.meta.url)))
 const archive = resolve(process.argv[7] ?? fileURLToPath(new URL('./archive.mjs', import.meta.url)))
@@ -296,7 +296,7 @@ printf '%s\\0' "$@" > "$FIXTURE/job"
     request = ['-euo', 'pipefail', itemClose, ...options, '42', '--landed', 'ctx_follow',
       rebase ? 'repo-land' : 'nix-land', expected, landed]
   }
-  executable('real-safe-git', `SAFE_GIT_REAL=${git} exec ${bash} -euo pipefail ${safeGit} "$@"\n`)
+  executable('real-safe-git', `SAFE_GIT_REAL=${git} exec ${safeGit} "$@"\n`)
   if (mode === 'hostile') {
     execFileSync(bash, ['-c', 'source "$1"; plant_hostile "$2" "$3" "$4"', '_', plant, main, work, join(dir, 'marker')])
   }
@@ -343,7 +343,7 @@ if [[ ( "$MODE" == race || "$MODE" == repair-error ) && " $* " == *" ls-files -z
   fi
 fi
 if [[ "$MODE" == interrupt-git && " $* " == *" worktree move "* ]]; then
-  SAFE_GIT_REAL="$FIXTURE/bin/sleepy-git" exec ${bash} -euo pipefail ${safeGit} "$@"
+  SAFE_GIT_REAL="$FIXTURE/bin/sleepy-git" exec ${safeGit} "$@"
 fi
 exec "$FIXTURE/bin/real-safe-git" "$@"
 `)
@@ -1064,7 +1064,7 @@ test('a worktree pointing at a git directory of its own is refused before git ru
   execFileSync(bash, ['-c', 'source "$1"; plant_gitdir "$2" "$3" "$4"', '_', plant, work, join(dir, 'rogue'), marker])
   const bin = join(dir, 'bin')
   mkdirSync(bin)
-  writeFileSync(join(bin, 'safe-git'), `#!${bash}\nSAFE_GIT_REAL=${git} exec ${bash} -euo pipefail ${safeGit} "$@"\n`, { mode: 0o755 })
+  writeFileSync(join(bin, 'safe-git'), `#!${bash}\nSAFE_GIT_REAL=${git} exec ${safeGit} "$@"\n`, { mode: 0o755 })
   writeFileSync(join(bin, 'orca-json'), `#!${bash}
 case "$1 $2" in
   'worktree show') jq -n --arg path ${JSON.stringify(work)} '{result:{worktree:{id:"fixture",repoId:"repo",path:$path,hostId:"local",address:{worktree:"identity:fixture"}}}}' ;;

@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2016
-# Usage: test.sh <safe-git script> <plant.sh>
+# Usage: test.sh <safe-git> <plant.sh>
 set -euo pipefail
-script=$1
+program=$1
 # shellcheck source=/dev/null
 source "$2"
 export SAFE_GIT_REAL
@@ -10,8 +10,8 @@ export HOME=${HOME:-$PWD}
 ulimit -v 4194304
 tmp=$(mktemp -d)
 trap 'rm -rf "$tmp"' EXIT
-safe_git() { bash -euo pipefail "$script" "$@"; }
-export script
+safe_git() { "$program" "$@"; }
+export program
 export -f safe_git
 fails=0
 check() {
@@ -254,6 +254,7 @@ for f in "$a3/index" "$tmp/m3/.git/packed-refs" "$tmp/m3/.git/info/exclude" "$tm
   [[ -e $f ]] || : >"$f"
   fifo_at "$f"
   check "a FIFO at ${f#"$tmp"/} is refused" refused safe_git -C "$tmp/w3" status --porcelain
+  check "the refusal of ${f#"$tmp"/} says why" bash -c '"$@" 2>&1 >/dev/null | grep -qE "is not a regular file|cannot read|is not a Git checkout"' _ bounded safe_git -C "$tmp/w3" status
   check "--main-of refuses a FIFO at ${f#"$tmp"/}" bash -c '[[ $1 == */config || $1 == */index || $1 == */packed-refs || $1 == */exclude ]] || refused safe_git --main-of "$2"' _ "$f" "$tmp/w3"
   unfifo "$f"
 done
@@ -271,7 +272,7 @@ check 'the stop names the timeout' grep -q 'timed out' <<<"$out"
     [[ ! -e $tmp/interrupted ]] || break
     sleep .05
   done
-} | timeout --kill-after=2 30 script -qec "trap : INT; bash -euo pipefail '$script' -C '$tmp/w3' status --porcelain; touch '$tmp/interrupted'" /dev/null >/dev/null 2>&1 || true
+} | timeout --kill-after=2 30 script -qec "trap : INT; '$program' -C '$tmp/w3' status --porcelain; touch '$tmp/interrupted'" /dev/null >/dev/null 2>&1 || true
 check 'Ctrl-C on a terminal stops git blocked on a FIFO' test -e "$tmp/interrupted"
 rm "$tmp/w3/.gitignore"
 cat >"$tmp/stubborn-git" <<STUBBORN
@@ -284,6 +285,38 @@ chmod +x "$tmp/stubborn-git"
 out=$(SAFE_GIT_REAL=$tmp/stubborn-git bounded safe_git --bare --timeout 1 -C "$tmp/w3" rev-parse HEAD 2>&1) && status=0 || status=$?
 check 'git that ignores the stop signal is killed and reported as timed out' test "$status" = 128
 check 'the kill names the timeout' grep -q 'timed out' <<<"$out"
+
+# A stop signal reaches git, and the private directory goes with it.
+mkdir "$tmp/private"
+mkfifo "$tmp/w3/.gitignore"
+TMPDIR=$tmp/private "$program" -C "$tmp/w3" status --porcelain >/dev/null 2>&1 &
+stopped=$!
+for ((i = 0; i < 300; i++)); do
+  [[ -z $(find "$tmp/private" -name listing) ]] || break
+  sleep .05
+done
+sleep .2
+children=$(pgrep -P "$stopped")
+kill -TERM "$stopped"
+wait "$stopped" && status=0 || status=$?
+check 'safe-git ends by the signal it got' test "$status" = 143
+check 'the signal stopped git' bash -c '[[ -n $1 ]] && ! kill -0 $1 2>/dev/null' _ "$children"
+check 'nothing private is left' test -z "$(ls -A "$tmp/private")"
+rm "$tmp/w3/.gitignore"
+
+exits() {
+  local want=$1 status=0
+  shift
+  bounded "$@" >/dev/null 2>&1 || status=$?
+  ((status == want))
+}
+check 'a command line without a checkout is refused' exits 2 safe_git status
+check 'a command line without git arguments is refused' exits 2 safe_git -C "$tmp/w3"
+check 'an argument that is not UTF-8 is refused' exits 2 safe_git -C "$tmp/w3" log -- $'\xff'
+check 'an unknown option is not taken for a git one' exits 2 safe_git -C "$tmp/w3" --bear log
+check "git's own options come after --" safe_git -C "$tmp/w3" -- --no-pager log -1 --format=%h
+check "git's exit status is passed on" exits 1 safe_git -C "$tmp/w3" merge-base --is-ancestor HEAD "$(git -C "$tmp/m3" -c user.name=t -c user.email=t@t commit-tree -m x "HEAD^{tree}")"
+check 'a shortened --no-force is refused' exits 128 safe_git -C "$tmp/m3" worktree remove --force --no-forc -- "$tmp/w3"
 check 'a bad --timeout is refused' refused safe_git --timeout 0 -C "$tmp/w3" status
 check '--top-of names the checkout from a subdirectory' test "$(mkdir -p "$tmp/w3/d/e" && safe_git --top-of "$tmp/w3/d/e")" = "$tmp/w3"
 fifo_at "$tmp/w3/.git"
