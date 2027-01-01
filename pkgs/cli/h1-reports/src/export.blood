@@ -1,0 +1,117 @@
+namespace h1
+
+const PAUSE_MS: i64 = 250
+
+@derive(Copy)
+pub struct Choices { pub force: bool, pub json: bool, pub chatty: bool }
+
+/// Writes report `id` in `folder` and answers the file's absolute path.
+pub fn get(id: u64, folder: str, choices: Choices) -> str
+    needs { kit.Http, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let directory = open_folder(folder)?
+    let old = files_in(directory)?.get("$id") ?? ""
+    if old != "" && !choices.force { fail kit.failed("$directory/$old already exists; pass --force to replace it") }
+    "$directory/${save(fetch_report(id, choices.chatty)?, .{ directory, id: "$id", old }, choices.json)?}"
+}
+
+priv fn open_folder(folder: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        std.sys.Fs.resolve(folder)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot use the folder $folder: $kind"),
+    }
+}
+
+/// The Markdown file of each report in `directory`, by ID.
+pub fn files_in(directory: str) -> std.Map<str, str> needs { std.sys.Fs } fails { kit.Failed } {
+    let files: std.Map<str, str> = std.Map.new()
+    for name in names_in(directory)? {
+        let digits = std.text.skip_bytes(name, 0) { b => std.text.is_ascii_digit(b) }
+        if digits > 0 && name.matches_at(digits, "-") && name.ends_with(".md") { files.insert(name[0..digits].clone(), name.clone()) }
+    }
+    files
+}
+
+priv fn names_in(directory: str) -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {
+    try { [entry.name.clone() for entry in std.sys.Fs.list(directory)?] } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot list $directory: $kind"),
+    }
+}
+
+/// Where a report goes: `title` names it when the report has none, and `old` is the file it replaces.
+priv struct Place { directory: str, id: str, title: str = "", old: str = "" }
+
+/// Writes a report, removes its `old` file if that has another name, and answers the new name.
+priv fn save(full: Full, place: Place, json: bool) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let Place { directory, id, title, old } = place
+    let name = report_file(id, maybe(full.report, "title") ?? title)
+    write("$directory/$name", render_report(full))?
+    if json { write("$directory/${raw_name(name)}", raw_json(full))? }
+    if old != "" && old != name {
+        remove("$directory/$old")?
+        remove("$directory/${raw_name(old)}")?
+    }
+    name
+}
+
+priv fn raw_name(name: str) -> str { "${std.text.strip_suffix(name, ".md") ?? name}.json" }
+
+priv fn write(path: str, text: str) needs { std.sys.Fs } fails { kit.Failed } {
+    try { std.sys.Fs.write_atomic(path, text)? } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot write $path: $kind"),
+    }
+}
+
+priv fn remove(path: str) needs { std.sys.Fs } fails { kit.Failed } {
+    try { if std.sys.Fs.exists(path)? { std.sys.Fs.remove(path)? } } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot remove $path: $kind"),
+    }
+}
+
+priv struct Outcome { id: str, result: Result<str, kit.Failed> }
+
+/// Writes the reports that `folder` lacks, then `index.md`. A report that fails is named at the end.
+pub fn export_all(handle: str, folder: str, concurrency: u64, choices: Choices)
+    needs { kit.Http, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { kit.Failed }
+{
+    let directory = open_folder(folder)?
+    let listed = list_disclosed(handle, choices.chatty)?
+    std.sys.Stdio.eprintln("${listed.len()} disclosed reports for $handle")
+    let files = files_in(directory)?
+    let present = names_in(directory)?
+    let missing: Vec<Item> = []
+    for item in listed {
+        let name = files.get(item.id) ?? ""
+        if choices.force || name == "" || (choices.json && !present.contains(raw_name(name))) { missing.push(item.clone()) }
+    }
+    std.sys.Stdio.eprintln("${listed.len() - missing.len()} already exported, ${missing.len()} to fetch")
+    let done: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let outcomes = std.tasks.for_n_bounded(missing.len(), concurrency) { i =>
+        let id = missing[i].id.clone()
+        let old = files.get(id) ?? ""
+        let result = try { save(fetch_report(std.text.parse_u64(id) ?? 0, choices.chatty)?, .{ directory: directory.clone(), id: id.clone(), title: missing[i].title.clone(), old }, choices.json)? }
+        let count = done.fetch_add(1, .SeqCst) + 1
+        if choices.chatty {
+            std.sys.Stdio.eprintln("[$count/${missing.len()}] $id ${if result is .Ok(_) { "ok" } else { "FAILED" }}")
+        }
+        std.time.sleep(std.time.millis(PAUSE_MS))
+        Outcome { id, result }
+    }
+    let failures: Vec<str> = []
+    for outcome in outcomes {
+        match outcome.result {
+            .Ok(name) => files.insert(outcome.id.clone(), name.clone()),
+            .Err(failure) => failures.push("failed ${outcome.id}: ${failure.message}"),
+        }
+    }
+    write("$directory/index.md", render_index(handle, listed, files, now_text()))?
+    std.sys.Stdio.eprintln("wrote ${files.len()} report files and index.md to $directory")
+    for failure in failures { std.sys.Stdio.eprintln(failure) }
+    if !failures.is_empty() {
+        fail kit.failed("${failures.len()} of ${missing.len()} reports failed; run the same command again to fetch only those")
+    }
+}

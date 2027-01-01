@@ -1,0 +1,63 @@
+namespace h1
+
+pub fn bounty_text(item: Item) -> str { money(item.bounty, item.currency) ?? "—" }
+
+pub fn render_index(handle: str, listed: [Item], files: std.Map<str, str>, generated_at: str) -> str {
+    let source = link("hackerone.com/$handle/hacktivity", "$SITE/$handle/hacktivity")
+    let lines: Vec<str> = [
+        "# ${escape_inline(handle)} — disclosed HackerOne reports",
+        "",
+        "${listed.len} disclosed reports. Generated ${format_date(generated_at)} from $source.",
+        "",
+        "| ID | Title | Severity | Bounty | Disclosed | Weakness |",
+        "| --- | --- | --- | --- | --- | --- |",
+    ]
+    for item in listed {
+        let title = escape_inline(item.title)
+        if (try files.get(item.id)) is .Ok(file) { title = "[$title](<${file_url(file)}>)" }
+        let severity = or_dash(escape_inline(item.severity ?? ""))
+        let weakness = or_dash(escape_inline(item.weakness ?? ""))
+        lines.push("| ${link(item.id, item.url)} | $title | $severity | ${bounty_text(item)} | ${day_of(format_date(item.disclosedAt ?? ""))} | $weakness |")
+    }
+    "${std.text.join(lines, "\n")}\n"
+}
+
+pub fn day_of(when: str) -> str { or_dash(when[0..std.text.floor_char_boundary(when, std.num.min(when.len, 10))].clone()) }
+
+/// The listing as a table with the title last.
+pub fn render_table(listed: [Item]) -> str {
+    let rows: Vec<Vec<str>> = [["ID", "DISCLOSED", "SEVERITY", "BOUNTY", "TITLE"]]
+    for item in listed {
+        rows.push([
+            item.id.clone(),
+            day_of(item.disclosedAt ?? ""),
+            item.severity.clone() ?? "—",
+            bounty_text(item),
+            one_spaced(item.title),
+        ])
+    }
+    let out = ""
+    for row in rows {
+        for i in 0..4 {
+            let width = 0
+            for other in rows { width = std.num.max(width, other[i].char_count()) }
+            out.push_pad_end(row[i], width, std.text.Char(' '))
+            out.push("  ")
+        }
+        out.push("${row[4]}\n")
+    }
+    out
+}
+
+priv fn one_spaced(title: str) -> str {
+    let out = ""
+    let gap = false
+    for char in title.chars() {
+        if is_space(char) { gap = true; continue }
+        if gap { out.push(" ") }
+        gap = false
+        out.push_char(char)
+    }
+    if gap { out.push(" ") }
+    out
+}

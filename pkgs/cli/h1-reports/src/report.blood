@@ -1,0 +1,234 @@
+namespace h1
+
+/// A report and its timeline as HackerOne gives them.
+pub struct Full {
+    pub report: std.json.Value
+    pub activities: Vec<std.json.Value>
+    pub total: u64
+    pub fetched_at: str
+}
+
+priv fn add(mut out: Vec<str>, paragraph: str) {
+    out.push(paragraph.clone())
+    out.push("")
+}
+
+priv fn or_dash(text: str) -> str { if text == "" { "—" } else { text.clone() } }
+
+priv fn attachment_of(value: std.json.Value) -> Attachment {
+    let id = at(value, "_id")
+    let size = at(value, "file_size")
+    Attachment {
+        id: shown(if id.is_null() { at(value, "id") } else { id }),
+        name: maybe(value, "file_name"),
+        url: text(value, "expiring_url"),
+        size: if size.is_null() || shown(size) == "0" { "" } else { shown(size) },
+    }
+}
+
+priv fn attachment_line(attachment: Attachment) -> str {
+    let size = if attachment.size == "" { "" } else { " (${attachment.size} bytes)" }
+    "- ${link("F${attachment.id}: ${attachment.name ?? "attachment"}", attachment.url)}$size"
+}
+
+/// Every attachment. Where two share an ID, the later one counts.
+priv fn all_attachments(full: Full) -> Vec<Attachment> {
+    let found = [attachment_of(value) for value in items(full.report, "attachments")]
+    for summary in items(full.report, "summaries") {
+        for value in items(summary, "attachments") { found.push(attachment_of(value)) }
+    }
+    for activity in full.activities {
+        for value in items(activity, "attachments") { found.push(attachment_of(value)) }
+    }
+    found
+}
+
+pub fn render_report(full: Full) -> str {
+    let report = full.report
+    let id = shown(at(report, "id"))
+    let url = maybe(report, "url") ?? "$SITE/reports/$id"
+    let limited = text(report, "visibility") != "full"
+    let attachments = all_attachments(full)
+    let out: Vec<str> = []
+    add_front_matter(mut out, full, id, url, limited)
+    add(mut out, "# ${heading_of(text(report, "title"), id)}")
+    if limited {
+        let visibility = escape_inline(maybe(report, "visibility") ?? "unknown")
+        add(mut out, "> [!NOTE]\n> **Limited disclosure.** The program disclosed only part of this report (HackerOne visibility: `$visibility`). The original report body and comment text are not public; what is shown is the program's and/or researcher's summary plus the public timeline.")
+    }
+    add(mut out, overview(full, id, url, limited))
+    add_metrics(mut out, at(at(report, "severity"), "metrics"))
+    add_summaries(mut out, report, attachments)
+    add(mut out, "## Vulnerability details")
+    let details = text(report, "vulnerability_information")
+    add(mut out, if !is_blank(details) {
+        body(details, attachments, 2)
+    } else if limited {
+        "_The original report body was not disclosed._"
+    } else {
+        "_No report body was returned._"
+    })
+    let own = [attachment_of(a) for a in items(report, "attachments")]
+    if !own.is_empty() {
+        add(mut out, "## Attachments")
+        add(mut out, std.text.join([attachment_line(a) for a in own], "\n"))
+        add(mut out, "_Attachment links are signed URLs that expire shortly after export._")
+    }
+    add(mut out, "## Timeline")
+    let count = full.activities.len()
+    if full.total > count { add(mut out, "_${full.total - count} of ${full.total} activities were not returned._") }
+    if count == 0 { add(mut out, "_No public activity._") }
+    for activity in full.activities { add_activity(mut out, activity, attachments) }
+    "${without_newlines(single_gaps(std.text.join(out, "\n")))}\n"
+}
+
+/// At most one empty line in a row.
+priv fn single_gaps(text: str) -> str {
+    let out = text.clone()
+    while out.contains("\n\n\n") { out = out.replace("\n\n\n", "\n\n") }
+    out
+}
+
+priv fn heading_of(title: str, id: str) -> str {
+    let escaped = escape_inline(title)
+    if escaped == "" { "Report $id" } else { escaped }
+}
+
+priv fn quoted(value: str) -> str { std.json.encode(value) }
+
+priv fn add_front_matter(mut out: Vec<str>, full: Full, id: str, url: str, limited: bool) {
+    let report = full.report
+    let severity = at(report, "severity")
+    out.push("---")
+    out.push("id: $id")
+    out.push("title: ${quoted(text(report, "title"))}")
+    out.push("url: ${quoted(url)}")
+    out.push("program: ${quoted(maybe(at(report, "team"), "handle") ?? "unknown")}")
+    out.push("reporter: ${quoted(text(at(report, "reporter"), "username"))}")
+    out.push("severity: ${quoted(maybe(severity, "rating") ?? text(report, "severity_rating"))}")
+    let score = at(severity, "score")
+    if !score.is_null() { out.push("cvss_score: ${shown(score)}") }
+    let bounty = text(report, "formatted_bounty")
+    if bounty != "" { out.push("bounty: ${quoted(bounty)}") }
+    out.push("disclosure: ${if limited { "limited" } else { "full" }}")
+    out.push("reported_at: ${quoted(reported_at(report))}")
+    out.push("disclosed_at: ${quoted(text(report, "disclosed_at"))}")
+    if full.fetched_at != "" { out.push("fetched_at: ${quoted(full.fetched_at)}") }
+    add(mut out, "---")
+}
+
+priv fn reported_at(report: std.json.Value) -> str { maybe(report, "submitted_at") ?? text(report, "created_at") }
+
+priv fn overview(full: Full, id: str, url: str, limited: bool) -> str {
+    let report = full.report
+    let team = at(report, "team")
+    let handle = maybe(team, "handle") ?? "unknown"
+    let reporter = text(at(report, "reporter"), "username")
+    let severity = at(report, "severity")
+    if severity.is_null() {
+        let given = std.json.object()
+        given.push("rating", at(report, "severity_rating"))
+        severity = std.json.ObjectBuilder.finish(move given)
+    }
+    let state = [part.clone() for part in [text(report, "state"), maybe(report, "readable_substate") ?? text(report, "substate")] if part != ""]
+    let rows: Vec<(str, str)> = [
+        ("Report", link("#$id", url)),
+        ("Program", link("${program_name(report)} ($handle)", maybe(team, "url") ?? "$SITE/$handle")),
+        ("Reporter", if reporter == "" { "—" } else { link("@$reporter", profile_url(reporter)) }),
+        ("State", or_dash(escape_inline(std.text.join(state, " — ")))),
+        ("Severity", severity_text(severity)),
+    ]
+    if cvss_vector(at(severity, "metrics")) is .Some(vector) { rows.push(("CVSS vector", "`$vector`")) }
+    let author = text(severity, "author_type")
+    if author != "" { rows.push(("Severity set by", escape_inline(author))) }
+    rows.push(("Weakness", or_dash(escape_inline(text(at(report, "weakness"), "name")))))
+    rows.push(("CVE IDs", cve_ids(report) ?? "—"))
+    let scope = at(report, "structured_scope")
+    let asset = text(scope, "asset_identifier")
+    if asset != "" { rows.push(("Asset", "${escape_inline(asset)} (${escape_inline(text(scope, "asset_type"))})")) }
+    rows.push(("Bounty", bounty_of(report)))
+    let awards = bounty_awards(full.activities)
+    if awards != "" { rows.push(("Bounty awards", awards)) }
+    rows.push(("Reported", format_date(reported_at(report))))
+    rows.push(("Disclosed", format_date(text(report, "disclosed_at"))))
+    rows.push(("Disclosure", if limited { "Limited (summary only)" } else { "Full" }))
+    let original = original_of(report)
+    if original != "" {
+        rows.push(("Duplicate of", link("#$original", maybe(report, "original_report_url") ?? "$SITE/reports/$original")))
+    }
+    let votes = at(report, "vote_count")
+    if !votes.is_null() { rows.push(("Upvotes", shown(votes))) }
+    rows.push(("Participants", or_dash(std.text.join(participants(report, full.activities), ", "))))
+    let lines: Vec<str> = ["| Field | Value |", "| --- | --- |"]
+    for (name, value) in rows { lines.push("| $name | ${escape_cell(value)} |") }
+    std.text.join(lines, "\n")
+}
+
+priv fn program_name(report: std.json.Value) -> str {
+    let team = at(report, "team")
+    maybe(at(team, "profile"), "name") ?? maybe(team, "handle") ?? "unknown"
+}
+
+/// Escapes the pipes that aren't escaped yet, which would end a table cell.
+priv fn escape_cell(value: str) -> str {
+    let out = ""
+    let escaped = false
+    for char in value.chars() {
+        if char == '|' && !escaped { out.push("\\") }
+        escaped = char == '\\'
+        out.push_char(char)
+    }
+    out
+}
+
+priv fn bounty_of(report: std.json.Value) -> str {
+    let formatted = escape_inline(text(report, "formatted_bounty"))
+    if formatted != "" { return formatted }
+    let amount = at(report, "bounty_amount")
+    let unset = amount is .Number { .. } && number_of(amount) == .Some(0.0)
+    if unset { "—" } else { money(amount, .None) ?? "—" }
+}
+
+priv fn bounty_awards(activities: [std.json.Value]) -> str {
+    let awards: Vec<str> = []
+    for activity in activities {
+        let bounty = at(activity, "bounty")
+        let currency = maybe(bounty, "awarded_currency")
+        let amount = money(awarded(bounty, "awarded_amount", "amount"), currency)
+        let bonus = awarded(bounty, "awarded_bonus_amount", "bonus_amount")
+        let extra = if is_positive(bonus) { " + ${money(bonus, currency) ?? ""} bonus" } else { "" }
+        if amount is .Some(paid) { awards.push("$paid$extra (${format_date(text(activity, "created_at"))})") }
+    }
+    std.text.join(awards, "; ")
+}
+
+priv fn add_metrics(mut out: Vec<str>, metrics: std.json.Value) {
+    if metrics is .Object { keys, values } {
+        if keys.len() == 0 { return }
+        add(mut out, "<details><summary>CVSS metrics</summary>")
+        for i in 0..keys.len() { out.push("- ${escape_inline(keys[i].replace("_", " "))}: ${escape_inline(shown(values[i]))}") }
+        add(mut out, "\n</details>")
+    }
+}
+
+priv fn add_summaries(mut out: Vec<str>, report: std.json.Value, attachments: [Attachment]) {
+    for (category, heading) in [("team", "Summary by ${escape_inline(program_name(report))}"), ("researcher", "Researcher summary")] {
+        for summary in items(report, "summaries") {
+            if text(summary, "category") != category { continue }
+            if !is_blank(text(summary, "content")) { add_summary(mut out, heading, summary, attachments) }
+            break
+        }
+    }
+}
+
+priv fn add_summary(mut out: Vec<str>, heading: str, summary: std.json.Value, attachments: [Attachment]) {
+    add(mut out, "## $heading")
+    let updated = text(summary, "updated_at")
+    let author = text(at(summary, "user"), "username")
+    let about: Vec<str> = []
+    if updated != "" { about.push("Updated ${format_date(updated)}") }
+    if author != "" { about.push("by @${escape_inline(author)}") }
+    if !about.is_empty() { add(mut out, "_${std.text.join(about, " ")}_") }
+    add(mut out, body(text(summary, "content"), attachments, 2))
+    add_attachments(mut out, [attachment_of(a) for a in items(summary, "attachments")])
+}

@@ -1,0 +1,81 @@
+namespace h1
+
+const TOOL: str = "h1-reports"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Export publicly disclosed HackerOne reports to Markdown.\n\nIt reads only public data, without an account. Busy answers are retried up to six times, waiting as long as HackerOne asks.",
+    after_help: "Examples:\n  h1-reports list valve\n  h1-reports get 584603 --out .tmp/h1\n  h1-reports export valve --out .tmp/h1/valve --concurrency 3 --json",
+)
+pub enum Args {
+    @cli.Command(help: "List a program's disclosed reports, newest first")
+    List {
+        @cli.Command(positional: true, value_name: "PROGRAM", help: "The program's handle, such as valve")
+        handle: str
+        @cli.Command(help: "Print the listing as JSON")
+        json: bool
+        @cli.Command(short: "q", help: "Don't report retries and warnings")
+        quiet: bool
+    }
+    @cli.Command(help: "Write one report as Markdown and print the file's path")
+    Get {
+        @cli.Command(positional: true, value_name: "REPORT", help: "A report's ID or its hackerone.com address")
+        report: str
+        @cli.Command(short: "o", value_name: "DIR", default: ".", help: "Folder to write to")
+        out: str
+        @cli.Command(short: "f", help: "Replace a report that is already in the folder")
+        force: bool
+        @cli.Command(help: "Also save the raw data beside the Markdown")
+        json: bool
+        @cli.Command(short: "q", help: "Don't report retries")
+        quiet: bool
+    }
+    @cli.Command(help: "Write every disclosed report and an index.md, skipping those already in the folder")
+    Export {
+        @cli.Command(positional: true, value_name: "PROGRAM", help: "The program's handle, such as valve")
+        handle: str
+        @cli.Command(short: "o", value_name: "DIR", help: "Folder to write to [default: the program's handle]")
+        out: Option<str>
+        @cli.Command(short: "f", help: "Fetch and replace reports that are already in the folder")
+        force: bool
+        @cli.Command(short: "c", value_name: "N", default: "2", help: "Reports to fetch at once, 1-4")
+        concurrency: u64
+        @cli.Command(help: "Also save each report's raw data beside the Markdown")
+        json: bool
+        @cli.Command(short: "q", help: "Don't report progress and retries")
+        quiet: bool
+    }
+}
+
+pub fn main() -> u8 needs { kit.Http, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    provide { std.tasks.PoolTasks } { kit.run<Args>(TOOL) { args => try act(args) } }
+}
+
+fn act(args: Args)
+    needs { kit.Http, std.sys.Clock, std.sys.Fs, std.sys.Stdio, std.tasks.Tasks }
+    fails { kit.Failed }
+{
+    match args {
+        .List { handle, json, quiet } => {
+            require_handle(handle)?
+            let listed = list_disclosed(handle, !quiet)?
+            if json { kit.print_json(listed)? } else {
+                kit.print(render_table(listed))?
+                std.sys.Stdio.eprintln("${listed.len()} disclosed reports for $handle")
+            }
+        },
+        .Get { report, out, force, json, quiet } => {
+            let .Some(id) = report_id(report) else { fail kit.usage("'$report' is not a report's ID or address") }
+            kit.print("${get(id, out, .{ force, json, chatty: !quiet })?}\n")?
+        },
+        .Export { handle, out, force, concurrency, json, quiet } => {
+            require_handle(handle)?
+            if concurrency < 1 || concurrency > 4 { fail kit.usage("--concurrency must be 1-4") }
+            export_all(handle, out ?? handle, concurrency, .{ force, json, chatty: !quiet })?
+        },
+    }
+}
+
+priv fn require_handle(handle: str) fails { kit.Failed } {
+    if !is_handle(handle) { fail kit.usage("'$handle' is not a program's handle") }
+}

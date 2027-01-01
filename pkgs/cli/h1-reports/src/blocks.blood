@@ -1,0 +1,217 @@
+namespace h1
+
+priv struct Fence { marker: str, base: u64 }
+
+pub struct Scanned { pub text: str, pub open: Option<Fence> }
+
+/// The run of three or more backticks or tildes that opens a fence at `from`.
+priv fn fence_at(line: str, from: u64) -> str {
+    if from >= line.len || (line.byte(from) != '`' && line.byte(from) != '~') { return "" }
+    let sign = line.byte(from)
+    let end = std.text.skip_bytes(line, from) { b => b == sign }
+    if end - from < 3 || (sign == '`' && line[end..line.len].contains("`")) { return "" }
+    line[from..end].clone()
+}
+
+priv fn closes(rest: str, open: str) -> bool {
+    let end = std.text.skip_bytes(rest, 0) { b => b == open.byte(0) }
+    end >= open.len && skip_blanks(rest, end) == rest.len
+}
+
+priv fn indented(line: str) -> u64 { std.num.min(std.text.skip_bytes(line, 0) { b => b == ' ' }, 4) }
+
+priv fn columns(text: str, start: u64) -> u64 {
+    let column = start
+    for char in text.chars() { column = if char == '\t' { column + 4 - column % 4 } else { column + 1 } }
+    column
+}
+
+priv struct Marker { len: u64, number: str }
+
+/// A list marker such as `-` or `12.` at the start of `rest`.
+priv fn marker_of(rest: str) -> Option<Marker> {
+    let digits = std.text.skip_bytes(rest, 0) { b => std.text.is_ascii_digit(b) }
+    let sign = if digits < rest.len { rest.byte(digits) } else { return .None }
+    let fits = if digits == 0 { sign == '-' || sign == '*' || sign == '+' } else { digits <= 9 && (sign == '.' || sign == ')') }
+    let end = digits + 1
+    if !fits || (end < rest.len && rest.byte(end) != ' ' && rest.byte(end) != '\t') { return .None }
+    .Some(.{ len: end, number: rest[0..digits].clone() })
+}
+
+priv fn is_rule(rest: str) -> bool {
+    let sign = rest.byte(0)
+    if sign != '-' && sign != '*' && sign != '_' { return false }
+    let count: u64 = 0
+    for i in 0..rest.len {
+        if rest.byte(i) == sign { count += 1 } else if rest.byte(i) != ' ' && rest.byte(i) != '\t' { return false }
+    }
+    count >= 3
+}
+
+priv fn is_heading(rest: str) -> bool {
+    let end = std.text.skip_bytes(rest, 0) { b => b == '#' }
+    end >= 1 && end <= 6 && (end == rest.len || rest.byte(end) == ' ' || rest.byte(end) == '\t')
+}
+
+priv fn interrupts_paragraph(rest: str) -> bool {
+    if fence_at(rest, 0) != "" || is_heading(rest) || is_rule(rest) || rest.starts_with(">") { return true }
+    let marker = marker_of(rest) ?? return false
+    !is_blank(rest[marker.len..rest.len]) && (marker.number == "" || (std.text.parse_u64(marker.number) ?? 0) == 1)
+}
+
+priv fn innermost(lists: [u64]) -> u64 { if lists.len == 0 { 0 } else { lists[lists.len - 1] } }
+
+/// Applies `change` to the lines that aren't code, and says which fence is left open.
+pub fn scan_lines(text: str, change: str -> str) -> Scanned {
+    let lists: Vec<u64> = []
+    let fence: Option<Fence> = .None
+    let paragraph = false
+    let blank = true
+    let out: Vec<str> = []
+    for line in text.split("\n") {
+        let lead = skip_blanks(line, 0)
+        let rest = line[lead..line.len].clone()
+        if rest == "" {
+            blank = true
+            out.push(line.clone())
+            continue
+        }
+        let indent = columns(line[0..lead], 0)
+        let after_blank = blank
+        blank = false
+        if fence.clone() is .Some(open) {
+            if indent >= open.base {
+                if indent < open.base + 4 && closes(rest, open.marker) { fence = .None }
+                out.push(line.clone())
+                continue
+            }
+            fence = .None
+            paragraph = false
+        }
+        let outer = innermost(lists)
+        if paragraph && !after_blank && (indent >= outer + 4 || !interrupts_paragraph(rest)) {
+            out.push(change(line.clone()))
+            continue
+        }
+        while !lists.is_empty() && indent < innermost(lists) { lists.truncate(lists.len() - 1) }
+        let base = innermost(lists)
+        if indent >= base + 4 {
+            paragraph = false
+            out.push(line.clone())
+            continue
+        }
+        let opened = fence_at(rest, 0)
+        if opened != "" {
+            fence = .Some(.{ marker: opened, base })
+            paragraph = false
+            out.push(line.clone())
+            continue
+        }
+        if is_rule(rest) {
+            paragraph = false
+            out.push(change(line.clone()))
+            continue
+        }
+        let .Some(marker) = marker_of(rest) else {
+            paragraph = !is_heading(rest)
+            out.push(change(line.clone()))
+            continue
+        }
+        let marker_end = columns(rest[0..marker.len], indent)
+        let inside = skip_blanks(rest, marker.len)
+        let width = columns(rest[marker.len..inside], marker_end) - marker_end
+        let content = rest[inside..rest.len].clone()
+        let content_indent = if content == "" || width > 4 { marker_end + 1 } else { marker_end + width }
+        lists.push(content_indent)
+        let inner = fence_at(content, 0)
+        if inner != "" && width <= 4 {
+            fence = .Some(.{ marker: inner, base: content_indent })
+            paragraph = false
+            out.push("${change(line[0..line.len - content.len].clone())}$content")
+            continue
+        }
+        paragraph = content != ""
+        out.push(change(line.clone()))
+    }
+    Scanned { text: std.text.join(out, "\n"), open: fence }
+}
+
+/// Closes a code fence that the text leaves open, so it can't swallow what follows.
+pub fn balance_fences(text: str) -> str {
+    let .Some(open) = scan_lines(text, { line => line.clone() }).open else { return text.clone() }
+    "${without_newlines(text)}\n${std.text.repeat(" ", open.base)}${open.marker}"
+}
+
+/// Rewrites headings underlined with `=` or `-` as `#` and `##`.
+pub fn hash_headings(text: str) -> str {
+    let out: Vec<str> = []
+    let open = ""
+    for line in text.split("\n") {
+        let indent = indented(line)
+        let fence = if indent <= 3 { fence_at(line, indent) } else { "" }
+        if fence != "" {
+            if open == "" { open = fence } else if fence.byte(0) == open.byte(0) && fence.len >= open.len && trimmed(line) == fence { open = "" }
+            out.push(line.clone())
+            continue
+        }
+        let sign = underline_of(line)
+        if open == "" && sign != "" && !out.is_empty() {
+            let title = out[out.len() - 1].clone()
+            if can_be_title(title) && (out.len() < 2 || is_blank(out[out.len() - 2])) {
+                out.truncate(out.len() - 1)
+                out.push("$sign ${trimmed(title)}")
+                continue
+            }
+        }
+        out.push(line.clone())
+    }
+    std.text.join(out, "\n")
+}
+
+priv fn underline_of(line: str) -> str {
+    let from = indented(line)
+    if from > 3 || from == line.len { return "" }
+    let sign = line.byte(from)
+    if sign != '=' && sign != '-' { return "" }
+    let end = std.text.skip_bytes(line, from) { b => b == sign }
+    if skip_blanks(line, end) != line.len { return "" }
+    if sign == '=' { "#" } else { "##" }
+}
+
+priv fn can_be_title(line: str) -> bool {
+    let from = indented(line)
+    if is_blank(line) || from > 3 || line.byte(0) == '\t' { return false }
+    if "-*+>#|".contains(line[from..from + std.text.scalar_len(line.byte(from))]) { return false }
+    if line.matches_at(from, "```") || line.matches_at(from, "~~~") { return false }
+    let digits = std.text.skip_bytes(line, from) { b => std.text.is_ascii_digit(b) }
+    if digits == from || digits + 1 >= line.len || (line.byte(digits) != '.' && line.byte(digits) != ')') { return true }
+    !is_space(line.decode_char(digits + 1).c)
+}
+
+/// A report's own Markdown made safe to embed: raw HTML is shown as text, headings move `shift`
+/// levels down and references to attachments become links.
+pub fn body(text: str, attachments: [Attachment], shift: u64) -> str {
+    let source = without_end(text.replace("\r\n", "\n").replace("\r", "\n"))
+    if shift > 0 { source = hash_headings(source) }
+    let changed = scan_lines(source, { line =>
+        outside_code(lowered(line, shift), { part =>
+            let escaped = escape_html(part)
+            if attachments.len == 0 { escaped } else { link_attachments(escaped, attachments) }
+        })
+    })
+    balance_fences(changed.text)
+}
+
+priv fn lowered(line: str, shift: u64) -> str {
+    let from = indented(line)
+    if shift == 0 || from > 3 { return line.clone() }
+    let end = std.text.skip_bytes(line, from) { b => b == '#' }
+    if end == from || end - from > 6 || (end < line.len && !is_space(line.decode_char(end).c)) { return line.clone() }
+    "${std.text.repeat("#", std.num.min(6, end - from + shift))}${line[end..line.len]}"
+}
+
+pub fn quote(text: str) -> str {
+    std.text.join([if line == "" { ">" } else { "> $line" } for line in text.split("\n")], "\n")
+}
+
+pub fn without_newlines(text: str) -> str { text[0..std.text.rskip_bytes(text, text.len) { b => b == '\n' }].clone() }

@@ -1,0 +1,195 @@
+namespace h1
+
+priv const DISCLOSED: str = r###"{"report": {"id": 1000001, "url": "https://hackerone.com/reports/1000001", "title": "Stored XSS | in <profile> name", "state": "Closed", "substate": "resolved", "readable_substate": "Resolved", "created_at": "2023-01-02T03:04:05.000Z", "submitted_at": "2023-01-02T03:04:05.000Z", "disclosed_at": "2023-03-04T05:06:07.000Z", "reporter": {"username": "alice"}, "team": {"handle": "example", "url": "https://hackerone.com/example", "profile": {"name": "Example Corp"}}, "visibility": "full", "public": true, "cve_ids": ["CVE-2023-0001"], "vulnerability_information": "## Summary\nThe `name` field is reflected.\n\nSteps\n-----\n\n```html\n<script>alert(1)</script>\n## not a heading\nF77\n```\n\nSee {F77} and F78.\n\n```js\nunterminated();", "bounty_amount": "1500.0", "formatted_bounty": "$1,500", "weakness": {"id": 60, "name": "Cross-site Scripting (XSS) - Stored"}, "attachments": [{"id": 77, "file_name": "poc.png", "expiring_url": "https://example.invalid/poc.png", "file_size": 1234, "type": "image/png"}], "vote_count": 3, "severity": {"rating": "high", "score": 7.1, "author_type": "Team", "metrics": {"attack_vector": "network", "attack_complexity": "low", "privileges_required": "low", "user_interaction": "required", "scope": "changed", "confidentiality": "high", "integrity": "low", "availability": "none"}}, "structured_scope": {"asset_type": "URL", "asset_identifier": "app.example.com"}, "summaries": [{"category": "team", "content": "Fixed by encoding output.", "updated_at": "2023-03-04T05:00:00.000Z", "user": {"username": "bob"}}, {"category": "researcher", "content": "Thanks for the quick fix!", "user": {"username": "alice"}}]}, "activities": [{"__typename": "ActivitiesBugFiled", "_id": "1", "message": "", "created_at": "2023-01-02T03:04:05.000Z", "actor": {"__typename": "User", "username": "alice"}, "attachments": []}, {"__typename": "ActivitiesComment", "_id": "2", "message": "Can you share a video?\n```\nopen fence", "created_at": "2023-01-03T00:00:00.000Z", "actor": {"__typename": "User", "username": "triager_tom"}, "attachments": []}, {"__typename": "ActivitiesComment", "_id": "3", "message": "Here: {F78}", "created_at": "2023-01-04T00:00:00.000Z", "actor": {"__typename": "User", "username": "alice"}, "attachments": [{"_id": "78", "file_name": "video.mp4", "content_type": "video/mp4", "expiring_url": "https://example.invalid/video.mp4", "file_size": 999}]}, {"__typename": "ActivitiesReportSeverityUpdated", "_id": "4", "message": null, "created_at": "2023-01-05T00:00:00.000Z", "actor": {"__typename": "User", "username": "triager_tom"}, "old_severity": {"rating": "medium", "score": 5}, "new_severity": {"rating": "high", "score": 7.1}}, {"__typename": "ActivitiesBountyAwarded", "_id": "5", "message": "Nice find.", "created_at": "2023-02-01T00:00:00.000Z", "actor": {"__typename": "Team", "handle": "example", "name": "Example Corp"}, "attachments": [], "bounty": {"amount": "1000.00", "bonus_amount": "500.00", "awarded_amount": "1000.00", "awarded_bonus_amount": "500.00", "awarded_currency": "USD"}}, {"__typename": "ActivitiesBugDuplicate", "_id": "6", "message": null, "created_at": "2023-02-02T00:00:00.000Z", "actor": {"__typename": "User", "username": "triager_tom"}, "original_report_id": 42}, {"__typename": "ActivitiesSomethingNew", "_id": "7", "message": "future type", "created_at": "2023-02-03T00:00:00.000Z", "actor": null}]}"###
+
+priv const DISCLOSED_PAGE: str = r#"---
+id: 1000001
+title: "Stored XSS | in <profile> name"
+url: "https://hackerone.com/reports/1000001"
+program: "example"
+reporter: "alice"
+severity: "high"
+cvss_score: 7.1
+bounty: "$1,500"
+disclosure: full
+reported_at: "2023-01-02T03:04:05.000Z"
+disclosed_at: "2023-03-04T05:06:07.000Z"
+fetched_at: "2024-05-06T07:08:09.123Z"
+---
+
+# Stored XSS \| in \<profile\> name
+
+| Field | Value |
+| --- | --- |
+| Report | [\#1000001](<https://hackerone.com/reports/1000001>) |
+| Program | [Example Corp \(example\)](<https://hackerone.com/example>) |
+| Reporter | [@alice](<https://hackerone.com/alice>) |
+| State | Closed — Resolved |
+| Severity | High (7.1) |
+| CVSS vector | `AV:N/AC:L/PR:L/UI:R/S:C/C:H/I:L/A:N` |
+| Severity set by | Team |
+| Weakness | Cross-site Scripting \(XSS\) - Stored |
+| CVE IDs | CVE-2023-0001 |
+| Asset | app.example.com (URL) |
+| Bounty | $1,500 |
+| Bounty awards | $1,000 + $500 bonus (2023-02-01 00:00 UTC) |
+| Reported | 2023-01-02 03:04 UTC |
+| Disclosed | 2023-03-04 05:06 UTC |
+| Disclosure | Full |
+| Upvotes | 3 |
+| Participants | [@alice](<https://hackerone.com/alice>), [@triager\_tom](<https://hackerone.com/triager_tom>), [example \(program\)](<https://hackerone.com/example>) |
+
+<details><summary>CVSS metrics</summary>
+
+- attack vector: network
+- attack complexity: low
+- privileges required: low
+- user interaction: required
+- scope: changed
+- confidentiality: high
+- integrity: low
+- availability: none
+
+</details>
+
+## Summary by Example Corp
+
+_Updated 2023-03-04 05:00 UTC by @bob_
+
+Fixed by encoding output.
+
+## Researcher summary
+
+_by @alice_
+
+Thanks for the quick fix!
+
+## Vulnerability details
+
+#### Summary
+The `name` field is reflected.
+
+#### Steps
+
+```html
+<script>alert(1)</script>
+## not a heading
+F77
+```
+
+See [F77: poc.png](<https://example.invalid/poc.png>) and [F78: video.mp4](<https://example.invalid/video.mp4>).
+
+```js
+unterminated();
+```
+
+## Attachments
+
+- [F77: poc.png](<https://example.invalid/poc.png>) (1234 bytes)
+
+_Attachment links are signed URLs that expire shortly after export._
+
+## Timeline
+
+_1 of 8 activities were not returned._
+
+### 2023-01-02 03:04 UTC — Report submitted — [@alice](<https://hackerone.com/alice>)
+
+### 2023-01-03 00:00 UTC — Comment — [@triager\_tom](<https://hackerone.com/triager_tom>)
+
+> Can you share a video?
+> ```
+> open fence
+> ```
+
+### 2023-01-04 00:00 UTC — Comment — [@alice](<https://hackerone.com/alice>)
+
+> Here: [F78: video.mp4](<https://example.invalid/video.mp4>)
+
+**Attachments:**
+
+- [F78: video.mp4](<https://example.invalid/video.mp4>) (999 bytes)
+
+### 2023-01-05 00:00 UTC — Severity updated — [@triager\_tom](<https://hackerone.com/triager_tom>)
+
+- Severity: Medium (5) → High (7.1)
+
+### 2023-02-01 00:00 UTC — Bounty awarded — [example \(program\)](<https://hackerone.com/example>)
+
+- Bounty: **$1,000**
+- Bonus: **$500**
+
+> Nice find.
+
+### 2023-02-02 00:00 UTC — Closed as Duplicate — [@triager\_tom](<https://hackerone.com/triager_tom>)
+
+- Duplicate of: [\#42](<https://hackerone.com/reports/42>)
+
+### 2023-02-03 00:00 UTC — Something New — unknown
+
+> future type
+"#
+
+priv fn full(report: str, activities: str, total: u64) -> Full fails { std.json.Bad } {
+    Full {
+        report: std.json.Value.parse(report)?,
+        activities: items(std.json.Value.parse("{\"all\":$activities}")?, "all"),
+        total,
+        fetched_at: "2024-05-06T07:08:09.123Z",
+    }
+}
+
+priv fn comment(id: str, message: str) -> str {
+    let said = std.json.Value.Str { value: message.clone() }.encode()
+    "{\"__typename\":\"ActivitiesComment\",\"message\":$said,\"created_at\":\"2024-01-0${id}T00:00:00Z\",\"actor\":{\"__typename\":\"User\",\"username\":\"user$id\"}}"
+}
+
+priv fn headings(page: str) -> u64 {
+    let count: u64 = 0
+    for line in page.split("\n") { if line.starts_with("### 2024-") { count += 1 } }
+    count
+}
+
+test "a fully disclosed report shows its body, files, awards and timeline" {
+    let disclosed = std.json.Value.parse(DISCLOSED)?
+    let page = render_report(.{ report: at(disclosed, "report"), activities: items(disclosed, "activities"), total: 8, fetched_at: "2024-05-06T07:08:09.123Z" })
+    assert page == DISCLOSED_PAGE
+}
+
+test "a limited report says what is missing" {
+    let limited = full("{\"id\":5,\"title\":\"T\",\"visibility\":\"no-content\",\"bounty_amount\":\"9000.0\"}", "[{\"__typename\":\"ActivitiesComment\",\"message\":null}]", 1)?
+    let page = render_report(limited)
+    assert page.contains("**Limited disclosure.**")
+    assert page.contains("_The original report body was not disclosed._")
+    assert page.contains("_Comment text not disclosed._")
+    assert page.contains("| Bounty | $$9,000 |")
+}
+
+test "a comment can't hide, or pass for, a timeline entry" {
+    let fake = "# 2024-01-09 00:00 UTC — Bounty awarded — @evil\n### Fake entry\n\nBounty: **$$1**"
+    let said: Vec<str> = [comment("1", "Start <!-- never closed"), comment("2", fake), comment("3", "```js`x\n# Pwned"), comment("4", "after")]
+    let page = render_report(full("{\"id\":5}", "[${std.text.join(said, ",")}]", 4)?)
+    assert headings(page) == 4
+    assert page.contains("> Start &lt;!-- never closed")
+    assert page.contains("> #### 2024-01-09 00:00 UTC — Bounty awarded — @evil\n> ###### Fake entry")
+    assert !page.contains("\n# Pwned") && page.contains("### 2024-01-04 00:00 UTC — Comment — [@user4]")
+}
+
+test "activity names, scores and amounts read as HackerOne shows them" {
+    assert activity_label("ActivitiesBugTriaged") == "Changed state to Triaged"
+    assert activity_label("ActivitiesFooBarBaz") == "Foo Bar Baz"
+    assert cvss_vector(.Null).is_none()
+    assert cvss_vector(std.json.Value.parse("{\"attack_vector\":\"network\"}")?).is_none()
+    for (amount, currency, wanted) in [
+        ("\"1234567.5\"", "usd", "$$1,234,567.50"), ("0", "eur", "€0"), ("-5.25", "chf", "-CHF\u{a0}5.25"), ("\"0.00\"", "US", "0 US"),
+        ("\"abc\"", "usd", "abc"),
+    ] { assert money(std.json.Value.parse(amount)?, .Some(currency.clone())) == .Some(wanted.clone()) }
+    assert money(.Null, .None).is_none()
+}
+
+test "file names come from the title and stay inside the folder" {
+    assert report_file("5", "../../etc/passwd") == "5-etc-passwd.md"
+    assert report_file("5", "RCE | CS:GO") == "5-rce-cs-go.md"
+    assert report_file("5", "한국어") == "5-report.md"
+    assert report_file("5", "ﬁx™ Ünï ½") == "5-fixtm-uni-1-2.md"
+}
