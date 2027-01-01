@@ -113,3 +113,38 @@ test("fails with status 2 on a missing directory", () => {
   assert.equal(result.status, 2);
   assert.equal(JSON.parse(result.stdout).status, "failed");
 });
+
+test("lints every directory it is given and reports them together", () => {
+  const clean = fs.mkdtempSync(path.join(os.tmpdir(), "ts-lints-clean-"));
+  created.push(clean);
+  fs.writeFileSync(path.join(clean, "value.ts"), "export const value = 1;\n");
+  const directories = [clean, fixture("ts-app", { installed: true }), fixture("vue-app", { installed: false })];
+  const alone = directories.map((directory) => run(directory));
+  const lintAll = (...given) => {
+    const result = spawnSync(process.execPath, [runner, "--json", ...given], { cwd: os.tmpdir(), encoding: "utf8" });
+    return { status: result.status, report: JSON.parse(result.stdout) };
+  };
+  assert.deepEqual(alone.map(({ status }) => status), [0, 1, 1]);
+
+  const { status, report } = lintAll(...directories, clean);
+  assert.equal(status, 1);
+  assert.deepEqual(report.roots, directories);
+  assert.deepEqual(report.files, { typed: 1, untyped: 3 });
+  assert.equal(report.findings.length, alone.flatMap((single) => single.report.findings).length);
+  for (const directory of directories.slice(1)) {
+    assert.ok(report.findings.some((finding) => finding.file.startsWith(`${path.basename(directory)}/`)));
+  }
+
+  const missing = lintAll(directories[1], path.join(clean, "missing"));
+  assert.equal(missing.status, 2);
+  assert.equal(missing.report.status, "failed");
+  assert.deepEqual(missing.report.findings.length, alone[1].report.findings.length);
+  assert.match(missing.report.errors[0], /missing is not a directory/u);
+});
+
+test("prints a tool failure on standard error only", () => {
+  const result = spawnSync(process.execPath, [runner, path.join(os.tmpdir(), "ts-lints-missing")], { encoding: "utf8" });
+  assert.equal(result.status, 2);
+  assert.equal(result.stdout, "");
+  assert.match(result.stderr, /^ts-lints: .*is not a directory/u);
+});
