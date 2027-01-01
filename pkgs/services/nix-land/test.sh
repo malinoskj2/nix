@@ -124,7 +124,7 @@ cgroup_level() {
   printf 'low 0\nhigh 0\nmax 0\noom 0\noom_kill 0\noom_group_kill 0\n' >"cgroup/$1/memory.events"
 }
 daemon=agent.slice/agent-nix.slice/nix-daemon.service
-# home's caps: agent.slice 74G, agent-nix.slice uncapped, nix-daemon 32G high and 38G max, with
+# Caps laid out like home's: agent.slice 74G, agent-nix.slice uncapped, nix-daemon 32G high and 38G max, with
 # 20 GiB charged to agent.slice (54 GiB room) and 2 GiB to the daemon (30 GiB room).
 cgroups() {
   rm -rf cgroup

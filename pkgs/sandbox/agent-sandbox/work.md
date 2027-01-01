@@ -9,7 +9,7 @@ This sandbox runs on the work Mac's NixOS VM (`mac-vm`, aarch64), not on `home`.
 - This sandbox doesn't run Steam. It keeps Docker's default seccomp profile, with only the additions in the Nix repo's `pkgs/sandbox/agent-sandbox/seccomp-additions.json` (LLDB's ASLR switch), and Docker's masked `/proc`, so bubblewrap and anything built on it can't run here.
 - `$AGENT_SANDBOX_EGRESS` is `1` here: the sandbox sits on the proxy's internal network with no direct route out. Outside names don't resolve, so use tools that honour the proxy variables; a client that ignores them fails rather than going out directly. Reach disposable siblings directly at the addresses `sandbox-runner` prints.
 - `sandbox-runner sandbox launch` starts siblings without a GPU, and refuses `--steam`.
-- Memory is much tighter than above. Read the limits from `/run/agent-sandbox-cgroup` and `/run/agent-cgroup` rather than assuming 64G and 74G, and start another cargo build or test only when both leave 4G by the same measure.
+- Memory is much tighter than above. Read the limits from `/run/agent-sandbox-cgroup` and `/run/agent-cgroup` rather than assuming 88G, and start another cargo build or test only when both leave 4G by the same measure.
 
 ### Account sign-ups and logins
 
