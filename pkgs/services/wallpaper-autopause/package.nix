@@ -3,7 +3,6 @@
   glib,
   hyprland,
   jq,
-  lib,
   socat,
   systemd,
   wallpaper-randomize,
@@ -25,6 +24,6 @@ writeShellApplication {
   text = builtins.readFile ./wallpaper-autopause.sh;
   meta = {
     description = "Pause video wallpapers on occupied workspaces and the lock screen";
-    platforms = lib.platforms.linux;
+    inherit (wallpaper-randomize.meta) platforms;
   };
 }

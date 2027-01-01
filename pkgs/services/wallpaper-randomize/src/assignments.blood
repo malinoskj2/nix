@@ -1,0 +1,31 @@
+namespace wallpaper
+
+@derive(std.Json)
+priv struct Saved { assignments: Map<str, std.json.Value> }
+
+fn assigned(assignments: Map<str, std.json.Value>, monitor: str) -> str {
+    match assignments.lookup(monitor) { .Some(.Str(path)) => path.clone(), _ => "" }
+}
+
+/// What the owner saved last, or nothing when the file is missing or damaged.
+fn read_assignments(path: str) -> Map<str, std.json.Value> needs { std.sys.Fs } fails { std.sys.IoError } {
+    try { std.json.decode<Saved>(std.sys.Fs.read_text(path)?)?.assignments } catch {
+        std.sys.IoError { kind: .NotFound, .. } => Map.new(),
+        std.Malformed { .. } => Map.new(),
+        std.json.Bad { .. } => Map.new(),
+        unreadable => fail unreadable,
+    }
+}
+
+fn write_assignments(path: str, move assignments: Map<str, std.json.Value>, picks: [Pick])
+    needs { std.sys.Fs }
+    fails { std.sys.IoError }
+{
+    for pick in picks { assignments.insert(pick.monitor.clone(), .Str(pick.video.clone())) }
+    let file = std.sys.AtomicFile.create(path, 0o600)?
+    if (try file.write_all("${std.json.encode_pretty(Saved { assignments })}\n")) is .Err(unwritten) {
+        std.sys.AtomicFile.abort(move file)
+        fail unwritten
+    }
+    std.sys.AtomicFile.commit(move file)?
+}
