@@ -240,6 +240,7 @@
             blood-kit = self'.packages.blood-kit;
             game-latency-check = self'.packages.game-latency-check.tests.unit;
             amd-co = self'.packages.amd-co.tests.unit;
+            monitor-recorder = self'.packages.monitor-recorder.tests.unit;
             wallpaper-randomize = self'.packages.wallpaper-randomize.tests.unit;
             basalt-a3b = self'.packages.basalt-a3b.tests.profile;
             basalt-a3b-ffmpeg = self'.packages.basalt-a3b.tests.ffmpeg;

@@ -1,0 +1,89 @@
+namespace recorder
+
+@derive(std.Json)
+pub struct Monitor { pub name: str, pub description: str = "" }
+
+pub struct Choice { pub monitor: str, pub codec: Codec, pub container: Container }
+
+fn monitors() -> Vec<Monitor> needs { std.sys.Process } fails { kit.Failed } {
+    let text = kit.capture(["hyprctl", "monitors", "-j"], 10) catch {
+        e => fail kit.failed("${e.message}; run this inside a Hyprland session"),
+    }
+    let found: Option<Vec<Monitor>> = try std.json.decode<Vec<Monitor>>(text)
+    let .Some(list) = found else { fail kit.failed("hyprctl gave no list of monitors; run this inside a Hyprland session") }
+    if list.is_empty() { fail kit.failed("no active Hyprland monitors found") }
+    list
+}
+
+/// The options given and, when no monitor is named, what the person picks for the others.
+/// `.None` means they closed a picker.
+fn choose(args: Args, monitors: [Monitor]) -> Option<Choice> needs { std.sys.Stdio } fails { kit.Failed } {
+    if args.monitor is .Some(name) {
+        let names = [m.name.clone() for m in monitors]
+        if !names.contains(name) {
+            fail kit.failed("unknown monitor '$name'; active monitors: ${std.text.join(names, ", ")}")
+        }
+        return .Some(Choice {
+            monitor: name.clone(),
+            codec: args.codec ?? .H264,
+            container: args.container ?? .Mkv,
+        })
+    }
+    if !std.sys.Stdio.is_tty(0) { fail kit.failed("nobody can pick a monitor without a terminal; use --monitor NAME") }
+    let input = std.bytes.Bytes.new()
+    let screens = ["${m.name} — ${m.description}" for m in monitors]
+    let .Some(screen) = pick("Monitor to record (Ctrl+D to cancel): ", screens, mut input)? else { return .None }
+    let codec = args.codec
+    if codec.is_none() {
+        let .Some(i) = pick("Video codec: ", ["h264", "h265", "av1"], mut input)? else { return .None }
+        codec = .Some([Codec.H264, Codec.H265, Codec.Av1][i])
+    }
+    let container = args.container
+    if container.is_none() {
+        let .Some(i) = pick("Container: ", ["mkv", "mp4"], mut input)? else { return .None }
+        container = .Some([Container.Mkv, Container.Mp4][i])
+    }
+    .Some(Choice { monitor: monitors[screen].name.clone(), codec: codec ?? .H264, container: container ?? .Mkv })
+}
+
+/// Asks for one of `choices` by number, as the shell's `select` does, and answers its index.
+fn pick(prompt: str, choices: [str], mut input: std.bytes.Bytes) -> Option<u64>
+    needs { std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let menu: str = ""
+    for i in 0..choices.len() { menu.push("${i + 1}) ${choices[i]}\n") }
+    show(menu)?
+    loop {
+        show(prompt)?
+        let .Some(line) = read_line(mut input)? else {
+            show("\n")?
+            return .None
+        }
+        let answer = line.trim()
+        for i in 0..choices.len() { if answer == "${i + 1}" { return .Some(i) } }
+        if answer.is_empty() { show(menu)? } else { show("Select a number from the list.\n")? }
+    }
+}
+
+fn show(text: str) needs { std.sys.Stdio } fails { kit.Failed } {
+    std.sys.Stdio.write_err_bytes(text) catch { e => fail kit.failed("cannot write to the terminal: $e") }
+}
+
+/// The next line of standard input. `input` keeps what was read past it.
+fn read_line(mut input: std.bytes.Bytes) -> Option<str> needs { std.sys.Stdio } fails { kit.Failed } {
+    loop {
+        let bytes = input.view_of()
+        for i in 0..bytes.len() {
+            if bytes[i] == '\n' {
+                let line = std.text.from_utf8_lossy(bytes[0..i].to_vec())
+                let rest = bytes[i + 1..bytes.len()].to_vec()
+                input.clear()
+                input.push_bytes(rest)
+                return .Some(line)
+            }
+        }
+        let count = std.sys.Stdio.read_in(mut input) catch { e => fail kit.failed("cannot read the terminal: $e") }
+        if count == 0 { return .None }
+    }
+}

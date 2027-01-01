@@ -1,0 +1,118 @@
+namespace recorder
+
+const TERM: i32 = 15
+const TICK_NS: u64 = 20_000_000
+const FULL_PIPE_NS: u64 = 2_000_000
+
+/// Pipes the recorder into the muxer and waits for both, answering the signal that stopped them.
+/// Each runs in its own process group, so the terminal's Ctrl+C and hangup reach only this
+/// program. It passes the first one on as TERM and waits while they finish the file.
+fn run_pipeline(recorder_argv: Vec<str>, muxer_argv: Vec<str>, signals: std.sys.SignalWatcher) -> Option<std.sys.Signal>
+    needs { std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let muxer = start(muxer_argv, .Pipe, .Inherit)?
+    let recorder = start(recorder_argv, .Null, .Capture) catch {
+        failure => {
+            muxer.abort()
+            fail failure
+        },
+    }
+    let stopped: Option<std.sys.Signal> = .None
+    let cut_short = !forward(mut recorder, mut muxer, signals, mut stopped)
+    muxer.close_stdin()
+    if cut_short { terminate(recorder.pid()) }
+    let both = [recorder.pid(), muxer.pid()]
+    let recorded = wait_for(mut recorder, both, signals, mut stopped)
+    let _ = recorder.close_exit() ?? .Unknown
+    let muxed = wait_for(mut muxer, [muxer.pid()], signals, mut stopped)
+    let _ = muxer.close_exit() ?? .Unknown
+    if stopped.is_some() { return stopped }
+    if !(muxed is .Code(0)) { fail kit.failed("ffmpeg ${ending(muxed)}") }
+    if cut_short { fail kit.failed("ffmpeg stopped before the recorder did") }
+    if !(recorded is .Code(0)) { fail kit.failed("wf-recorder ${ending(recorded)}") }
+    .None
+}
+
+priv fn start(argv: Vec<str>, stdin: std.sys.StdinMode, stdout: std.sys.Stream) -> std.sys.IoChild
+    needs { std.sys.Process }
+    fails { kit.Failed }
+{
+    let options = std.sys.SpawnOptions {
+        stdin,
+        stdout: stdout.clone(),
+        stderr: .Inherit,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    std.sys.spawn_io(std.sys.argv_command(argv), options) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ${argv[0]}: ${kind.message()}"),
+    }
+}
+
+/// Copies until the recorder ends, or answers false when the muxer stopped reading first.
+priv fn forward(
+    mut recorder: std.sys.IoChild,
+    mut muxer: std.sys.IoChild,
+    signals: std.sys.SignalWatcher,
+    mut stopped: Option<std.sys.Signal>,
+) -> bool
+    needs { std.sys.Process, std.sys.Signals }
+{
+    let pids = [recorder.pid(), muxer.pid()]
+    let chunk = std.bytes.Bytes.new()
+    loop {
+        heed(std.sys.Signals.try_recv(signals) ?? .None, pids, mut stopped)
+        chunk.clear()
+        let count = recorder.read_stdout_within(mut chunk, TICK_NS) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            std.sys.IoError { .. } => return true,
+        }
+        if count == 0 { return true }
+        let sent: u64 = 0
+        while sent < chunk.len() {
+            sent += muxer.write_some(chunk.view_of()[sent..chunk.len()]) catch {
+                std.sys.IoError { kind: .WouldBlock, .. } => {
+                    heed(std.sys.Signals.wait(signals, .Some(FULL_PIPE_NS)) ?? .None, pids, mut stopped)
+                    0
+                },
+                std.sys.IoError { .. } => return false,
+            }
+        }
+    }
+}
+
+priv fn wait_for(
+    mut child: std.sys.IoChild,
+    pids: [u32],
+    signals: std.sys.SignalWatcher,
+    mut stopped: Option<std.sys.Signal>,
+) -> std.sys.Exit
+    needs { std.sys.Process, std.sys.Signals }
+{
+    loop {
+        let exit = child.wait_within(TICK_NS) catch { std.sys.IoError { .. } => .Some(.Unknown) }
+        if exit is .Some(status) { return status }
+        heed(std.sys.Signals.try_recv(signals) ?? .None, pids, mut stopped)
+    }
+}
+
+/// Only the first signal counts: ffmpeg abandons the file after several.
+priv fn heed(signal: Option<std.sys.Signal>, pids: [u32], mut stopped: Option<std.sys.Signal>)
+    needs { std.sys.Process }
+{
+    if signal.is_none() || stopped.is_some() { return }
+    stopped = signal
+    for pid in pids { terminate(pid) }
+}
+
+priv fn terminate(pid: u32) needs { std.sys.Process } { std.sys.Process.kill(pid.to_u64(), TERM) ?? () }
+
+priv fn ending(exit: std.sys.Exit) -> str {
+    match exit {
+        .Code(code) => "exited with status $code",
+        .Signal(number) => "was killed by signal $number",
+        .Unknown => "ended abnormally",
+    }
+}
