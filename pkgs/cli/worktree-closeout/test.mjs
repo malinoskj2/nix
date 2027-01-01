@@ -1727,6 +1727,127 @@ test('a Dispatch without a workspace still blocks unless worker-show proves it n
   }
 })
 
+const missingBaseError = 'Command failed: /nix/store/8xzzgww882dsr6h5lwi6llkihp4hs97m-orca-host-git/git -c core.fsmonitor= ' +
+  '-c checkout.workers=4 worktree add --no-track -b surf-16-water-impact ' +
+  '/home/jesse/orca/workspaces/river-boy/surf-16-water-impact origin/main\nfatal: invalid reference: origin/main\n'
+
+// worker-show for ctx_3a626c5fb475, without its launch details and timestamps.
+function missingBase({ row, show }) {
+  const identity = { dispatchId: 'ctx_3a626c5fb475', taskId: 'task_f0d90b0e4ce0', runId: row.runId }
+  const projection = {
+    ...identity, id: identity.dispatchId, role: 'worker', parent: null, provider: null,
+    host: { kind: 'local', id: 'local' }, workspace: null,
+    stage: { worker: 'failed', dispatch: 'failed', detail: 'released', activity: 'unknown' },
+    outcome: 'failed', liveness: { verdict: 'exited', source: 'execution_host' },
+    evidence: { durable: true, liveStatus: 'unavailable', lastObservedAt: null },
+    resource: { state: 'absent', reason: 'not_materialized' }, nextAction: { kind: 'none', argv: [] },
+    attention: { categories: ['failure'], requiresAction: false },
+  }
+  Object.assign(row, identity, { projection })
+  for (const key of Object.keys(show)) delete show[key]
+  Object.assign(show, {
+    dispatch: {
+      id: identity.dispatchId, runId: identity.runId, taskId: identity.taskId, contractVersion: 1,
+      assigneeHandle: null, assigneePaneKey: null, processIncarnation: null, retryOfDispatchId: null,
+      creatorDispatchId: null, followUpOf: null, hostScope: null, status: 'failed', failureCount: 1,
+      lastFailure: missingBaseError, terminationReason: null,
+    },
+    worker: {
+      dispatchId: identity.dispatchId, state: 'failed', stage: 'released', worktreeId: null,
+      agentTerminalHandle: null, setupState: 'not_applicable', effects: [], residualResources: [],
+      startOptions: {
+        worktree: 'new-top-level', background: true, resolvedWorktreeId: null, name: 'surf-16-water-impact',
+        baseBranch: 'origin/main', terminal: null, agent: 'codex',
+      },
+      lastError: missingBaseError,
+    },
+    projection: structuredClone(projection), handedOnTo: null, terminalResource: null, terminal: null,
+    observation: { status: 'unattached', exactWorker: false }, autoReleaseAt: null, coordinatedFrom: null,
+  })
+}
+
+function missingBaseAccounting(bound, change = () => {}) {
+  let id
+  const data = startFailedAccounting(bound, failed => {
+    missingBase(failed)
+    id = failed.row.dispatchId
+    change(failed)
+  })
+  data['worker-show'][id] = data['worker-show'][failedList.dispatchId]
+  return data
+}
+
+test('a released worker whose base Git could not find never had a checkout', t => {
+  for (const bound of [false, true]) {
+    const { result, work, backup } = fixture(t, 'unreadable-none', ['--dry-run'], { initial: missingBaseAccounting(bound) })
+    assert.equal(result.status, 0, `${bound}: ${result.stderr}`)
+    assert(existsSync(work) && !existsSync(backup))
+  }
+})
+
+test('a released worker without a workspace blocks when any part of that record differs', t => {
+  const both = (failed, change) => [failed.row.projection, failed.show.projection].forEach(change)
+  const error = (from, to) => ({ show }) => {
+    const text = missingBaseError.replace(from, to)
+    assert.notEqual(text, missingBaseError)
+    show.worker.lastError = show.dispatch.lastFailure = text
+  }
+  for (const [reason, change] of Object.entries({
+    rowStage: ({ row }) => { row.projection.stage.detail = 'worktree_create' },
+    showStage: ({ show }) => { show.projection.stage.detail = 'worktree_create' },
+    workerStage: ({ show }) => { show.worker.stage = 'worktree_create' },
+    allStages: failed => { both(failed, p => { p.stage.detail = 'worktree_create' }); failed.show.worker.stage = 'worktree_create' },
+    rowLiveness: ({ row }) => { row.projection.liveness = { verdict: 'unverifiable', reason: 'never_attached' } },
+    bothLiveness: failed => both(failed, p => { p.liveness = { verdict: 'unverifiable', reason: 'never_attached' } }),
+    missingStatus: failed => both(failed, p => { p.liveness = { verdict: 'unverifiable', reason: 'missing_status' } }),
+    extraReason: failed => both(failed, p => { p.liveness.reason = 'missing_status' }),
+    live: failed => both(failed, p => { p.liveness.verdict = 'live' }),
+    resourceRelease: failed => both(failed, p => { p.liveness.source = 'resource_release' }),
+    attention: failed => both(failed, p => { p.attention = { categories: ['failure', 'unverifiable'], requiresAction: true } }),
+    circuitBroken: failed => {
+      both(failed, p => { p.stage.dispatch = 'circuit_broken' })
+      failed.row.dispatchStatus = failed.show.dispatch.status = 'circuit_broken'
+    },
+    resource: failed => both(failed, p => { p.resource = { state: 'released', id: 'resource9' } }),
+    rowWorkspace: ({ row }) => { row.projection.workspace = { id: 'fixture' } },
+    showWorkspace: ({ show }) => { show.projection.workspace = { id: 'fixture' } },
+    rowResource: ({ row }) => { row.resource = { id: 'resource9' } },
+    rowTerminal: ({ row }) => { row.agentTerminalHandle = 'term9' },
+    worktreeId: ({ show }) => { show.worker.worktreeId = 'fixture' },
+    resolved: ({ show }) => { show.worker.startOptions.resolvedWorktreeId = 'fixture' },
+    reused: ({ show }) => { show.worker.startOptions.worktree = 'current' },
+    effect: ({ show }) => { show.worker.effects = [{ kind: 'worktree', id: 'repo::/elsewhere' }] },
+    residual: ({ show }) => { show.worker.residualResources = [{ kind: 'worktree', id: 'fixture' }] },
+    terminalHandle: ({ show }) => { show.worker.agentTerminalHandle = 'term9' },
+    terminal: ({ show }) => { show.terminal = { handle: 'term9' } },
+    terminalResource: ({ show }) => { show.terminalResource = { id: 'resource9' } },
+    assigned: ({ show }) => { show.dispatch.assigneeHandle = 'term9' },
+    incarnation: ({ show }) => { show.dispatch.processIncarnation = 'structured:session' },
+    attached: ({ show }) => { show.observation.status = 'exited' },
+    handoff: ({ show }) => { show.handedOnTo = 'ctx_another' },
+    workerErrorOnly: ({ show }) => { show.dispatch.lastFailure = null },
+    dispatchErrorOnly: ({ show }) => { show.worker.lastError = null },
+    noError: ({ show }) => { show.worker.lastError = show.dispatch.lastFailure = null },
+    refreshError: ({ show }) => { show.worker.lastError = show.dispatch.lastFailure = failedShow.lastError.slice('never started: '.length) },
+    branchExists: error('fatal: invalid reference: origin/main', "fatal: a branch named 'surf-16-water-impact' already exists"),
+    checkoutFailed: error('fatal: invalid reference: origin/main', 'fatal: unable to checkout working tree'),
+    otherReference: error('reference: origin/main', 'reference: origin/next'),
+    earlierOutput: error('\nfatal:', '\nPreparing worktree\nfatal:'),
+    laterOutput: error(/$/u, 'fatal: cleanup failed\n'),
+    otherCommand: error('worktree add', 'worktree move'),
+    forced: error('--no-track', '--force --no-track'),
+    otherGit: error('/nix/store/8xzzgww882dsr6h5lwi6llkihp4hs97m-orca-host-git/git', '/tmp/git'),
+    otherCheckout: error('river-boy/surf-16-water-impact', 'river-boy/surf-15'),
+    otherName: ({ show }) => { show.worker.startOptions.name = 'surf-15' },
+    otherBase: ({ show }) => { show.worker.startOptions.baseBranch = 'origin/next' },
+  })) {
+    const { result, work, backup } = fixture(t, 'unreadable-none', ['--dry-run'], { initial: missingBaseAccounting(false, change) })
+    assert.equal(result.status, 1, reason)
+    assert.match(result.stderr, /cannot verify Orca worker accounting/u, reason)
+    assert(existsSync(work) && !existsSync(backup), reason)
+  }
+})
+
 test('landing keeps the local branch, verifies the exact rebased suffix and refuses whitespace changes', t => {
   for (const mode of ['landing-direct', 'landing-rebase', 'landing-changed', 'landing-unpublished', 'landing-dirty', 'landing-hidden']) {
     const data = { initial: chatAccounting() }

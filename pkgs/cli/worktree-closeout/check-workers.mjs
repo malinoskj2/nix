@@ -275,19 +275,30 @@ function coordinator(scope, worktree) {
   throw Error('cannot verify this coordinator owns the worker Run')
 }
 
+// A released worker can have had a checkout. Git resolves the base before it creates the branch or
+// the checkout, so this one failure of the recorded start proves there never was one.
+function missingBase(error, start) {
+  const failed = /^Command failed: \/nix\/store\/[0-9a-z]{32}-orca-host-git\/git -c core\.fsmonitor= -c checkout\.workers=4 worktree add --no-track -b ([a-zA-Z0-9._-]+) (?:\/[a-zA-Z0-9._-]+)+\/\1 ([a-zA-Z0-9._-]+\/[a-zA-Z0-9._/-]+)\nfatal: invalid reference: \2\n$/u.exec(error)
+  return failed !== null && failed[1] === start?.name && failed[2] === start.baseBranch
+}
+
 // Orca records a checkout left behind during creation in residualResources.
 // worktree_creating (a restart cut) lacks that guarantee.
 function neverMaterialized(row) {
   const { dispatchId, dispatchStatus, taskId, runId } = row
   const legacy = row.projection?.liveness?.reason === 'missing_status'
-  const liveness = { verdict: 'unverifiable', reason: legacy ? 'missing_status' : 'never_attached' }
-  const attention = legacy
+  const released = row.projection?.stage?.detail === 'released'
+  const stage = released ? 'released' : 'worktree_create'
+  const liveness = released
+    ? { verdict: 'exited', source: 'execution_host' }
+    : { verdict: 'unverifiable', reason: legacy ? 'missing_status' : 'never_attached' }
+  const attention = legacy && !released
     ? { categories: ['failure', 'unverifiable'], requiresAction: true }
     : { categories: ['failure'], requiresAction: false }
   function absent(projection) {
     return projection?.dispatchId === dispatchId && projection.taskId === taskId && projection.runId === runId &&
       projection.workspace === null && projection.host?.kind === 'local' && projection.host.id === 'local' &&
-      projection.outcome === 'failed' && projection.stage?.detail === 'worktree_create' &&
+      projection.outcome === 'failed' && projection.stage?.detail === stage &&
       projection.stage.worker === 'failed' && projection.stage.dispatch === dispatchStatus &&
       projection.stage.activity === 'unknown' && projection.provider == null &&
       isDeepStrictEqual(projection.liveness, liveness) && isDeepStrictEqual(projection.attention, attention) &&
@@ -295,7 +306,7 @@ function neverMaterialized(row) {
   }
 
   if (!present(taskId) || !present(runId) || row.workerState !== 'failed' ||
-      !['failed', 'circuit_broken'].includes(dispatchStatus) || row.resource !== null ||
+      !(released ? ['failed'] : ['failed', 'circuit_broken']).includes(dispatchStatus) || row.resource !== null ||
       row.terminalState !== null || row.agentTerminalHandle !== null || row.coordinatedFrom != null ||
       row.server != null || !absent(row.projection)) return false
 
@@ -308,11 +319,12 @@ function neverMaterialized(row) {
       !/^Could not refresh base ref "([a-zA-Z0-9._-]+)\/[a-zA-Z0-9._/-]+" from "\1"\. Check your network and try again\.$/u.test(worker?.lastError))) {
     return false
   }
+  if (released && !(worker?.lastError === dispatch?.lastFailure && missingBase(worker?.lastError, start))) return false
   return dispatch?.id === dispatchId && dispatch.runId === runId && dispatch.taskId === taskId &&
     dispatch.status === dispatchStatus && dispatch.assigneeHandle === null && dispatch.assigneePaneKey == null &&
     dispatch.processIncarnation == null && dispatch.followUpOf == null &&
     (dispatch.hostScope == null || isDeepStrictEqual(dispatch.hostScope, { kind: 'local', hostId: 'local' })) &&
-    worker?.dispatchId === dispatchId && worker.state === 'failed' && worker.stage === 'worktree_create' &&
+    worker?.dispatchId === dispatchId && worker.state === 'failed' && worker.stage === stage &&
     ['new-child', 'new-top-level'].includes(start?.worktree) && start.resolvedWorktreeId == null &&
     start.terminal == null && worker.worktreeId === null && worker.agentTerminalHandle === null &&
     isDeepStrictEqual(worker.effects, []) && isDeepStrictEqual(worker.residualResources, []) &&
