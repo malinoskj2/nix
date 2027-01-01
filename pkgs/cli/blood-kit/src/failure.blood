@@ -1,0 +1,37 @@
+namespace kit
+
+/// Why a tool stops. Build one with `kit.failed` or `kit.usage`.
+@derive(Eq, Show)
+pub struct Failed {
+    pub kind: str
+    pub message: str
+    pub code: u8
+}
+
+@derive(std.Json)
+priv struct ErrorDetail { kind: str, message: str }
+
+@derive(std.Json)
+priv struct ErrorReport { error: ErrorDetail }
+
+/// The work could not be done: exit 1. Say what failed and what to do next.
+pub fn failed(message: str) -> Failed {
+    Failed { kind: "failed", message: message.clone(), code: 1 }
+}
+
+/// The command line is wrong in a way the option types can't express: exit 2.
+pub fn usage(message: str) -> Failed {
+    Failed { kind: "usage", message: message.clone(), code: 2 }
+}
+
+priv fn report(name: str, json: bool, failure: Failed) -> u8 needs { std.sys.Stdio } {
+    if json {
+        let detail = ErrorDetail { kind: failure.kind.clone(), message: failure.message.clone() }
+        try { print_json(ErrorReport { error: detail })? } catch {
+            unwritten => std.sys.Stdio.eprintln("$name: ${unwritten.message}"),
+        }
+    } else {
+        std.sys.Stdio.eprintln("$name: ${failure.message}")
+    }
+    failure.code
+}

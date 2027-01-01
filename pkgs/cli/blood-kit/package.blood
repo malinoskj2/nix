@@ -1,0 +1,4 @@
+Package {
+    name: "kit"
+    caps: [.Env, .Process, .Stdio]
+}

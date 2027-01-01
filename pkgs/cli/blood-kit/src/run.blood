@@ -1,0 +1,37 @@
+namespace kit
+
+/// Runs `body` with the parsed command line as the whole program and answers its exit code:
+/// 0 after help or success, 2 after a refused command line, and the failure's own code otherwise.
+/// With `--json` on the command line every failure is `{"error":{"kind","message"}}` on standard
+/// output. Without it, a failure is one `name: message` line on standard error.
+@inline
+pub fn run<T: cli.Command>(name: str, body: T -> Result<(), Failed>) -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    let args = std.os.args()
+    let json = wants_json(args)
+    match try cli.parse_spec<T>(cli.describe<T>(name), args) {
+        .Ok(parsed) => match body(parsed) {
+            .Ok(_) => 0,
+            .Err(failure) => report(name, json, failure),
+        },
+        .Err(stopped) => if stopped.code == 0 {
+            cli.report(move stopped)
+        } else {
+            report(name, json, usage("${refusal(stopped.message)}; run '$name --help'"))
+        },
+    }
+}
+
+/// The reason in a refusal, which `cli` words as an `error:` paragraph before its tips and usage.
+priv fn refusal(message: str) -> str {
+    let reason = message.split("\n\n")[0].clone()
+    let words = std.text.join(std.text.split_whitespace(reason), " ")
+    std.text.strip_prefix(words, "error: ") ?? words
+}
+
+priv fn wants_json(args: [str]) -> bool {
+    for arg in args {
+        if arg == "--" { return false }
+        if arg == "--json" { return true }
+    }
+    false
+}

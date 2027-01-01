@@ -1,0 +1,36 @@
+namespace kit
+
+/// Runs `argv`, killing it after `seconds`, and answers what it printed. The failure names the
+/// program, how it ended and the last line it wrote to standard error.
+pub fn capture(argv: Vec<str>, seconds: u64) -> str needs { std.sys.Process } fails { Failed } {
+    let output = outcome(argv, seconds)?
+    if !(output.status is .Code(0)) {
+        fail failed("${argv[0]} ${ending(output.status)}${last_line(output.stderr)}")
+    }
+    output.stdout
+}
+
+/// Like `capture`, for a program whose exit status is an answer rather than a failure.
+pub fn outcome(argv: Vec<str>, seconds: u64) -> std.sys.Output needs { std.sys.Process } fails { Failed } {
+    let command = std.sys.argv_command(argv)
+    command.stdout = .Capture
+    std.sys.timeout(mut command, seconds * 1_000_000_000)
+    try { std.sys.Process.run_status(command)? } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail failed("${argv[0]} is not installed or not on PATH"),
+        std.sys.IoError { kind: .TimedOut, .. } => fail failed("${argv[0]} did not finish within $seconds s"),
+        std.sys.IoError { kind, .. } => fail failed("cannot run ${argv[0]}: $kind"),
+    }
+}
+
+priv fn ending(status: std.sys.Exit) -> str {
+    match status {
+        .Code(code) => "exited with status $code",
+        .Signal(number) => "was killed by signal $number",
+        .Unknown => "ended abnormally",
+    }
+}
+
+priv fn last_line(text: str) -> str {
+    let lines = text.trim().lines()
+    if lines.is_empty() { "" } else { ": ${lines[lines.len() - 1].trim()}" }
+}

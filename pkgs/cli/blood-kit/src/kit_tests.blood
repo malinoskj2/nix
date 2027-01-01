@@ -1,0 +1,125 @@
+namespace kit.tests
+
+/// Greet somebody.
+@derive(cli.Command)
+priv struct Args {
+    @cli.Command(positional: true, help: "Who to greet")
+    name: str
+    @cli.Command(help: "Print JSON")
+    json: bool
+}
+
+@derive(std.Json)
+priv struct Greeting { text: str }
+
+priv struct Ran { code: u8, stdout: str, stderr: str }
+
+priv fn greet(args: Args) needs { std.sys.Stdio } fails { kit.Failed } {
+    if args.name == "nobody" { fail kit.failed("nobody is here; name somebody") }
+    if args.name == "1" { fail kit.usage("a name isn't a number") }
+    if args.json { kit.print_json(Greeting { text: "hi ${args.name}" })? } else { kit.print("hi ${args.name}\n")? }
+}
+
+priv fn run(words: [str]) -> Ran fails { std.Malformed } {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        for word in words { std.sys.Env.Test.push_arg(word) }
+        let code = kit.run<Args>("greet") { args => try greet(args) }
+        Ran {
+            code,
+            stdout: std.sys.Stdio.Capture.stdout_text()?,
+            stderr: std.sys.Stdio.Capture.stderr_text()?,
+        }
+    }
+}
+
+test "success prints data on stdout and exits 0" {
+    let plain = run(["ana"])?
+    assert plain.code == 0
+    assert plain.stdout == "hi ana\n"
+    assert plain.stderr == ""
+    assert run(["ana", "--json"])?.stdout == "{\n  \"text\": \"hi ana\"\n}\n"
+}
+
+test "help is data, even beside other arguments" {
+    let help = run(["--help"])?
+    assert help.code == 0
+    assert help.stdout.contains("Usage: greet [OPTIONS] <NAME>")
+    assert help.stderr == ""
+}
+
+test "a failure exits 1 and names the tool" {
+    let failed = run(["nobody"])?
+    assert failed.code == 1
+    assert failed.stdout == ""
+    assert failed.stderr == "greet: nobody is here; name somebody\n"
+}
+
+test "a refused command line exits 2 and points at help" {
+    let refusals: Vec<Vec<str>> = [["ana", "--nope"], ["ana", "bob"], ["1"], []]
+    for words in refusals {
+        let refused = run(words)?
+        assert refused.code == 2
+        assert refused.stdout == ""
+        assert refused.stderr.starts_with("greet: ")
+    }
+    assert run([])?.stderr == "greet: the following required arguments were not provided: <NAME>; run 'greet --help'\n"
+    assert run(["ana", "--nope"])?.stderr == "greet: unexpected argument '--nope' found; run 'greet --help'\n"
+}
+
+test "json covers every failure, wherever --json comes" {
+    for words in [["nobody", "--json"], ["--json", "nobody"]] {
+        let failed = run(words)?
+        assert failed.code == 1
+        assert failed.stderr == ""
+        let error = std.json.Value.parse(failed.stdout)?.get("error")?
+        assert error.get("kind")?.as_str() == .Some("failed")
+        assert error.get("message")?.as_str() == .Some("nobody is here; name somebody")
+    }
+    let refused = run(["--nope", "--json"])?
+    assert refused.code == 2
+    assert std.json.Value.parse(refused.stdout)?.get("error")?.get("kind")?.as_str() == .Some("usage")
+}
+
+test "--json after -- is an operand" {
+    let greeted = run(["--", "--json"])?
+    assert greeted.stdout == "hi --json\n"
+}
+
+priv fn message(result: Result<str, kit.Failed>) -> str {
+    match result {
+        .Ok(text) => "ok $text",
+        .Err(failure) => failure.message.clone(),
+    }
+}
+
+test "capture answers output and explains failures" {
+    provide { kit.Scripted([
+        .{ command: "date +%Y", stdout: "2027\n" },
+        .{ command: "git push", code: 128, stderr: "hint: x\nfatal: no remote\n" },
+    ]) } {
+        assert message(try kit.capture(["date", "+%Y"], 1)) == "ok 2027\n"
+        assert message(try kit.capture(["git", "push"], 1)) == "git exited with status 128: fatal: no remote"
+        assert message(try kit.capture(["absent"], 1)) == "absent is not installed or not on PATH"
+    }
+}
+
+test "capture runs real programs and stops one that hangs" {
+    provide { std.sys.SystemProcess } {
+        assert message(try kit.capture(["echo", "a b"], 1)) == "ok a b\n"
+        assert message(try kit.capture(["sleep", "30"], 1)) == "sleep did not finish within 1 s"
+    }
+}
+
+test "orca answers the result or Orca's own error" {
+    provide { kit.Scripted([
+        .{ command: "orca-json worktree ps", stdout: "{\"id\":\"1\",\"ok\":true,\"result\":{\"worktrees\":[]}}" },
+        .{ command: "orca-json worktree show", code: 1, stdout: "{\"ok\":false,\"error\":{\"code\":\"x\",\"message\":\"selector_not_found\"}}" },
+        .{ command: "orca-json status", code: 1, stderr: "runtime is not running\n" },
+    ]) } {
+        assert kit.orca(["worktree", "ps"])?.get("worktrees")?.len() == 0
+        let refused = try kit.orca(["worktree", "show"])
+        assert refused is .Err(e) && e.message == "orca worktree show: selector_not_found"
+        let silent = try kit.orca(["status"])
+        assert silent is .Err(e) && e.message == "orca status gave no JSON answer: it exited with status 1: runtime is not running"
+    }
+}

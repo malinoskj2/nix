@@ -158,6 +158,7 @@
           "basalt-aktor"
           "betterleaks-push-gate"
           "blood"
+          "blood-kit"
           "bot-sandbox-refresh"
           "discord-context"
           "dory2"

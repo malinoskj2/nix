@@ -1,0 +1,31 @@
+namespace kit
+
+/// What a fake program prints when a test runs exactly `command` (its words joined by spaces).
+pub struct Answer {
+    pub command: str
+    pub stdout: str = ""
+    pub stderr: str = ""
+    pub code: u8 = 0
+}
+
+/// Programs for tests: a command without an answer isn't installed.
+pub layer Scripted(move answers: Vec<Answer>): std.sys.Process {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let command = "${cmd.program} ${std.text.join(cmd.args, " ")}"
+        for answer in answers {
+            if answer.command == command {
+                return std.sys.Output {
+                    status: .Code(answer.code),
+                    stdout: answer.stdout.clone(),
+                    stderr: answer.stderr.clone(),
+                }
+            }
+        }
+        fail std.sys.io(.NotFound, cmd.program)
+    }
+    fn self_path() -> str fails { std.sys.IoError } { fail std.sys.io(.NotFound, "") }
+    fn pid() -> u32 { 1 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } { fail std.os.Errno { code: std.os.ESRCH } }
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}

@@ -112,6 +112,14 @@ desktop shell and its compositor plugin, built against the host Hyprland package
 Patches sit next to what applies them: a `pkgs/` package keeps its patch in its
 own directory, and overlay patches live in `overlays/patches/<package>/`.
 
+### Command-line tools
+
+Write our command-line tools in Blood, and scripts that do one straightforward thing in Bash.
+Follow [`docs/command-line-tools.md`](docs/command-line-tools.md), which has the standard every
+tool meets, the shared library and the Nix builder (`pkgs/cli/blood-kit`). Use `curl`, `ssh`,
+`sops` and similar for anything secret or encrypted, never Blood's own encryption or TLS.
+Existing tools keep their language until they are ported.
+
 ### Tasks
 
 "Create tasks" means create native Claude tasks only. Don't start work on them

@@ -1,0 +1,13 @@
+namespace kit
+
+/// Writes `text` to standard output. A reader that closed the pipe early is not a failure.
+pub fn print(text: str) needs { std.sys.Stdio } fails { Failed } {
+    try { let _ = std.sys.Stdio.write_out_or_broken_pipe(text)? } catch {
+        e => fail failed("cannot write standard output: $e"),
+    }
+}
+
+/// Writes `value` as one indented JSON value.
+pub fn print_json<T: std.Json>(value: T) needs { std.sys.Stdio } fails { Failed } {
+    print("${std.json.encode_pretty(value)}\n")?
+}
