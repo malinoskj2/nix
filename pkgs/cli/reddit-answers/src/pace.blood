@@ -1,0 +1,81 @@
+namespace answers
+
+const GAP_MS: i64 = 10_000
+const LOCK_POLL_MS: i64 = 250
+const STALE_LOCK_MS: i64 = 60_000
+
+/// How long the whole run may take.
+@derive(Copy)
+pub struct Limit { timer: std.time.Timer, seconds: u64 }
+
+pub fn limit_of(seconds: u64) -> Limit needs { std.sys.Clock } { .{ timer: std.time.Timer.start(), seconds } }
+
+/// The milliseconds left, if any.
+pub fn Limit.left_ms(limit: Limit) -> u64 needs { std.sys.Clock } fails { Trouble } {
+    let used = limit.timer.elapsed_ms()
+    if used >= limit.seconds * 1000 { fail trouble(.Timeout, "gave up after the ${limit.seconds} s timeout") }
+    limit.seconds * 1000 - used
+}
+
+fn Limit.sleep(limit: Limit, ms: i64) needs { std.sys.Clock } fails { Trouble } {
+    let left = limit.left_ms()?.to_i64()
+    std.time.sleep(std.time.millis(std.num.min(ms, left)))
+}
+
+/// Where the time of the last call is kept.
+pub fn state_folder() -> str needs { std.sys.Env } {
+    let runtime = std.sys.Env.var("XDG_RUNTIME_DIR") ?? ""
+    if runtime != "" { return "$runtime/$TOOL" }
+    "${std.sys.temp_dir()}/$TOOL-${std.os.current_euid() ?? 0}"
+}
+
+/// Waits until 10 s after the last call by any process, and claims that time.
+pub fn wait_turn(folder: str, limit: Limit) needs { std.sys.Clock, std.sys.Fs } fails { Trouble } {
+    make(folder, 0o700)?
+    let lock = "$folder/lock"
+    take(lock, limit)?
+    let claimed = try claim("$folder/last-request", limit)
+    release(lock)?
+    claimed?
+}
+
+/// Makes a folder and says whether it was new.
+fn make(folder: str, mode: u32) -> bool needs { std.sys.Fs } fails { Trouble } {
+    try { std.sys.Fs.create_dir_mode(folder, mode)?; true } catch {
+        std.sys.IoError { kind: .Exists, .. } => false,
+        std.sys.IoError { kind, .. } => fail unusable(folder, kind),
+    }
+}
+
+priv fn unusable(path: str, kind: std.sys.IoKind) -> Trouble { changed("cannot use $path: $kind") }
+
+/// A folder can be made only once, so making it takes the lock.
+fn take(lock: str, limit: Limit) needs { std.sys.Clock, std.sys.Fs } fails { Trouble } {
+    loop {
+        if make(lock, 0o755)? { return }
+        if is_stale(lock) { release(lock)?; continue }
+        limit.sleep(LOCK_POLL_MS)?
+    }
+}
+
+fn is_stale(lock: str) -> bool needs { std.sys.Clock, std.sys.Fs } {
+    (try std.sys.Fs.stat(lock)) is .Ok(found) && std.time.wall_ns() - found.modified.ns > STALE_LOCK_MS * 1_000_000
+}
+
+fn release(lock: str) needs { std.sys.Fs } fails { Trouble } {
+    try { std.sys.Fs.remove_tree(lock)? } catch { std.sys.IoError { kind, .. } => fail unusable(lock, kind) }
+}
+
+fn claim(stamp: str, limit: Limit) needs { std.sys.Clock, std.sys.Fs } fails { Trouble } {
+    try {
+        let last: i64 = 0
+        if std.sys.Fs.exists(stamp)? { last = std.text.parse_i64(std.sys.Fs.read(stamp)?.to_str()?.trim()) ?? 0 }
+        let wait = last + GAP_MS - std.time.wall_ns() / 1_000_000
+        limit.sleep(std.num.min(std.num.max(wait, 0), GAP_MS))?
+        std.sys.Fs.write_atomic(stamp, "${std.time.wall_ns() / 1_000_000}\n")?
+    } catch {
+        std.sys.IoError { kind, .. } => fail unusable(stamp, kind),
+        std.Malformed { .. } => fail changed("$stamp is not text"),
+        Trouble { kind, message } => fail trouble(kind, message),
+    }
+}

@@ -1,5 +1,3 @@
-import { decodeEntities } from "../reddit-answers/render.ts";
-
 export type Attributes = ReadonlyMap<string, string>;
 
 interface Element {
@@ -13,6 +11,15 @@ type HtmlNode = Element | string;
 const attributeText = String.raw`(?:"[^"]*"|'[^']*'|[^'">])*`;
 const voidTags = new Set(["br", "hr", "img", "input", "source"]);
 const hiddenTags = new Set(["button", "script", "style", "svg", "template"]);
+
+function decodeEntities(value: string): string {
+  return value.replaceAll(/&(#x[0-9a-f]+|#\d+|quot|amp|apos|lt|gt);/giu, (_, entity: string) => {
+    const lower = entity.toLowerCase();
+    if (lower.startsWith("#x")) return String.fromCodePoint(Number.parseInt(lower.slice(2), 16));
+    if (lower.startsWith("#")) return String.fromCodePoint(Number.parseInt(lower.slice(1), 10));
+    return { quot: '"', amp: "&", apos: "'", lt: "<", gt: ">" }[lower] ?? `&${entity};`;
+  });
+}
 
 function parseAttributes(text: string): Attributes {
   const attributes = new Map<string, string>();

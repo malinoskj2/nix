@@ -1,7 +1,7 @@
 import { mkdir, readFile, rename, rmdir, stat, writeFile } from "node:fs/promises";
 import { join } from "node:path";
 
-import { isRecord } from "./stream.ts";
+import { isRecord } from "./record.ts";
 
 export interface PaceOptions {
   readonly dir: string;

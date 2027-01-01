@@ -1,0 +1,139 @@
+namespace answers
+
+@derive(std.Json)
+pub struct Quota { pub queriesRemaining: std.json.Value, pub timeUntilResetSeconds: std.json.Value }
+
+/// What a finished answer stream leaves behind.
+pub struct Answer { pub state: std.json.Value, pub document: std.json.Value, pub quota: Option<Quota> }
+
+pub struct Event { pub name: str, pub data: str }
+
+/// The events in a server-sent event stream.
+pub fn events_in(stream: str) -> Vec<Event> {
+    let events: Vec<Event> = []
+    let name = "message"
+    let data: Vec<str> = []
+    let lines = stream.replace("\r\n", "\n").replace("\r", "\n").split("\n")
+    lines.push("")
+    for line in lines {
+        if line == "" {
+            if !data.is_empty() { events.push(.{ name: name.clone(), data: std.text.join(data, "\n") }) }
+            name = "message"
+            data = []
+            continue
+        }
+        let colon = std.text.find(line, ":") ?? line.len
+        let value = if colon < line.len { line[colon + 1..line.len].clone() } else { "" }
+        value = std.text.strip_prefix(value, " ") ?? value
+        match line[0..colon] {
+            "event" => name = value,
+            "data" => data.push(value),
+            _ => {},
+        }
+    }
+    events
+}
+
+/// Rebuilds the answer from its stream. Server text in a failure goes through `clean` first.
+pub fn read_stream(stream: str, clean: str -> str) -> Answer fails { Trouble } {
+    let state = std.json.ObjectBuilder.finish(std.json.object())
+    let quota: Option<Quota> = .None
+    let finished = false
+    let seen: Vec<str> = []
+    for event in events_in(stream) {
+        if !seen.contains(event.name) { seen.push(event.name.clone()) }
+        match event.name {
+            "patch" => {
+                let .Ok(patch) = try std.json.Value.parse(event.data) else {
+                    fail changed("Reddit Answers sent a patch this client cannot apply: it is not JSON")
+                }
+                state = apply_patch(state, patch)?
+            },
+            "userQuota" => if quota_in(event.data) is .Some(given) { quota = .Some(given) },
+            "success" => finished = true,
+            "error" => {
+                let message = server_message(event.data, clean)
+                let lower = std.text.ascii_lower_str(message)
+                let spent = lower.contains("quota") || lower.contains("limit") || is_spent(quota)
+                fail trouble(if spent { .Quota } else { .AnswerError }, "Reddit Answers reported an error: $message")
+            },
+            "ping" => {},
+            _ => fail changed("Reddit Answers sent an unknown ${quoted(first_chars(clean(event.name), 40))} event"),
+        }
+    }
+    if !state.is_object() { fail changed("Reddit Answers' final state is not an object") }
+    let document = at(at(state, "richtext"), "document")
+    if finished && document.is_array() && document.len() > 0 { return Answer { state, document, quota } }
+    if is_spent(quota) { fail trouble(.Quota, "Reddit Answers' anonymous query quota is used up") }
+    if finished { fail changed("Reddit Answers finished without an answer document") }
+    let names = if seen.is_empty() { "none" } else { std.text.join(seen, ", ") }
+    fail changed("Reddit Answers' stream ended before its success event (events seen: $names)")
+}
+
+priv fn is_spent(quota: Option<Quota>) -> bool { quota is .Some(given) && given.queriesRemaining.as_f64() == .Some(0.0) }
+
+priv fn quota_in(data: str) -> Option<Quota> {
+    let value = std.json.Value.parse(data) ?? .Null
+    if !value.is_object() { return .None }
+    .Some(.{
+        queriesRemaining: number_at(value, "queriesRemaining"),
+        timeUntilResetSeconds: number_at(value, "timeUntilResetSeconds"),
+    })
+}
+
+const MAX_SERVER_TEXT: u64 = 200
+
+priv fn server_message(data: str, clean: str -> str) -> str {
+    let value = std.json.Value.parse(data) ?? .Str { value: data.clone() }
+    for key in ["message", "error", "reason"] {
+        if !at(value, key).is_null() { value = at(value, key); break }
+    }
+    let message = one_spaced(clean(value.as_str() ?? value.encode()))
+    if message.char_count() > MAX_SERVER_TEXT { "${first_chars(message, MAX_SERVER_TEXT)}…" } else { message }
+}
+
+pub fn first_chars(text: str, count: u64) -> str {
+    let out = ""
+    let left = count
+    for char in text.chars() {
+        if left == 0 { break }
+        out.push_char(char)
+        left -= 1
+    }
+    out
+}
+
+/// `text` with every run of white space as one space.
+pub fn one_spaced(text: str) -> str {
+    let out = ""
+    let gap = false
+    for char in text.chars() {
+        if is_space(char) { gap = true; continue }
+        if gap { out.push(" ") }
+        gap = false
+        out.push_char(char)
+    }
+    if gap { out.push(" ") }
+    out
+}
+
+/// White space as JavaScript sees it.
+pub fn is_space(char: std.text.Char) -> bool {
+    let code: u32 = char
+    (code >= 9 && code <= 13) || code == 32 || code == 0xa0 || code == 0x1680 || (code >= 0x2000 && code <= 0x200a)
+        || code == 0x2028 || code == 0x2029 || code == 0x202f || code == 0x205f || code == 0x3000 || code == 0xfeff
+}
+
+pub fn without_end(text: str) -> str { std.text.strip_prefix(trimmed("|$text"), "|") ?? "" }
+
+pub fn trimmed(text: str) -> str {
+    let start = text.len
+    let end = 0
+    let at = 0
+    for char in text.chars() {
+        let next = at + std.text.scalar_len(text.byte(at))
+        if !is_space(char) { start = std.num.min(start, at); end = next }
+        at = next
+    }
+    if start >= end { "" } else { text[start..end].clone() }
+}

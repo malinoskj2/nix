@@ -1,0 +1,130 @@
+namespace answers
+
+pub const SITE: str = "https://www.reddit.com"
+
+@derive(std.Json)
+pub struct Thread {
+    pub id: str
+    pub title: Option<str>
+    pub subreddit: Option<str>
+    pub url: str
+    pub score: std.json.Value
+    pub comments: std.json.Value
+}
+
+priv const CONTEXT: str = "data-faceplate-tracking-context=\""
+
+/// The posts described by the tracking data of a page's cards.
+pub fn threads_in(html: str) -> Vec<Thread> {
+    let found: Vec<Thread> = []
+    let parts = html.split(CONTEXT)
+    for i in 1..parts.len() {
+        let .Ok(end) = try std.text.find(parts[i], "\"") else { continue }
+        let context = std.json.Value.parse(decoded(parts[i][0..end])) ?? .Null
+        if thread_of(context) is .Some(thread) && find_thread(found, thread.id).is_none() { found.push(thread) }
+    }
+    found
+}
+
+pub fn find_thread(threads: [Thread], id: str) -> Option<Thread> {
+    for thread in threads { if thread.id == id { return .Some(thread.clone()) } }
+    .None
+}
+
+priv fn thread_of(context: std.json.Value) -> Option<Thread> {
+    let post = at(context, "post")
+    let id = text(post, "id")?
+    if !id.starts_with("t3_") { return .None }
+    let path = text(post, "url") ?? ""
+    let url = if path.starts_with("/r/") { "$SITE$path" } else { address_of(id) }
+    let named = prefixed(text(at(context, "subreddit"), "name"))
+    .Some(.{
+        subreddit: if named.is_some() { named } else { subreddit_in(url) },
+        title: text(post, "title"),
+        score: number_at(post, "score"),
+        comments: number_at(post, "number_comments"),
+        id,
+        url,
+    })
+}
+
+priv fn address_of(id: str) -> str { "$SITE/comments/${std.text.strip_prefix(id, "t3_") ?? id}/" }
+
+/// `html` with its numeric character references and the five basic named ones replaced.
+pub fn decoded(html: str) -> str {
+    let out = ""
+    let at = 0
+    while at < html.len {
+        let next = at + std.text.scalar_len(html.byte(at))
+        if html.byte(at) == '&' {
+            let end = std.text.skip_bytes(html, next) { b => std.text.is_ascii_alnum(b) || b == '#' }
+            if html.matches_at(end, ";") && character(html[next..end]) is .Some(char) {
+                out.push_char(char)
+                at = end + 1
+                continue
+            }
+        }
+        out.push(html[at..next])
+        at = next
+    }
+    out
+}
+
+priv fn character(name: str) -> Option<std.text.Char> {
+    let lower = std.text.ascii_lower_str(name)
+    match lower {
+        "quot" => return .Some('"'),
+        "amp" => return .Some('&'),
+        "apos" => return .Some('\''),
+        "lt" => return .Some('<'),
+        "gt" => return .Some('>'),
+        _ => {},
+    }
+    let .Ok(digits) = try std.text.strip_prefix(lower, "#") else { return .None }
+    let hex = digits.starts_with("x")
+    let base: u32 = if hex { 16 } else { 10 }
+    let start: u64 = if hex { 1 } else { 0 }
+    if digits.len == start { return .None }
+    let code: u32 = 0
+    for i in start..digits.len {
+        let digit = std.enc.hex_nibble(digits.byte(i))?.to_u32()
+        if digit >= base { return .None }
+        code = std.num.min(code * base + digit, 0x110000)
+    }
+    if code < 1114112 && (code < 55296 || code > 57343) { .Some(std.text.Char(code)) } else { .None }
+}
+
+/// The distinct IDs in a list of `{"ID": …}` that start with `prefix`.
+pub fn ids_in(value: std.json.Value, prefix: str) -> Vec<str> {
+    let ids: Vec<str> = []
+    for entry in objects(value) {
+        let id = text(entry, "ID") ?? text(entry, "id") ?? ""
+        if id.starts_with(prefix) && is_id(id) && !ids.contains(id) { ids.push(id) }
+    }
+    ids
+}
+
+priv fn is_id(id: str) -> bool {
+    if id.len < 4 || id.byte(0) != 't' || !std.text.is_ascii_digit(id.byte(1)) || id.byte(2) != '_' { return false }
+    let end = std.text.skip_bytes(id, 3) { b => std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'z') }
+    end == id.len
+}
+
+pub fn follow_ups(value: std.json.Value) -> Vec<str> {
+    let queries = [text(entry, "query") ?? "" for entry in objects(value)]
+    [query.clone() for query in queries if trimmed(query) != ""]
+}
+
+/// The thread behind each ID: its card, or what the ID and the citations tell.
+pub fn threads_for(ids: [str], cards: [Thread], citations: [Citation]) -> Vec<Thread> {
+    let threads: Vec<Thread> = []
+    for id in ids {
+        if find_thread(cards, id) is .Some(card) { threads.push(card); continue }
+        let subreddit: Option<str> = .None
+        for citation in citations {
+            if citation.url.contains("/comments/${std.text.strip_prefix(id, "t3_") ?? id}/") { subreddit = citation.subreddit.clone(); break }
+        }
+        threads.push(.{ id: id.clone(), title: .None, subreddit, url: address_of(id), score: .Null, comments: .Null })
+    }
+    threads
+}

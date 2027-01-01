@@ -1,0 +1,24 @@
+namespace answers
+
+/// The member called `key`, or null.
+pub fn at(value: std.json.Value, key: str) -> std.json.Value { value.get(key) ?? .Null }
+
+pub fn text(value: std.json.Value, key: str) -> Option<str> { at(value, key).as_str() }
+
+/// The objects in a list. Anything else counts as an empty list.
+pub fn objects(value: std.json.Value) -> Vec<std.json.Value> {
+    match value {
+        .List { items } => [items[i].clone() for i in 0..items.len() if items[i].is_object()],
+        _ => [],
+    }
+}
+
+/// The number at `key`, or null.
+pub fn number_at(value: std.json.Value, key: str) -> std.json.Value {
+    let found = at(value, key)
+    if found.is_number() { found } else { .Null }
+}
+
+pub fn has(value: std.json.Value, key: str) -> bool { value.get_first_view(key).is_some() }
+
+pub fn quoted(text: str) -> str { std.json.Value.Str { value: text.clone() }.encode() }
