@@ -1,0 +1,103 @@
+namespace fal.tests
+
+priv fn why<T>(result: Result<T, kit.Failed>) -> str {
+    match result {
+        .Ok(_) => "worked",
+        .Err(failure) => failure.message.clone(),
+    }
+}
+
+priv fn nowhere() -> fal.Place { fal.Place { cwd: "/w/sub", root: "/w" } }
+
+priv fn repository() -> std.r#test.TempDir needs { std.sys.Env, std.sys.Fs } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("fal")?
+    errdefer dir.close_quiet()
+    let root = "${dir.path()}/repo"
+    std.sys.Fs.make_dir_all("$root/sub")?
+    std.sys.write_text("$root/a b$$.PNG", "PNG")?
+    std.sys.write_text("${dir.path()}/secret", "no")?
+    std.sys.Fs.symlink("../secret", "$root/link")?
+    std.sys.Fs.symlink("..", "$root/up")?
+    dir
+}
+
+test "settings are JSON or else text, and [] appends" {
+    provide { std.sys.Host } {
+        let built = fal.build_input(.None, [], ["n=2", "s=a=b", "l[]=1", "l[]=x", "n=3", "e="], nowhere())?
+        let input = std.json.object()
+        for field in built.fields { input.push(field.0, field.1) }
+        assert input.finish().encode() == "{\"n\":3,\"s\":\"a=b\",\"l\":[1,\"x\"],\"e\":\"\"}"
+    }
+}
+
+test "a setting without a key is a usage error" {
+    provide { std.sys.Host } {
+        for bad in ["x", "=1", "[]=1"] {
+            let refused = try fal.build_input(.None, [], [bad.clone()], nowhere())
+            assert refused is .Err(failure) && failure.code == 2
+        }
+    }
+}
+
+test "files upload under plain names and leave references behind" {
+    provide { std.sys.Host } {
+        let dir = repository()?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve("${dir.path()}/repo")?
+        let place = fal.Place { cwd: "$root/sub", root: root.clone() }
+        std.sys.write_text("$root/in.json", "{\"deep\":[{\"u\":\"@file:../a b$$.PNG\"}]}")?
+        let built = fal.build_input(.Some("../in.json"), ["image=../a b$$.PNG"], [], place)?
+        assert built.uploads.len() == 2
+        assert built.uploads[0].name == "a_b_.PNG"
+        assert built.uploads[0].content_type == "image/png"
+        assert built.uploads[0].data == "UE5H"
+        assert built.fields[0].1.encode() == "[{\"u\":\"@upload:0\"}]"
+        assert built.fields[1].1.encode() == "\"@upload:1\""
+    }
+}
+
+test "only files and folders in the worktree are used" {
+    provide { std.sys.Host } {
+        let dir = repository()?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve("${dir.path()}/repo")?
+        let place = fal.Place { cwd: root.clone(), root: root.clone() }
+        for outside in ["link", "../secret", "up/secret"] {
+            assert why(try fal.allowed_file(outside, place)).contains("is outside")
+        }
+        assert why(try fal.allowed_file("none", place)) == "none doesn't exist"
+        assert why(try fal.allowed_file("sub", place)) == "sub isn't a regular file"
+        assert why(try fal.allowed_dir("../new", place)).contains("is outside")
+        assert why(try fal.allowed_dir("up/new", place)).contains("resolves outside")
+        assert !std.sys.Fs.exists("${dir.path()}/new")?
+        assert fal.allowed_dir("new/deep", place)? == "$root/new/deep"
+    }
+}
+
+test "request ids and output names can't leave their folder" {
+    assert fal.is_request_id("764cabcf-b745-4b3e-ae38-1200304cf45b")
+    for bad in ["../../etc", "short", "-option-like", "a/b/c/d/e/f", ""] { assert !fal.is_request_id(bad) }
+    assert fal.is_output_name("model.glb")
+    for bad in ["", ".hidden", "../x", "a/b", "a b"] { assert !fal.is_output_name(bad) }
+}
+
+test "upload names keep their last 120 plain characters" {
+    assert fal.upload_name("é ü.png") == "_.png"
+    assert fal.upload_name("a".repeat(200)).len() == 120
+}
+
+test "prices show surcharges and units" {
+    let reply = std.json.Value.parse("{\"limits\":{\"perRequestUsd\":10,\"perDayUsd\":50,\"perDayRequests\":60},\"today\":{\"spentUsd\":0.12345,\"requests\":3},\"endpoints\":[{\"id\":\"c/d\",\"price\":0.003,\"unitField\":\"n\",\"maxUnits\":4,\"surcharges\":[{\"add\":0.12,\"perItem\":true,\"fields\":[\"x\",\"y\"]},{\"add\":1,\"fields\":[\"r\"],\"values\":[\"2k\",4]}],\"description\":\"two\"}]}")?
+    assert fal.price_list(reply) == "caps: $$10.00 a request, $$50.00 and 60 requests a UTC day; today $$0.12 over 3 requests\nc/d  $$0.0030 (+$$0.12 each x|y, +$$1.00 r=2k|4) per n (max 4)  two\n"
+}
+
+test "a file name that is taken gets a number" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("fal")?
+        defer dir.close_quiet()
+        for want in ["r.json", "1-r.json", "2-r.json"] {
+            let created = fal.create_free(dir.path(), "r.json")?
+            assert fal.write_text(move created, "x")? == "${dir.path()}/$want"
+        }
+    }
+}

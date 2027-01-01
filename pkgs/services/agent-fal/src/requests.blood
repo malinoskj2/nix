@@ -1,0 +1,148 @@
+namespace fal
+
+/// Seconds without an answer after which the broker counts as gone. A submit uploads its files
+/// and a result downloads its outputs on the host first, within limits of up to 300 s each.
+const QUICK: u64 = 180
+const LONG: u64 = 1800
+
+/// Failed status calls in a row that `run` sits out, since the broker restarts within seconds.
+const TOLERATED: u64 = 5
+
+@derive(Copy)
+enum Selection { Every, Manifest, One { index: u64 } }
+
+struct Plan { out: Option<str>, timeout: f64, resubmit: bool, json: bool }
+
+struct Submitted { request_id: str, line: str, reply: std.json.Value }
+
+fn socket() -> str needs { std.sys.Env, std.sys.Fs } {
+    broker.socket_path("AGENT_FAL_SOCKET", ["/run/agent-fal/fal.sock", "/run/agent-broker/fal/fal.sock"])
+}
+
+fn op(name: str) -> std.json.ObjectBuilder {
+    let request = std.json.object()
+    request.push("op", broker.text(name))
+    request
+}
+
+/// A request of kind `name` about one earlier request. Its id also names a folder, so only the
+/// broker's own form is taken.
+fn about(request_id: str, name: str) -> std.json.ObjectBuilder fails { kit.Failed } {
+    if !is_request_id(request_id) { fail kit.usage("'$request_id' isn't a fal request id; see 'fal list'") }
+    let request = op(name)
+    request.push("requestId", broker.text(request_id))
+    request
+}
+
+fn is_request_id(text: str) -> bool {
+    if text.len() < 8 || text.len() > 64 || text.byte(0) == '-' { return false }
+    for i in 0..text.len() { if !is_letter_or_digit(text.byte(i)) && text.byte(i) != '-' { return false } }
+    true
+}
+
+fn unreachable(lost: broker.Lost) -> kit.Failed {
+    if lost.trouble is .Missing {
+        return kit.failed("no fal broker at ${lost.path}: it isn't enabled, its key isn't deployed yet, or this sandbox started before it; tell the user")
+    }
+    kit.failed("the fal broker ${lost.reason()}; tell the user if it stays that way")
+}
+
+fn call(move request: std.json.ObjectBuilder, seconds: u64) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let reply = broker.ask(socket(), request.finish().encode(), broker.Asking { seconds }) catch {
+        lost => fail unreachable(lost),
+    }
+    if broker.refusal(reply) is .Some(reason) { fail kit.failed(reason) }
+    reply
+}
+
+fn submit(endpoint: str, built: Input, resubmit: bool, place: Place) -> Submitted
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let input = std.json.object()
+    for field in built.fields { input.push(field.0, field.1) }
+    let uploads: Vec<std.json.Value> = []
+    for file in built.uploads {
+        let upload = std.json.object()
+        upload.push("name", broker.text(file.name))
+        upload.push("contentType", broker.text(file.content_type))
+        upload.push("data", broker.text(file.data))
+        uploads.push(upload.finish())
+    }
+    let request = op("submit")
+    request.push("endpoint", broker.text(endpoint))
+    request.push("input", input.finish())
+    request.push("uploads", broker.list(uploads))
+    request.push("resubmit", .Bool { value: resubmit })
+    request.push("caller", broker.caller(place.cwd, place.root))
+    let reply = broker.ask(socket(), request.finish().encode(), broker.Asking { seconds: LONG }) catch {
+        lost => if lost.may_have_acted() {
+            fail kit.failed("the fal broker ${lost.reason()}. The request may be running and billed: check 'fal list' before submitting it again")
+        } else {
+            fail unreachable(lost)
+        },
+    }
+    if broker.refusal(reply) is .Some(reason) { fail kit.failed(reason) }
+    if broker.text_at(reply, "warning") is .Some(warning) { std.sys.Stdio.eprintln("$TOOL: $warning") }
+    let request_id = broker.text_at(reply, "requestId") ?? ""
+    let cost = usd(broker.number_at(reply, "costUsd") ?? 0.0)
+    Submitted { request_id: request_id.clone(), line: "request: $request_id ($endpoint, up to $cost counted)\n", reply }
+}
+
+fn run(endpoint: str, built: Input, plan: Plan, place: Place) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let submitted = submit(endpoint, built, plan.resubmit, place)?
+    let id = submitted.request_id.clone()
+    if !plan.json { kit.print(submitted.line)? }
+    if !wait(id, plan.timeout)? {
+        std.sys.Stdio.eprintln("$TOOL: $id is still running; don't resubmit. Later: fal status $id, then fal result $id")
+        if plan.json { kit.print_json(submitted.reply)? }
+        return 3
+    }
+    let saved = download(id, plan.out, .Every, place)?
+    if plan.json { kit.print_json(saved.summary())? } else { kit.print(saved.lines())? }
+    0
+}
+
+/// Waits until fal has finished the request, and answers `false` when `timeout` seconds pass first.
+fn wait(id: str, timeout: f64) -> bool
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let clock = std.time.Timer.start()
+    let shown: str = ""
+    let delay: u64 = 2000
+    let failures: u64 = 0
+    loop {
+        match try call(about(id, "status")?, QUICK) {
+            .Ok(reply) => {
+                failures = 0
+                let state = broker.text_at(reply, "status") ?? ""
+                if state != shown {
+                    let position = broker.value_at(reply, "queuePosition")
+                    std.sys.Stdio.eprintln("$TOOL: $id $state${if position.is_number() { " (position ${position.encode()})" } else { "" }}")
+                    shown = state.clone()
+                }
+                if state == "COMPLETED" {
+                    if broker.text_at(reply, "error") is .Some(error) { fail kit.failed("$id failed on fal: $error") }
+                    return true
+                }
+            },
+            .Err(failure) => {
+                failures += 1
+                if failures > TOLERATED {
+                    fail kit.failed("${failure.message}. $id may still be running, so don't submit it again; check 'fal status $id'")
+                }
+                std.sys.Stdio.eprintln("$TOOL: cannot read the state of $id, trying again: ${failure.message}")
+            },
+        }
+        if (clock.elapsed_ms() + delay).to_f64() > timeout * 1000.0 { return false }
+        std.time.sleep(std.time.millis(delay.to_i64()))
+        delay = std.num.min(delay * 3 / 2, 15_000)
+    }
+}

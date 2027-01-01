@@ -162,6 +162,7 @@
             venice-e2ee = self'.packages.venice-e2ee.tests.unit;
             web-mcp = self'.packages.web-mcp.tests.lifecycle;
             agent-fal = self'.packages.agent-fal.tests.fal;
+            agent-fal-client = self'.packages.agent-fal.tests.unit;
             agent-colab = self'.packages.agent-colab.tests.colab;
             dev-bin = self'.packages.dev-bin.tests.install;
             drive-writes = self'.packages.drive-writes.tests.drives;

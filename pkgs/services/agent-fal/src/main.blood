@@ -1,0 +1,141 @@
+namespace fal
+
+const TOOL: str = "fal"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Run fal.ai models through the host's fal broker, which holds the key, prices each request and enforces the spend caps.\n\nUse fal only when the user asked for fal or a fal-hosted model in this request: every request is billed.\n\nFiles read and written must be inside the current Git worktree, or the current folder outside one.",
+    after_help: "Exit codes:\n  0 success, 1 failure, 2 refused command line, 3 still running at --timeout (don't submit it again)\n\nExamples:\n  fal models\n  fal run fal-ai/flux/schnell --set prompt='a red fox' --set num_images=2\n  fal submit tripo3d/tripo/v2.5/image-to-3d --file image_url=ref.png\n  fal status REQUEST_ID\n  fal result REQUEST_ID --manifest\n  fal result REQUEST_ID --output 2\n  fal cancel REQUEST_ID\n  fal list --limit 5",
+)
+pub enum Action {
+    @cli.Command(help: "List known prices, the caps and today's spend")
+    Models {
+        @cli.Command(help: "Print the broker's answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Submit a request, wait for it and download its outputs")
+    Run {
+        @cli.Command(positional: true, help: "The model's endpoint id, such as fal-ai/flux/schnell")
+        endpoint: str
+        @cli.Command(value_name: "FILE", help: "The model input as a JSON object; - reads stdin. A text value \"@file:PATH\" uploads that file and passes its URL")
+        input: Option<str>
+        @cli.Command(value_name: "KEY=PATH", help: "Upload PATH as input KEY; KEY[] appends to a list (repeatable)")
+        file: Vec<str>
+        @cli.Command(value_name: "KEY=VALUE", help: "Set input KEY; VALUE is JSON or else text (repeatable)")
+        set: Vec<str>
+        @cli.Command(value_name: "DIR", help: "Where outputs go [default: <worktree>/.tmp/fal/<request-id>]")
+        out: Option<str>
+        @cli.Command(value_name: "SECONDS", default: "1200", help: "How long to wait for the request")
+        timeout: f64
+        @cli.Command(help: "Submit even when the same request was accepted before")
+        resubmit: bool
+        @cli.Command(help: "Print the request and its files as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Submit a request and print its id")
+    Submit {
+        @cli.Command(positional: true, help: "The model's endpoint id, such as fal-ai/flux/schnell")
+        endpoint: str
+        @cli.Command(value_name: "FILE", help: "The model input as a JSON object; - reads stdin. A text value \"@file:PATH\" uploads that file and passes its URL")
+        input: Option<str>
+        @cli.Command(value_name: "KEY=PATH", help: "Upload PATH as input KEY; KEY[] appends to a list (repeatable)")
+        file: Vec<str>
+        @cli.Command(value_name: "KEY=VALUE", help: "Set input KEY; VALUE is JSON or else text (repeatable)")
+        set: Vec<str>
+        @cli.Command(help: "Submit even when the same request was accepted before")
+        resubmit: bool
+        @cli.Command(help: "Print the request as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Print a request's queue state as JSON")
+    Status {
+        @cli.Command(positional: true, help: "The id that submit or run printed")
+        request_id: str
+        @cli.Command(help: "Include the model's log lines")
+        logs: bool
+        @cli.Command(help: "Changes nothing: the state is always JSON")
+        json: bool
+    }
+    @cli.Command(help: "Download a finished request's outputs")
+    Result {
+        @cli.Command(positional: true, help: "The id that submit or run printed")
+        request_id: str
+        @cli.Command(value_name: "DIR", help: "Where outputs go [default: <worktree>/.tmp/fal/<request-id>]")
+        out: Option<str>
+        @cli.Command(conflicts: "output", help: "Save result.json and list the numbered output URLs without downloading them")
+        manifest: bool
+        @cli.Command(value_name: "N", help: "Download only output N of --manifest's list, counted from 1")
+        output: Option<u64>
+        @cli.Command(help: "Print the files as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Cancel a queued request")
+    Cancel {
+        @cli.Command(positional: true, help: "The id that submit or run printed")
+        request_id: str
+        @cli.Command(help: "Changes nothing: the answer is always JSON")
+        json: bool
+    }
+    @cli.Command(help: "Print recent submits through the broker as JSON")
+    List {
+        @cli.Command(value_name: "N", default: "20", help: "The most submits to show, at most 200")
+        limit: u64
+        @cli.Command(help: "Changes nothing: the list is always JSON")
+        json: bool
+    }
+}
+
+pub fn main() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+{
+    kit.run_for_code<Action>(TOOL) { action => try work(action) }
+}
+
+fn work(action: Action) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    match action {
+        .Models { json } => {
+            let reply = call(op("models"), QUICK)?
+            if json { kit.print_json(reply)? } else { kit.print(price_list(reply))? }
+        },
+        .Run { endpoint, input, file, set, out, timeout, resubmit, json } => {
+            if !(timeout > 0.0) || timeout > MAX_WAIT { fail kit.usage("--timeout takes a number of seconds above 0") }
+            let place = place()?
+            if out is .Some(dir) { let _ = allowed_dir(dir, place)? }
+            let built = build_input(input, file, set, place)?
+            return run(endpoint, built, Plan { out: out.clone(), timeout, resubmit, json }, place)?
+        },
+        .Submit { endpoint, input, file, set, resubmit, json } => {
+            let place = place()?
+            let submitted = submit(endpoint, build_input(input, file, set, place)?, resubmit, place)?
+            if json { kit.print_json(submitted.reply)? } else { kit.print(submitted.line)? }
+        },
+        .Status { request_id, logs, .. } => {
+            let request = about(request_id, "status")?
+            request.push("logs", .Bool { value: logs })
+            kit.print_json(call(request, QUICK)?)?
+        },
+        .Result { request_id, out, manifest, output, json } => {
+            if output == .Some(0) { fail kit.usage("--output counts from 1") }
+            let saved = download(request_id, out, if manifest { .Manifest } else { selection(output) }, place()?)?
+            if json { kit.print_json(saved.summary())? } else { kit.print(saved.lines())? }
+        },
+        .Cancel { request_id, .. } => kit.print_json(call(about(request_id, "cancel")?, QUICK)?)?,
+        .List { limit, .. } => {
+            if limit == 0 { fail kit.usage("--limit counts from 1") }
+            let request = op("list")
+            request.push("limit", std.json.Value.from_u64(limit))
+            kit.print_json(broker.value_at(call(request, QUICK)?, "requests"))?
+        },
+    }
+    0
+}
+
+/// The longest a request may be waited for: 30 days, which keeps the arithmetic in range.
+const MAX_WAIT: f64 = 2592000.0
+
+priv fn selection(output: Option<u64>) -> Selection {
+    if output is .Some(index) { .One { index } } else { .Every }
+}
