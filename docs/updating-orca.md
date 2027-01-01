@@ -1,6 +1,6 @@
 # Updating Orca
 
-[`pkgs/orca-ade/`](../pkgs/orca-ade) builds one stablyai/orca release tag from source against
+[`pkgs/vendor/orca-ade/`](../pkgs/vendor/orca-ade) builds one stablyai/orca release tag from source against
 Electron 45 and `pkgs.unstable`'s Node 24, with the exact pnpm release the tag's `packageManager`
 names. It builds the desktop app and the mobile web bundle, but not the paired browser client, whose
 packaging check `postPatch` removes from `electron-builder.config.cjs`, so Orca serves no page to
@@ -40,7 +40,7 @@ check its registry signature and its provenance from the pnpm/pnpm tag. It verif
 `SSL_CERT_FILE` (cacert in the fetchers), else the system store, else Mozilla roots compiled in.
 Other systems build it from `pkgs.unstable`'s `generic-rust.nix` with its source and cargo hashes;
 its `Cargo.lock` still pins `webpki-roots` 1.0.8, so
-[`pnpm-webpki-roots.patch`](../pkgs/orca-ade/pnpm-webpki-roots.patch) moves it to 1.0.10, as nixpkgs
+[`pnpm-webpki-roots.patch`](../pkgs/vendor/orca-ade/pnpm-webpki-roots.patch) moves it to 1.0.10, as nixpkgs
 does for its pnpm 12. Only sqlx depends on that crate, for TLS to database servers, which pnpm's
 SQLite store never opens, so the release binary doesn't need it. Drop the patch once a pnpm release
 locks 1.0.10 or newer, and the source build once `pkgs.unstable.pnpm_12` reaches the
@@ -56,19 +56,19 @@ to check declarative settings and plugins.
 
 ## Catppuccin theme and `catppuccin-security.patch`
 
-Maintain the data-only [`catppuccin/`](../pkgs/orca-ade/catppuccin) theme plugin. Its public app
+Maintain the data-only [`catppuccin/`](../pkgs/vendor/orca-ade/catppuccin) theme plugin. Its public app
 tokens and TextMate `tokenColors` cover the app, editor and Markdown; validate with `orca plugin
-validate pkgs/orca-ade/catppuccin --json` against the pinned release. Native `pluginAppThemeDark`
+validate pkgs/vendor/orca-ade/catppuccin --json` against the pinned release. Native `pluginAppThemeDark`
 and `editorThemeDark` select it, while the terminal keeps its built-in Catppuccin Mocha palette.
 Protected trust and approval colors remain in the narrowly scoped
-[`catppuccin-security.patch`](../pkgs/orca-ade/catppuccin-security.patch). Public themes cannot
+[`catppuccin-security.patch`](../pkgs/vendor/orca-ade/catppuccin-security.patch). Public themes cannot
 override private status/title colors, Monaco's individual widget/find colors, or force a sidebar
 surface over a saved Match terminal or Tinted preference; these now follow upstream behavior. Nix
 syntax's custom grammar patch was removed without a replacement.
 
 ## `glass-titlebar.patch`
 
-Rebase [`glass-titlebar.patch`](../pkgs/orca-ade/glass-titlebar.patch) when Orca changes its top-bar
+Rebase [`glass-titlebar.patch`](../pkgs/vendor/orca-ade/glass-titlebar.patch) when Orca changes its top-bar
 layout. It relies on the `windowMaterial = "translucent"` setting in
 [`features/desktop.nix`](../users/jesse/features/desktop.nix) for an alpha-capable window, and keeps
 that material on for Linux in `resolveWindowMaterial`, which upstream turns off unless terminals are
@@ -83,7 +83,7 @@ well as the main one's.
 
 ## `claude-hooks.patch`
 
-Rebase [`claude-hooks.patch`](../pkgs/orca-ade/claude-hooks.patch): it keeps Orca out of the
+Rebase [`claude-hooks.patch`](../pkgs/vendor/orca-ade/claude-hooks.patch): it keeps Orca out of the
 Nix-managed `~/.claude/settings.json` by writing its hooks to
 `~/.orca/agent-hooks/claude-settings.json` and passing that file with `--settings`. Claude account
 profiles, each with its own `CLAUDE_CONFIG_DIR`, share that file. Over SSH it writes the same file
@@ -97,17 +97,17 @@ by design.
 
 ## `pending-below-main.patch`
 
-Rebase [`pending-below-main.patch`](../pkgs/orca-ade/pending-below-main.patch), which puts a
+Rebase [`pending-below-main.patch`](../pkgs/vendor/orca-ade/pending-below-main.patch), which puts a
 workspace being created below its project's main worktree instead of above it.
 
 ## `approved-plugins.patch`
 
-Rebase [`approved-plugins.patch`](../pkgs/orca-ade/approved-plugins.patch), which treats the plugins
+Rebase [`approved-plugins.patch`](../pkgs/vendor/orca-ade/approved-plugins.patch), which treats the plugins
 in `approvedPlugins` as consented.
 
 ## `bot-roles.patch`
 
-Rebase [`bot-roles.patch`](../pkgs/orca-ade/bot-roles.patch), which adds a bot's role (Manager,
+Rebase [`bot-roles.patch`](../pkgs/vendor/orca-ade/bot-roles.patch), which adds a bot's role (Manager,
 Reviewer, Quality Assurance, Operations or Researcher), chosen in the bot's settings and shown in
 smaller, dim italics after its name on the Bots sidebar's cards and search results, the bot panel's
 header and the settings card. A role that doesn't fit whole is hidden, never truncated, and moves to
@@ -120,7 +120,7 @@ An upstream build drops the field when it next saves the bot, so check the roles
 
 ## `bot-note.patch`
 
-Rebase [`bot-note.patch`](../pkgs/orca-ade/bot-note.patch), which adds `orchestration send --type
+Rebase [`bot-note.patch`](../pkgs/vendor/orca-ade/bot-note.patch), which adds `orchestration send --type
 note`: information from a bot to another bot (or another of its own chats) that Orca delivers to
 that chat as a status, instead of recording it on an item as a bot's `--type status` is. It wants no
 answer, so it is never counted as unanswered and brings no notice back. Like a status, it is refused
@@ -132,7 +132,7 @@ point the rules in [`agent-team.md`](../users/jesse/claude/rules/agent-team.md) 
 
 ## `bot-question-background-wait.patch`
 
-Rebase [`bot-question-background-wait.patch`](../pkgs/orca-ade/bot-question-background-wait.patch):
+Rebase [`bot-question-background-wait.patch`](../pkgs/vendor/orca-ade/bot-question-background-wait.patch):
 a chat whose turn ended cleanly while its own background tasks or subagents run keeps the questions
 it took, so the question reconciler (`mailbox/questions/`) doesn't tell the asker "ended its turn
 without answering" until that work ends and the agent's own wake turn, if one comes, ends
@@ -142,7 +142,7 @@ follow them.
 
 ## `bot-question-nudge.patch`
 
-Rebase [`bot-question-nudge.patch`](../pkgs/orca-ade/bot-question-nudge.patch) after
+Rebase [`bot-question-nudge.patch`](../pkgs/vendor/orca-ade/bot-question-nudge.patch) after
 `bot-question-background-wait.patch`: when a bot's chat ends a successful turn on a question it
 took, with nothing left running and a mailbox Orca can deliver to, the reconciler first sends that
 chat one status from `orca:question-nudge` naming the question and how to answer it, and tells the
@@ -156,7 +156,7 @@ bot are told as before.
 
 ## `host-git-guard.patch`
 
-Rebase [`host-git-guard.patch`](../pkgs/orca-ade/host-git-guard.patch), which sends Orca's `git`,
+Rebase [`host-git-guard.patch`](../pkgs/vendor/orca-ade/host-git-guard.patch), which sends Orca's `git`,
 `gh` and `glab` through the [host Git wrapper](agent-sandbox-orca.md#orcas-own-git-on-the-host), and
 check that no new code spawns them without `resolveCommand` in `wsl-command-resolution.ts`: `rg -n
 "(spawn|execFile)(Sync)?\(\s*'(git|gh|glab)'" src --glob '!*.test*' --glob '!*.spec.ts' --glob
@@ -183,7 +183,7 @@ upstream fallback behavior rather than automatically preferring their local defa
 
 ## `sandbox-display.patch`
 
-Rebase [`sandbox-display.patch`](../pkgs/orca-ade/sandbox-display.patch), which shows a sandbox's
+Rebase [`sandbox-display.patch`](../pkgs/vendor/orca-ade/sandbox-display.patch), which shows a sandbox's
 serving display on its tabs and agent rows and opens its game stream ([Sandbox
 displays](agent-sandbox-orca.md#sandbox-displays)). It records a chat's provider pid beside
 `noteAgentProcessChat`, so follow that call if upstream moves it, and check that the icon and **Open
@@ -194,7 +194,7 @@ last but one, since it edits files earlier patches add.
 
 ## `antigravity-sandbox-chat.patch`
 
-Rebase [`antigravity-sandbox-chat.patch`](../pkgs/orca-ade/antigravity-sandbox-chat.patch) after
+Rebase [`antigravity-sandbox-chat.patch`](../pkgs/vendor/orca-ade/antigravity-sandbox-chat.patch) after
 `sandbox-display.patch`. Since 1.4.314 (#71397) upstream honors the Command setting for Antigravity,
 which would send model listings, version probes and sign-in through the sandbox override too; the
 patch puts back the spec's `ignoreAgentCommandSetting` (and its `agy acp` Settings entry), so every
@@ -220,7 +220,7 @@ each with its own slot, both reopen with their history, and a Tohru chat runs on
 
 ## `codex-model-list.patch`
 
-Rebase [`codex-model-list.patch`](../pkgs/orca-ade/codex-model-list.patch) last but one: a
+Rebase [`codex-model-list.patch`](../pkgs/vendor/orca-ade/codex-model-list.patch) last but one: a
 terminal-backed native Codex chat only asks for models when Codex's catalog has a `listModels`,
 which upstream's lacks, so its picker shows only the release's seed. The patch adds a placeholder
 one: only its presence counts, and the listing itself is main's app-server `model/list` discovery
@@ -232,14 +232,14 @@ moves; if upstream adds a Codex listing of its own, drop the patch.
 
 ## `codex-model-settings.patch`
 
-Rebase [`codex-model-settings.patch`](../pkgs/orca-ade/codex-model-settings.patch) after
+Rebase [`codex-model-settings.patch`](../pkgs/vendor/orca-ade/codex-model-settings.patch) after
 `codex-model-list.patch`: `openCodexThread` puts `codexModelSettings` for the launch's model under
 the thread config of `thread/start` and `thread/resume` (see Codex in [Pins outside `flake.lock`](updating.md#pins-outside-flakelock)). If upstream opens Chat
 threads somewhere else, follow it.
 
 ## `bot-group-natural-settings.patch`
 
-Rebase [`bot-group-natural-settings.patch`](../pkgs/orca-ade/bot-group-natural-settings.patch) after
+Rebase [`bot-group-natural-settings.patch`](../pkgs/vendor/orca-ade/bot-group-natural-settings.patch) after
 `codex-model-settings.patch`. It adds Natural, a bot group reply mode (`replyMode.kind` `natural`,
 with the room's `naturalMaxReplies`, 1 to 32 and 4 when absent), to the record and RPC schemas,
 persistence, the desktop reply picker and members dialog and the phone's replies sheet, and gives
@@ -252,7 +252,7 @@ helpers in `bot-participation-updates.ts` and `bot-group-reply-settings.ts`.
 
 ## `bot-group-participation.patch`
 
-Rebase [`bot-group-participation.patch`](../pkgs/orca-ade/bot-group-participation.patch) after
+Rebase [`bot-group-participation.patch`](../pkgs/vendor/orca-ade/bot-group-participation.patch) after
 `bot-group-natural-settings.patch`. It adds the participation adapter
 (`bot-group-participation*.ts`), which asks one bot's own harness, on its own account, for a
 decision with a cheap model: the bot's `participationModel`, else the cheapest its account lists.
@@ -289,7 +289,7 @@ check a decision still runs.
 
 ## `bot-group-natural-coordinator.patch`
 
-Rebase [`bot-group-natural-coordinator.patch`](../pkgs/orca-ade/bot-group-natural-coordinator.patch)
+Rebase [`bot-group-natural-coordinator.patch`](../pkgs/vendor/orca-ade/bot-group-natural-coordinator.patch)
 last. In a Natural room a person's post reserves no turns up front: the coordinator
 (`bot-group-natural-*.ts`) asks each eligible local member for a short participation decision
 (`answer`, `listen` or `pass`, an interest from 0 to 100 and `canWait`) through the participation
@@ -315,7 +315,7 @@ continues settles only once the answer ends.
 ## `bot-group-natural-participation-history.patch`
 
 Rebase
-[`bot-group-natural-participation-history.patch`](../pkgs/orca-ade/bot-group-natural-participation-history.patch)
+[`bot-group-natural-participation-history.patch`](../pkgs/vendor/orca-ade/bot-group-natural-participation-history.patch)
 after `bot-group-natural-coordinator.patch`. It keeps per-bot Natural participation history in each
 local bot's own `PARTICIPATION.md` (separate from `MEMORY.md`), retaining the 50 most recent
 exchanges per room and archiving older exchanges durably before pruning under
@@ -329,7 +329,7 @@ policy or enabling unsupported harnesses.
 ## `bot-group-natural-reply-budget.patch`
 
 Rebase
-[`bot-group-natural-reply-budget.patch`](../pkgs/orca-ade/bot-group-natural-reply-budget.patch)
+[`bot-group-natural-reply-budget.patch`](../pkgs/vendor/orca-ade/bot-group-natural-reply-budget.patch)
 after `bot-group-natural-participation-history.patch`. Only visible replies spend
 `naturalMaxReplies`; silent (`NO_REPLY`), failed, timed-out and stopped turns spend a separate
 attempt budget of twice that, and a bot that went silent or failed gets no further turn in that
@@ -344,7 +344,7 @@ already answered and a third still wanted to.
 ## `bot-group-natural-voluntary-bids.patch`
 
 Rebase
-[`bot-group-natural-voluntary-bids.patch`](../pkgs/orca-ade/bot-group-natural-voluntary-bids.patch)
+[`bot-group-natural-voluntary-bids.patch`](../pkgs/vendor/orca-ade/bot-group-natural-voluntary-bids.patch)
 after `bot-group-natural-reply-budget.patch`. A voluntary bid needs a minimum interest that rises
 with the visible replies the post already has: 50, 60, 70, 80, 90 and 90, inclusive, for the first
 to the sixth, and 90 after that. Silent and failed turns don't raise it. A post that plainly asks to
@@ -373,7 +373,7 @@ that hold the new fields when it next rewrites `PARTICIPATION.md`.
 
 ## `bot-group-natural-unavailable.patch`
 
-Rebase [`bot-group-natural-unavailable.patch`](../pkgs/orca-ade/bot-group-natural-unavailable.patch)
+Rebase [`bot-group-natural-unavailable.patch`](../pkgs/vendor/orca-ade/bot-group-natural-unavailable.patch)
 after `bot-group-natural-voluntary-bids.patch`. A member whose room session can't start a turn now
 neither bids nor gets the floor: its last turn hit a usage limit that hasn't reset (a limit without
 a reset time counts for 15 minutes), its last turn failed signed out in the past 10 minutes, or an
@@ -394,7 +394,7 @@ running it on a real journal.
 ## `bot-group-natural-reply-request.patch`
 
 Rebase
-[`bot-group-natural-reply-request.patch`](../pkgs/orca-ade/bot-group-natural-reply-request.patch)
+[`bot-group-natural-reply-request.patch`](../pkgs/vendor/orca-ade/bot-group-natural-reply-request.patch)
 after `bot-group-natural-unavailable.patch`. A post that mentions nobody and plainly asks for a
 number of replies ("2 replies please", "can two of you say something"; English patterns in
 `bot-group-natural-reply-request.ts`) sets the number of voluntary replies: each comes from a
@@ -410,7 +410,7 @@ with any pattern.
 
 ## `bot-group-natural-saved-agent.patch`
 
-Rebase [`bot-group-natural-saved-agent.patch`](../pkgs/orca-ade/bot-group-natural-saved-agent.patch)
+Rebase [`bot-group-natural-saved-agent.patch`](../pkgs/vendor/orca-ade/bot-group-natural-saved-agent.patch)
 after `bot-group-natural-reply-request.patch`. Since 1.4.324 a room session moves to its bot's newly
 saved agent at its next turn, even past the old agent's usage limit, so while such a move is due
 (`resolveDefaultTargetSelection`) the availability check ignores that limit. Without this, a Natural
@@ -418,7 +418,7 @@ room would give the bot no turn to move on until the old limit reset.
 
 ## `bot-group-chat-guidance.patch`
 
-Rebase [`bot-group-chat-guidance.patch`](../pkgs/orca-ade/bot-group-chat-guidance.patch) after every
+Rebase [`bot-group-chat-guidance.patch`](../pkgs/vendor/orca-ade/bot-group-chat-guidance.patch) after every
 other bot group patch. It puts the body of the
 [`group-chat`](../users/jesse/claude/skills/group-chat/SKILL.md) skill in every group-room turn,
 between the room header and the quoted history, and never in a bot's own chats. It is marked as
@@ -448,7 +448,7 @@ chats idle in the bots' homes.
 ## `bot-group-natural-reply-target.patch`
 
 Rebase
-[`bot-group-natural-reply-target.patch`](../pkgs/orca-ade/bot-group-natural-reply-target.patch)
+[`bot-group-natural-reply-target.patch`](../pkgs/vendor/orca-ade/bot-group-natural-reply-target.patch)
 after `bot-group-chat-guidance.patch`. A post that @mentions nobody but opens by speaking to a
 member by name, or by quoting one bot's recent words, goes straight to that member without bids, as
 an @mention does. The name rule is narrow (English patterns in `bot-group-natural-reply-target.ts`):
@@ -459,7 +459,7 @@ A target that stays silent or is stopped has answered for itself, so nobody else
 
 ## `bot-group-natural-recipient.patch`
 
-Rebase [`bot-group-natural-recipient.patch`](../pkgs/orca-ade/bot-group-natural-recipient.patch)
+Rebase [`bot-group-natural-recipient.patch`](../pkgs/vendor/orca-ade/bot-group-natural-recipient.patch)
 after `bot-group-chat-guidance.patch`. A bid also says who the post is for, in the same call:
 `recipient` (a member's name, `open` or `ambiguous`) and `confidence` (0 to 100). A bid without
 them, or with a malformed one, still counts on the rest. The coordinator only uses `recipient` to
@@ -471,7 +471,7 @@ for another member last, and among several that each claim it, the one that spok
 ## `bot-group-natural-rerun-filter.patch`
 
 Rebase
-[`bot-group-natural-rerun-filter.patch`](../pkgs/orca-ade/bot-group-natural-rerun-filter.patch)
+[`bot-group-natural-rerun-filter.patch`](../pkgs/vendor/orca-ade/bot-group-natural-rerun-filter.patch)
 after `bot-group-chat-guidance.patch`. After a visible reply the coordinator asks again only the
 members whose last bid was accepted. One that chose to listen, or missed the bar, isn't asked as the
 bar rises, unless the post asks to hear from each member or for a number of replies.
@@ -479,14 +479,14 @@ bar rises, unless the post asks to hear from each member or for a number of repl
 ## `bot-group-natural-bid-concurrency.patch`
 
 Rebase
-[`bot-group-natural-bid-concurrency.patch`](../pkgs/orca-ade/bot-group-natural-bid-concurrency.patch)
+[`bot-group-natural-bid-concurrency.patch`](../pkgs/vendor/orca-ade/bot-group-natural-bid-concurrency.patch)
 after `bot-group-chat-guidance.patch`. It asks six members for bids at once instead of four, so
 nobody in a room of six waits for a slot. Drop it if the participation log starts showing timeouts
 or refused bids.
 
 ## `bot-group-natural-openers.patch`
 
-Rebase [`bot-group-natural-openers.patch`](../pkgs/orca-ade/bot-group-natural-openers.patch) after
+Rebase [`bot-group-natural-openers.patch`](../pkgs/vendor/orca-ade/bot-group-natural-openers.patch) after
 `bot-group-natural-bid-concurrency.patch`. When an automation runs in a Natural room and its turn
 ends with a visible reply, that reply opens one cycle for the other members, with the same
 thresholds, reply cap and budgets as a person's post. Bidders and speakers see the reply as that
@@ -501,14 +501,14 @@ the run has ended. Every automation that posts in a Natural room does this, repo
 
 ## `bot-group-natural-opener-bar.patch`
 
-Rebase [`bot-group-natural-opener-bar.patch`](../pkgs/orca-ade/bot-group-natural-opener-bar.patch)
+Rebase [`bot-group-natural-opener-bar.patch`](../pkgs/vendor/orca-ade/bot-group-natural-opener-bar.patch)
 after `bot-group-natural-openers.patch`. The first voluntary reply to an opener needs an interest of
 40 and the second 50, before the random offset, instead of 50 and 60, so an opener usually gets an
 answer. Later replies use the bars of a person's post.
 
 ## `bot-group-natural-bid-notice.patch`
 
-Rebase [`bot-group-natural-bid-notice.patch`](../pkgs/orca-ade/bot-group-natural-bid-notice.patch)
+Rebase [`bot-group-natural-bid-notice.patch`](../pkgs/vendor/orca-ade/bot-group-natural-bid-notice.patch)
 after `bot-group-natural-opener-bar.patch`. Under a person's unanswered post in a Natural room, the
 desktop says that the bots are deciding, that none had anything to add, or, when a bid failed or a
 member couldn't be asked, that some or all couldn't. Upstream's "No bot was asked" stays in other
@@ -518,7 +518,7 @@ in memory only, so after a restart those posts have no line. The phone app shows
 ## `bot-group-natural-waiting-mentions.patch`
 
 Rebase
-[`bot-group-natural-waiting-mentions.patch`](../pkgs/orca-ade/bot-group-natural-waiting-mentions.patch)
+[`bot-group-natural-waiting-mentions.patch`](../pkgs/vendor/orca-ade/bot-group-natural-waiting-mentions.patch)
 after `bot-group-natural-bid-notice.patch`. A first reply's hand-over to the bot's own session, and
 a bot's @mention, no longer lose their queued card after the 10 s grace because the member is busy.
 They give up the floor and wait up to 15 minutes (`queuedMentionLimitMs`). The card is withdrawn,
@@ -531,7 +531,7 @@ answer's own @mentions wake nobody.
 ## `bot-group-natural-first-refusal.patch`
 
 Rebase
-[`bot-group-natural-first-refusal.patch`](../pkgs/orca-ade/bot-group-natural-first-refusal.patch)
+[`bot-group-natural-first-refusal.patch`](../pkgs/vendor/orca-ade/bot-group-natural-first-refusal.patch)
 after `bot-group-natural-waiting-mentions.patch`. This patch and the four after it are on trial.
 Each room listed in `orca.naturalBehaviors`, by group ID, turns on `firstRefusal`, `overlap`,
 `deferral` or `transcriptLinks` for itself, and every other room bids as before. To stop one, set it
@@ -548,7 +548,7 @@ span has `inferredRecipient`, `inferredRecipientWitnesses`, `inferredRecipientOp
 
 ## `bot-group-natural-similarity.patch`
 
-Rebase [`bot-group-natural-similarity.patch`](../pkgs/orca-ade/bot-group-natural-similarity.patch)
+Rebase [`bot-group-natural-similarity.patch`](../pkgs/vendor/orca-ade/bot-group-natural-similarity.patch)
 after `bot-group-natural-first-refusal.patch`. It does nothing by itself: it is the word comparison
 the overlap, deferral and replay patches use, so drop those first. A point counts as already made
 only when one to three sentences in a row have all its words, in any order and inflection, and no
@@ -557,7 +557,7 @@ bidder's own `duplicate`.
 
 ## `bot-group-natural-overlap.patch`
 
-Rebase [`bot-group-natural-overlap.patch`](../pkgs/orca-ade/bot-group-natural-overlap.patch) after
+Rebase [`bot-group-natural-overlap.patch`](../pkgs/vendor/orca-ade/bot-group-natural-overlap.patch) after
 `bot-group-natural-similarity.patch`. With `overlap`, a pending bid whose point a visible reply
 already makes is dropped without asking its bot again. Of pending bids that look alike, only the
 strongest is asked again, and the others wait until it is settled. Roundtables and requested counts
@@ -565,7 +565,7 @@ skip this. The cycle span has `overlapDroppedCount` and `overlapHeldCount`.
 
 ## `bot-group-natural-deferral.patch`
 
-Rebase [`bot-group-natural-deferral.patch`](../pkgs/orca-ade/bot-group-natural-deferral.patch) after
+Rebase [`bot-group-natural-deferral.patch`](../pkgs/vendor/orca-ade/bot-group-natural-deferral.patch) after
 `bot-group-natural-similarity.patch`. With `deferral`, Orca keeps in memory the point of a bid that
 got no turn, or that only missed the bar. The bot sees it again in its bid on a person's later post
 about the same thing. Also, when a visible reply comes back to the point of a bot that missed the
@@ -579,13 +579,13 @@ the `botGroups.naturalBid` span has `heldPoint`.
 ## `bot-group-natural-transcript-links.patch`
 
 Rebase
-[`bot-group-natural-transcript-links.patch`](../pkgs/orca-ade/bot-group-natural-transcript-links.patch)
+[`bot-group-natural-transcript-links.patch`](../pkgs/vendor/orca-ade/bot-group-natural-transcript-links.patch)
 after `bot-group-natural-waiting-mentions.patch`. With `transcriptLinks`, the recent messages a
 bidder reads also say whose message each one answered and whom it @mentioned.
 
 ## `bot-group-natural-replay.patch`
 
-Rebase [`bot-group-natural-replay.patch`](../pkgs/orca-ade/bot-group-natural-replay.patch) after all
+Rebase [`bot-group-natural-replay.patch`](../pkgs/vendor/orca-ade/bot-group-natural-replay.patch) after all
 of these, and drop it before any of them. It is a benchmark the app never loads. After changing a
 rule, a bar or the bidding prompt, build it with `nix build '.#orca-ade.naturalReplay'` and compare
 `natural-replay report` on labelled posts from before and after. `natural-replay collect` first
@@ -594,7 +594,7 @@ text; keep the posts and the collected bids out of the repository.
 
 ## `worker-auto-name.patch`
 
-Rebase [`worker-auto-name.patch`](../pkgs/orca-ade/worker-auto-name.patch) after
+Rebase [`worker-auto-name.patch`](../pkgs/vendor/orca-ade/worker-auto-name.patch) after
 `bot-group-natural-reply-request.patch`. Source Control AI tokenizes `agentCmdOverrides` without
 shell expansion, so the sandbox override `~/.orca/nix/bin/orca-sandbox-launch` failed to spawn with
 ENOENT, which Orca shows as "Claude isn't installed" under Couldn't auto-name. The patch expands a
@@ -609,7 +609,7 @@ retry's availability check, follow it.
 
 ## `assistant-read-ids.patch`
 
-Rebase [`assistant-read-ids.patch`](../pkgs/orca-ade/assistant-read-ids.patch), the one patch the
+Rebase [`assistant-read-ids.patch`](../pkgs/vendor/orca-ade/assistant-read-ids.patch), the one patch the
 `tohru-assistant` app needs, copied from its `integrations/orca/`: `agent read --ids` says who wrote
 each entry, which request an answer belongs to and the owner's newest request
 (`newestOwnerRequest`), and `agent send --text-file` keeps a message out of the process list. Change
@@ -617,7 +617,7 @@ it there first, then copy it here.
 
 ## `agent-resume-wrapper.patch`
 
-Rebase [`agent-resume-wrapper.patch`](../pkgs/orca-ade/agent-resume-wrapper.patch), which runs the
+Rebase [`agent-resume-wrapper.patch`](../pkgs/vendor/orca-ade/agent-resume-wrapper.patch), which runs the
 Claude, Codex, Muse and Antigravity resumes Orca starts when it reopens through `agentResumeWrapper`
 as `<wrapper> <agent> <args>`, for local workspaces only. `home` sets it to `agent-sandbox-resume`
 (`orca.agentResumeWrapper` in [`agent-sandbox.nix`](../users/jesse/agent-sandbox.nix)), which
@@ -672,10 +672,10 @@ source default substitution.
 
 Structured sandbox Command overrides use `~/.orca/nix/bin/orca-sandbox-launch orca-sandbox <agent>`,
 accepted by the native literal parser; automatic resume routing is unchanged. The portable
-[`sandbox-launch.sh`](../pkgs/orca-ade/sandbox-launch.sh) strips the provenance marker, then
+[`sandbox-launch.sh`](../pkgs/vendor/orca-ade/sandbox-launch.sh) strips the provenance marker, then
 preserves Darwin's first executable `sandbox-*` in PATH and Linux's `agent-sandbox-exec` selection,
 passing every remaining argument unchanged. Home Manager installs the local executable; the narrowly
-scoped [`sandbox-wrapper-deployment.patch`](../pkgs/orca-ade/sandbox-wrapper-deployment.patch)
+scoped [`sandbox-wrapper-deployment.patch`](../pkgs/vendor/orca-ade/sandbox-wrapper-deployment.patch)
 includes it in verified template artifacts, preserves its mode, and installs it into the remote
 user's same home-relative path before a POSIX orcad launch. This avoids relying on remote login PATH
 or Nix store paths. The template adds only that resource and its hash; its release runtime bytes
@@ -695,7 +695,7 @@ every Linux install, so these two switches are all that keeps the patches in eff
 ## Relay methods
 
 The sandbox relay admits only the RPC methods listed in
-[`relay-methods.ts`](../pkgs/agent-sandbox/node/src/relay-methods.ts), so a new Orca command is
+[`relay-methods.ts`](../pkgs/sandbox/agent-sandbox/node/src/relay-methods.ts), so a new Orca command is
 refused in sandboxes until someone adds it. Since 1.4.321 `orca bot chats close` can close any bot's
 idle side chats (`--bot`): the relay refuses it, and its test keeps it so, while host bots can run
 it.
@@ -711,7 +711,7 @@ global. Crashpad keeps its dumps local.
 ## Restarting after an update
 
 A switch leaves the running Orca on the old release until it restarts, and only Jesse decides when:
-Tohru restarts it with [`orca-restart`](../pkgs/orca-restart) when he asks, never after an update or
+Tohru restarts it with [`orca-restart`](../pkgs/cli/orca-restart) when he asks, never after an update or
 from an automation ([orca-restart.md](../users/jesse/claude/rules/orca-restart.md)). It quits Orca
 from a transient user unit, leaves the terminal daemon for the new Orca to reattach, relaunches with
 `orca-ide open` and wakes the chat agents the restart interrupted in paced batches. The unit has no

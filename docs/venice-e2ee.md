@@ -2,7 +2,7 @@
 
 OpenCode's `Venice E2EE` provider holds models that run in a hardware-isolated
 enclave. OpenCode talks to a proxy on `127.0.0.1:8743`
-([`pkgs/venice-e2ee`](../pkgs/venice-e2ee)), which checks the enclave, encrypts
+([`pkgs/services/venice-e2ee`](../pkgs/services/venice-e2ee)), which checks the enclave, encrypts
 each message to its key and decrypts the reply. Venice only relays ciphertext.
 Pick **Venice · DeepSeek V4.1 Flash 1017 Abliterated (E2EE)** in `/models`. It
 uses the same key as the other Venice models
@@ -52,7 +52,7 @@ asks for an attestation with a fresh nonce and checks that:
   is off;
 - the quote names this nonce and this encryption key;
 - the firmware and OS image are the public dstack release in
-  [`policy.ts`](../pkgs/venice-e2ee/policy.ts), and the app and key service are
+  [`policy.ts`](../pkgs/services/venice-e2ee/policy.ts), and the app and key service are
   NEAR AI's, who runs the enclave for Venice;
 - NVIDIA vouches for every GPU, with debugging off.
 

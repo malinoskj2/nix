@@ -7,7 +7,7 @@
 let
   inherit (lib) mkOption types;
   cfg = config.agentInstructions;
-  clients = import ../../pkgs/agent-mcp-clients.nix { inherit lib; };
+  clients = import ../../pkgs/mcp/agent-mcp-clients.nix { inherit lib; };
   json = (pkgs.formats.json { }).type;
   optional =
     type: description:

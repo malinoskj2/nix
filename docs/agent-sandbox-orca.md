@@ -36,7 +36,7 @@ every agent and probe, with its home writable and the same project mounts as
 any other sandbox. Bot homes are recognized by their resolved path, so a
 symlink into one works and a symlink out of one is refused. Orca's resumes of
 a bot's sessions go back to its sandbox whatever account Orca selected. Only
-the bots listed in `pkgs/agent-sandbox/host-bots.nix`, Tohru and Chad, run and
+the bots listed in `pkgs/sandbox/agent-sandbox/host-bots.nix`, Tohru and Chad, run and
 resume on the host, and their homes are read-only in every sandbox and refused
 to `sandbox-runner`. The Zsh
 alias also lets you use `sandbox codex`, for example.
@@ -481,7 +481,7 @@ shows: status and diff polling, commits, worktree creation and removal, pull,
 clone, fetch and push. Sandboxes can write those repositories' `.git/config`,
 `.git/info/attributes`, worktree config and `.gitattributes`, and plain Git
 runs programs they name. Orca's `git`, `gh` and `glab` calls therefore go
-through a wrapper (`pkgs/orca-ade/host-git.sh`, selected by
+through a wrapper (`pkgs/vendor/orca-ade/host-git.sh`, selected by
 `ORCA_HOST_GIT_PATH`). `gh` and `glab` find it as `git` on their PATH, so the
 Git they run is covered too.
 

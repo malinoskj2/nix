@@ -14,7 +14,7 @@ in
   home.packages = [ pkgs.basalt-a3b ];
 
   programs.opencode.settings = builtins.fromJSON (
-    builtins.readFile ../../../pkgs/basalt-a3b/opencode.json
+    builtins.readFile ../../../pkgs/services/basalt-a3b/opencode.json
   );
 
   systemd.user.services.basalt-a3b = {

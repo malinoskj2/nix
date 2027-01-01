@@ -9,14 +9,14 @@
 }:
 let
   veniceKey = osConfig.secrets.host.venice-api-key.path;
-  veniceE2ee = import ../../pkgs/venice-e2ee/settings.nix;
+  veniceE2ee = import ../../pkgs/services/venice-e2ee/settings.nix;
   model = name: context: output: {
     name = "Venice · ${name}";
     limit = { inherit context output; };
   };
 in
 {
-  agentTools = { inherit (pkgs.callPackage ../../pkgs/web-mcp/settings.nix { }) mcpServers; };
+  agentTools = { inherit (pkgs.callPackage ../../pkgs/mcp/web-mcp/settings.nix { }) mcpServers; };
 
   # Orca's opencode2 agent and its OpenCode 2 session rows run this name.
   home.packages = [

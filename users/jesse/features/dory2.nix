@@ -5,7 +5,7 @@
   ...
 }:
 let
-  settings = import ../../../pkgs/dory2/settings.nix;
+  settings = import ../../../pkgs/services/dory2/settings.nix;
   dory = pkgs.dory2;
 in
 {

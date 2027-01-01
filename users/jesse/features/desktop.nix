@@ -17,7 +17,7 @@ let
   orca-ade = pkgs.orca-ade.override {
     inherit (config.orca) nvidiaVideoDecode claudeFirstReplies naturalBehaviors;
     groupChatGuidance = stripFrontmatter (builtins.readFile ../claude/skills/group-chat/SKILL.md);
-    hostBotCommands = lib.genAttrs (import ../../../pkgs/agent-sandbox/host-bots.nix) (
+    hostBotCommands = lib.genAttrs (import ../../../pkgs/sandbox/agent-sandbox/host-bots.nix) (
       botId:
       {
         codex = lib.getExe config.programs.codex.package;
@@ -90,7 +90,7 @@ let
     discordPresenceSettings.detailLevel = "generic";
     inherit (config.orca) agentResumeWrapper codexAccountHomes;
     codexModelSettings =
-      (import ../../../pkgs/agent-sandbox/codex-model-config.nix { inherit lib; }).settings;
+      (import ../../../pkgs/sandbox/agent-sandbox/codex-model-config.nix { inherit lib; }).settings;
   };
   orcaPending = "%t/orca-declarative-setup.pending";
   orcaWatcher = pkgs.python3.withPackages (ps: [ ps.inotify-simple ]);
@@ -214,7 +214,7 @@ in
       // skillsIn ".gemini/config/skills"
       // {
         ".orca/nix/bin/orca-sandbox-launch" = {
-          source = ../../../pkgs/orca-ade/sandbox-launch.sh;
+          source = ../../../pkgs/vendor/orca-ade/sandbox-launch.sh;
           executable = true;
         };
       };

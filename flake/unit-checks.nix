@@ -18,9 +18,9 @@ let
       depth = lib.length parts;
       top = lib.head parts;
     in
-    if (top == "pkgs" || top == "hosts") && depth > 2 then
+    if top == "hosts" && depth > 2 then
       lib.concatStringsSep "/" (lib.take 2 parts)
-    else if top == "users" && depth > 3 then
+    else if (top == "pkgs" || top == "users") && depth > 3 then
       lib.concatStringsSep "/" (lib.take 3 parts)
     else if depth > 1 then
       top

@@ -78,8 +78,10 @@ let
     };
     plugins."pstack@pstack-claude".enabled = true;
   };
-  codexModelConfig = import ../../../pkgs/agent-sandbox/codex-model-config.nix { inherit lib; };
-  telemetryOff = import ../../../pkgs/agent-sandbox/codex-telemetry-off.nix;
+  codexModelConfig = import ../../../pkgs/sandbox/agent-sandbox/codex-model-config.nix {
+    inherit lib;
+  };
+  telemetryOff = import ../../../pkgs/sandbox/agent-sandbox/codex-telemetry-off.nix;
   codex = pkgs.unstable.codex;
   codexWrapper = pkgs.writeShellApplication {
     name = "codex";
@@ -87,8 +89,8 @@ let
       CODEX=${lib.getExe codex}
     ''
     + codexModelConfig.shellFunction
-    + builtins.readFile ../../../pkgs/agent-sandbox/codex-model.sh
-    + builtins.readFile ../../../pkgs/agent-sandbox/codex-tui-log.sh
+    + builtins.readFile ../../../pkgs/sandbox/agent-sandbox/codex-model.sh
+    + builtins.readFile ../../../pkgs/sandbox/agent-sandbox/codex-tui-log.sh
     + ''
       exec "$CODEX" "$@"
     '';

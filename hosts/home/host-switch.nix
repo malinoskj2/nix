@@ -15,8 +15,8 @@ let
   # from the owner or Tohru, whatever a sandbox managed to write into the local repository.
   origin = "https://github.com/malinoskj2/nix.git";
   switch = pkgs.writeShellScript "host-switch-service" (
-    builtins.readFile ../../pkgs/nix-land/build-budget.sh
-    + builtins.readFile ../../pkgs/host-switch/service.sh
+    builtins.readFile ../../pkgs/services/nix-land/build-budget.sh
+    + builtins.readFile ../../pkgs/services/host-switch/service.sh
   );
 in
 {

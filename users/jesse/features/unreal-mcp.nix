@@ -1,6 +1,6 @@
 _:
 let
-  unrealMcp = import ../../../pkgs/agent-sandbox/unreal-mcp.nix;
+  unrealMcp = import ../../../pkgs/sandbox/agent-sandbox/unreal-mcp.nix;
 in
 {
   # The editor's server is usually not running, so only Claude Code, which connects quietly, has

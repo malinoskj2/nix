@@ -25,7 +25,7 @@ the sandbox display and Orca's integration, and none of `home`'s GPU, Steam,
 Unreal, local models, 3D or research tooling. It mounts `~/projects`,
 `~/orca/workspaces`, `~/nix` (read-only), the Orca bot homes, `~/Downloads` and
 `~/.claude/projects`, and uses the VM's virtual GPU at `/dev/dri` for its
-display. `pkgs/agent-sandbox/work.md` tells the agents what differs.
+display. `pkgs/sandbox/agent-sandbox/work.md` tells the agents what differs.
 
 Before installing anything on the Mac, check that its management allows Fusion.
 

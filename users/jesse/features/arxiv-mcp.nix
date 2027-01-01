@@ -1,6 +1,6 @@
 { pkgs, ... }:
 {
   agentTools = {
-    inherit (pkgs.callPackage ../../../pkgs/arxiv-mcp-server/settings.nix { }) mcpServers;
+    inherit (pkgs.callPackage ../../../pkgs/mcp/arxiv-mcp-server/settings.nix { }) mcpServers;
   };
 }

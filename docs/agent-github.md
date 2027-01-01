@@ -94,7 +94,7 @@ started by hand and wait for the owner's approval of the deployment environment.
 broker asks for workflows: write only for a push whose new commits add, change or remove a file
 under `.github/workflows/`, and refuses that push if GitHub doesn't grant it.
 
-The manifests are in [`pkgs/agent-github/manifests/`](../pkgs/agent-github/manifests).
+The manifests are in [`pkgs/services/agent-github/manifests/`](../pkgs/services/agent-github/manifests).
 Elma and Lucoa hold no contents: write. Their evidence goes through the broker, which writes
 it to `agentBroker.github.evidence.repo` with the writer App's token (Tohru's by default),
 minted for the evidence repository alone.

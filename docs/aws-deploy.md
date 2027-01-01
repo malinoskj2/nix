@@ -15,7 +15,7 @@ the paid CloudFront Pro plan, and read-only checks. `home` has two tools for
 that, in its profile only and never in agent sandboxes:
 
 - `aws`, the AWS CLI v2, which includes `pricing-plan-manager`
-- `pulumi` 3.280.0 ([`pkgs/pulumi-cli/`](../pkgs/pulumi-cli)), the release
+- `pulumi` 3.280.0 ([`pkgs/vendor/pulumi-cli/`](../pkgs/vendor/pulumi-cli)), the release
   and SHA-256 digest the workflow pins, for `pulumi stack init` and reading
   stack outputs. Neither runs the stack's program.
 

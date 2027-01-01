@@ -10,14 +10,22 @@ let
   };
 
   # Built-ins only: the overlay passes its final pkgs, so the names can't depend on pkgs.lib.
-  entries = builtins.readDir ./.;
-  packages = builtins.filter (
-    name: entries.${name} == "directory" && builtins.pathExists ./${name}/package.nix
-  ) (builtins.attrNames entries);
+  subdirectories =
+    directory:
+    let
+      entries = builtins.readDir directory;
+    in
+    builtins.map (name: directory + "/${name}") (
+      builtins.filter (name: entries.${name} == "directory") (builtins.attrNames entries)
+    );
+  packages = builtins.filter (directory: builtins.pathExists (directory + "/package.nix")) (
+    builtins.concatMap subdirectories (subdirectories ./.)
+  );
 in
-builtins.listToAttrs (
-  builtins.map (name: {
-    inherit name;
-    value = callPackage ./${name}/package.nix { };
-  }) packages
-)
+builtins.mapAttrs (
+  name: directories:
+  if builtins.length directories == 1 then
+    callPackage (builtins.head directories + "/package.nix") { }
+  else
+    throw "pkgs/ has ${name} in more than one group"
+) (builtins.groupBy baseNameOf packages)

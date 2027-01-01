@@ -61,7 +61,7 @@ updated host client from the same worktree or start a fresh sandbox.
   estimate, or no answer), the broker refuses it before submitting, quoting fal's
   unit price from its [pricing API](https://fal.ai/docs/platform-apis/v1/models/pricing.md)
   when there is one, and the endpoint needs a table entry. `node
-  pkgs/agent-fal/catalog-diff.ts [category...]` lists the 3D models (or those in the
+  pkgs/services/agent-fal/catalog-diff.ts [category...]` lists the 3D models (or those in the
   categories given) in fal's public catalog without a known price, and the known ids
   fal has deprecated, removed or no longer lists; it needs no key, and exits 1 for
   the latter.

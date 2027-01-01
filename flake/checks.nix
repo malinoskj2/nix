@@ -126,7 +126,7 @@
                     -e '\$runtime/basalt-a3b(/|[:,"[:space:]]|$)' \
                     -e '/var/cache/gdrive' \
                     -e '(src=|--volume "?|-v "?|mount_readonly "?)/(run|var|var/lib)?[:,"[:space:]]' \
-                    ${../pkgs/agent-sandbox}; then
+                    ${../pkgs/sandbox/agent-sandbox}; then
                     echo "the sandbox must never mount the host bus, keyrings, decrypted secrets, the encrypted file, the host key, Basalt's key or Google Drive" >&2
                     exit 1
                   else
@@ -202,7 +202,7 @@
             laravel-boost-mcp = self'.packages.laravel-boost-mcp.tests.launcher;
             tmp-sweep = self'.packages.tmp-sweep.tests.sweep;
             main-checkout-report = self'.packages.main-checkout-report.tests.report;
-            nixos-mcp = pkgs.callPackage ../pkgs/mcp-nixos/test.nix { };
+            nixos-mcp = pkgs.callPackage ../pkgs/mcp/mcp-nixos/test.nix { };
             orca-patch-report = self'.packages.orca-patch-report.tests.report;
             orca-reconcile =
               pkgs.runCommand "orca-reconcile-test"
@@ -304,7 +304,7 @@
                   EOF
                   done
                   SYSTEMD_LOG_TARGET=console SYSTEMD_UNIT_PATH="$PWD/units" systemd-analyze --user verify units/local-models-sync.service
-                  node ${../pkgs/local-models/test/activation.ts}
+                  node ${../pkgs/services/local-models/test/activation.ts}
                   touch "$out"
                 '';
             agent-sandbox-credential-units =

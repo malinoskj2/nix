@@ -105,7 +105,7 @@ let
       exec ${executable} run --root ${lib.escapeShellArg root} voices -- ${lib.getExe voiceComposeLoad} "$compose" "$@"
     '';
   };
-  source = builtins.fromJSON (builtins.readFile ../../../pkgs/local-models/catalog.json);
+  source = builtins.fromJSON (builtins.readFile ../../../pkgs/services/local-models/catalog.json);
   packaged = model: {
     enabled = true;
     kind = "checkpoint";
@@ -145,7 +145,7 @@ let
   # Disabled entries leave the consumer catalog; their files are only retained.
   catalog = pkgs.runCommand "local-models-catalog" { } ''
     ${executable} split ${sourceCatalog} "$out" \
-      --usage-dir ${../../../pkgs/local-models/usage} --root ${lib.escapeShellArg root}
+      --usage-dir ${../../../pkgs/services/local-models/usage} --root ${lib.escapeShellArg root}
   '';
 in
 {

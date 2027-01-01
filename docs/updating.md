@@ -62,7 +62,7 @@ architectures in the package.
 `nixpkgs-unstable`'s llama.cpp built with CUDA, so any update that moves
 `nixpkgs-unstable` can move it. `checks.<system>.qwen-prompt` only builds it:
 a release that renames or drops the MTP draft, `--mmproj` or Q4_0 KV cache
-arguments in [`pkgs/qwen-prompt/models.ts`](../pkgs/qwen-prompt/models.ts)
+arguments in [`pkgs/services/qwen-prompt/models.ts`](../pkgs/services/qwen-prompt/models.ts)
 fails only once Qwen 4 loads. After such an update, load it on llama.cpp with
 a one-line prompt, `qwen-prompt --llama --prompt-file <file>`, and check that
 it answers; a failed load leaves llama-server's error in the session log under
@@ -113,7 +113,7 @@ config keys or animation leaves the plugin renames, and its Lua configuration
 against compositor API changes. Check chooser opening/closing from Firefox on
 both normal and rotated monitors, title-bar maximize/unload, launcher recession
 without damage artifacts, and live tearing in a game, including cursor/DRM
-restrictions. Rebase `pkgs/agent-sandbox/aquamarine-nested.patch` against the
+restrictions. Rebase `pkgs/sandbox/agent-sandbox/aquamarine-nested.patch` against the
 coupled Aquamarine, verify `NESTED-1` with the plugin loaded, update version
 assertions, and build `home` before activation.
 
@@ -157,7 +157,7 @@ To evaluate or build, Nix fetches it over SSH, only when the locked source isn't
 - On `home`, with the key in Jesse's session agent. `host-switch` builds as Jesse from a
   system service, so it is given that agent's socket.
 - In an agent sandbox, which has no GitHub login, from `~/projects/tohru-assistant`, through
-  the URL rewrite in [`gitconfig`](../pkgs/agent-sandbox/gitconfig). The commit must exist
+  the URL rewrite in [`gitconfig`](../pkgs/sandbox/agent-sandbox/gitconfig). The commit must exist
   there. `flake.lock`'s hash still decides what Nix accepts.
 - On GitHub, never. The checks override it with
   [`tohru-assistant-stub`](../.github/tohru-assistant-stub/flake.nix), so they need no
@@ -234,7 +234,7 @@ messages Proxy answers every property and wins upstream's duck-typed search.
 That failure is silent too: the activity reaches the tab and shows nowhere.
 
 [`users/jesse/discord-sentiment-shield/`](../users/jesse/discord-sentiment-shield)
-installs the unsigned [Discord Sentiment Shield](../pkgs/discord-sentiment-shield)
+installs the unsigned [Discord Sentiment Shield](../pkgs/cli/discord-sentiment-shield)
 extension through AutoConfig as a built-in add-on: it maps a `resource:` URL to the
 package's extension directory and calls `AddonManager.maybeInstallBuiltinAddon` on
 `final-ui-startup`, which skips the signature check only for that add-on. Bump the
@@ -283,7 +283,7 @@ Treat a bump as a hardware change and test it on the device.
   `disabled`. The other hosts keep their release default or hardware kernels.
 - **Nix and iets on workstations and sandboxes.**
   [`hosts/common/optional/iets.nix`](../hosts/common/optional/iets.nix) (imported by `home`
-  and `mac-vm`) and `pkgs/agent-sandbox` run [iets](https://github.com/numtide/iets)
+  and `mac-vm`) and `pkgs/sandbox/agent-sandbox` run [iets](https://github.com/numtide/iets)
   in classic mode: `nix`, `nix-build`, `nix-instantiate`, `nix-shell` and `nix-eval-jobs` are
   iets, which runs the real Nix for anything it doesn't implement, and the daemon (`nix-daemon`
   invokes real `nix-2.36` directly) and every other command are `iets.classic.nix`, the release's
@@ -295,7 +295,7 @@ Treat a bump as a hardware change and test it on the device.
   sets `IETS_NIX_FALLBACK=always`, so real Nix evaluates and builds everything it activates: iets
   0.5.1 reads blobs through `git cat-file --batch` without checking their hashes, while real Nix
   refuses an object whose content doesn't match its ID. Once iets checks them too,
-  `bash pkgs/host-switch/real-nix-test.sh` says so, and that setting is no longer needed for
+  `bash pkgs/services/host-switch/real-nix-test.sh` says so, and that setting is no longer needed for
   safety. `nix-land` and `nix-daemon` don't set it:
   `nix-land`'s batched check builds and `host-home` build run natively through iets, in a
   temporary clone whose fetch checked every hash (only `nix config show system` and its single
@@ -349,10 +349,10 @@ Treat a bump as a hardware change and test it on the device.
   builds 0.0.19, newer than the release's, for Chromium's decode on the direct
   backend and AV1 streams that change resolution. Drop the override once the
   release reaches it. Orca's wrapper (`nvidiaVideoDecode` in
-  [`pkgs/orca-ade/`](../pkgs/orca-ade)) adds upstream's Chrome features and
+  [`pkgs/vendor/orca-ade/`](../pkgs/vendor/orca-ade)) adds upstream's Chrome features and
   `NVD_SINGLE_BUFFER=1`, which stays out of the session because it misleads
   per-plane importers such as mpv. A GUI that `orca open` starts cold gets them
-  too: [`gui-launcher.patch`](../pkgs/orca-ade/gui-launcher.patch) has the CLI
+  too: [`gui-launcher.patch`](../pkgs/vendor/orca-ade/gui-launcher.patch) has the CLI
   spawn that wrapper rather than the bare Electron binary it runs as, and the
   install check replays that launch. If upstream adds another way for the CLI
   to start the GUI, route it the same way. After a driver or Electron update, open a
@@ -391,7 +391,7 @@ Treat a bump as a hardware change and test it on the device.
   without that package; it copies it to
   `$CODEX_HOME/packages/app-server-daemon/releases/` and runs from there, with a
   `pid-update-loop` that outlives `codex app-server daemon stop`.
-  [`bot-sandbox-refresh`](../pkgs/bot-sandbox-refresh) counts both, and
+  [`bot-sandbox-refresh`](../pkgs/sandbox/bot-sandbox-refresh) counts both, and
   `codex-code-mode-host` under them, as Codex's own; follow their command lines
   if a release changes them. To move it, change `version` and copy each
   package's `sha256` from the GitHub release (`nix hash convert --to sri`).
@@ -414,7 +414,7 @@ Treat a bump as a hardware change and test it on the device.
   `codex features list` against the previous release shows which defaults changed.
   0.180 turned on `statsig_gates`, which sends the install ID, Codex version, OS
   and locale to OpenAI for rollout flags.
-  [`codex-telemetry-off.nix`](../pkgs/agent-sandbox/codex-telemetry-off.nix) turns
+  [`codex-telemetry-off.nix`](../pkgs/sandbox/agent-sandbox/codex-telemetry-off.nix) turns
   it off with analytics, feedback uploads and the OpenTelemetry exporters. Both
   `~/.codex/config.toml` files and `/etc/codex/config.toml` on the host and in the
   sandbox take their values from it, never a `-c` override: the TUI
@@ -424,17 +424,17 @@ Treat a bump as a hardware change and test it on the device.
   scratch `CODEX_HOME` holding the file to check that each key is still accepted.
   0.180 also logs each turn's diff under `$CODEX_HOME/log/tui`, with no
   setting to turn it off, so both wrappers
-  ([`codex-tui-log.sh`](../pkgs/agent-sandbox/codex-tui-log.sh)) put a file where
+  ([`codex-tui-log.sh`](../pkgs/sandbox/agent-sandbox/codex-tui-log.sh)) put a file where
   it wants that directory. After an update, start the TUI through the wrapper and
   check that `log/tui` is still an empty file.
 
   Codex has no per-model settings: `model_context_window` and
   `model_auto_compact_token_limit` apply to whatever model a session runs, and
   `model_catalog_json` replaces the account's whole model list. So
-  [`codex-model-config.nix`](../pkgs/agent-sandbox/codex-model-config.nix) lists
+  [`codex-model-config.nix`](../pkgs/sandbox/agent-sandbox/codex-model-config.nix) lists
   settings by model (GPT-6.3 Astra's 872k window, compacting at 400k), and they
   reach a session on that model three ways: the host's and the sandbox's
-  `codex` wrappers ([`codex-model.sh`](../pkgs/agent-sandbox/codex-model.sh)) add
+  `codex` wrappers ([`codex-model.sh`](../pkgs/sandbox/agent-sandbox/codex-model.sh)) add
   them as `-c` overrides when the model Codex will pick names it: `-m`/`--model`,
   else `-c model=`, else the `-p`/`--profile` file `<name>.config.toml`, else
   `config.toml`'s top-level `model` (an unreadable file counts as no model). They
@@ -482,7 +482,7 @@ Treat a bump as a hardware change and test it on the device.
   check the session's model, and resume it with `opencode --session <id>`.
   For dispatched workers use `--agent opencode` in an existing workspace.
   The Nix worker default is `local-basalt/qwen4-35b-a3b-aktor-12g`.
-  [Worker handoff](../pkgs/orca-ade/worker-handoff.patch) rejects the
+  [Worker handoff](../pkgs/vendor/orca-ade/worker-handoff.patch) rejects the
   `opencode2` worker alias, checks the saved model before submission and
   checks the live ACP selection again at dispatch. Compare the effective
   launch, session model and first assistant provider/model when verifying
@@ -503,7 +503,7 @@ Treat a bump as a hardware change and test it on the device.
   Review any agent-specific exceptions by method and path, such as
   `POST /api/session`. Requests targeting another directory also check
   `external_directory`.
-- **Antigravity CLI.** [`pkgs/antigravity-cli/`](../pkgs/antigravity-cli)
+- **Antigravity CLI.** [`pkgs/vendor/antigravity-cli/`](../pkgs/vendor/antigravity-cli)
   builds the `agy` release it names on `pkgs.unstable`'s derivation, with its
   self-updater off. To move it, read the version from
   `https://storage.googleapis.com/antigravity-public/antigravity-cli/latest`,
@@ -512,17 +512,17 @@ Treat a bump as a hardware change and test it on the device.
   up. Orca reads agy's hook payloads and transcripts, so check that an agy
   session in a sandbox shows working and done in Orca's sidebar and resumes
   in a sandbox after Orca restarts.
-- **Blood.** [`pkgs/blood/`](../pkgs/blood) installs the official x86_64 Linux
+- **Blood.** [`pkgs/vendor/blood/`](../pkgs/vendor/blood) installs the official x86_64 Linux
   release that `source.json` names, with its precompiled `std`, and points it at
   Clang with LLD. Releases come almost daily and break code, so move it only when
-  a project needs to: `pkgs/blood/update.sh [VERSION]` takes the digest from the
+  a project needs to: `pkgs/vendor/blood/update.sh [VERSION]` takes the digest from the
   release's `SHA256SUMS.txt`, then builds the package and
   `checks.x86_64-linux.blood`, which builds, tests and runs a program offline in
   the Nix sandbox. Blood's own packages lock to the compiler's version, so run
   `blood pkg update` in projects that use them. The wrapper sets
   `BLOOD_TOOLCHAIN_AUTO=0`, so a project that pins another version gets an error
   rather than a download.
-- **Betterleaks.** [`pkgs/betterleaks-push-gate/`](../pkgs/betterleaks-push-gate)
+- **Betterleaks.** [`pkgs/cli/betterleaks-push-gate/`](../pkgs/cli/betterleaks-push-gate)
   takes the release's `betterleaks`. The global pre-push scan
   ([git-push-gate.md](git-push-gate.md)) is a config-based hook, which needs
   Git 2.54 or newer; an older git ignores it silently. After a git, gh or
@@ -531,14 +531,14 @@ Treat a bump as a hardware change and test it on the device.
   is refused, and that `gh`'s refused commands in `gh.sh` still match how
   `gh` pushes (`git/client.go`'s `Push` runs `git` from `PATH`) and which
   commands write through the API.
-- **Pulumi CLI.** [`pkgs/pulumi-cli/`](../pkgs/pulumi-cli) installs the
+- **Pulumi CLI.** [`pkgs/vendor/pulumi-cli/`](../pkgs/vendor/pulumi-cli) installs the
   Pulumi release House in the Rain's deploy workflow pins in
   `.github/actions/pulumi`, from the same tarball and digest
   (`nix hash convert --to sri <PULUMI_SHA256>`), since the owner's
   `pulumi stack init` writes state the workflow's CLI then reads
   ([aws-deploy.md](aws-deploy.md)). Move `version` and `hash` when that
   workflow does, and check that `pulumi version` prints the new release.
-- **rust-lints.** [`pkgs/rust-lints/`](../pkgs/rust-lints) builds a Dylint
+- **rust-lints.** [`pkgs/cli/rust-lints/`](../pkgs/cli/rust-lints) builds a Dylint
   library against one nightly from the `rust-overlay` input. `nightlyDate`,
   `dylintVersion` and `clippyUtilsVersion` move together: take the newest
   `clippy_utils` release, the nightly its README names, and the Dylint release
@@ -551,7 +551,7 @@ Treat a bump as a hardware change and test it on the device.
   `lints/src`. Build `checks.<system>.rust-lints-library` for the library,
   `rust-lints-ui` for UI tests or `rust-lints-fixture` (the runner on a stable project, offline), then run
   `rust-lints` on a real workspace.
-- **ts-lints.** [`pkgs/ts-lints/`](../pkgs/ts-lints) pins exact npm versions
+- **ts-lints.** [`pkgs/cli/ts-lints/`](../pkgs/cli/ts-lints) pins exact npm versions
   in `package.json`. Keep `typescript` on the newest 6.0 release until
   typescript-eslint's peer range and vue-tsc accept TypeScript 7, which has no
   JavaScript API. Bump the rest together, run `npm install` there, refresh
@@ -560,19 +560,19 @@ Treat a bump as a hardware change and test it on the device.
   and `eslint-plugin-vue`'s `recommended-error` can gain rules in a minor
   release, so run `ts-lints` on a real Vue project afterwards and compare the
   rule counts.
-- **htop.** [`pkgs/htop-vim-navigation/`](../pkgs/htop-vim-navigation) asserts
+- **htop.** [`pkgs/vendor/htop-vim-navigation/`](../pkgs/vendor/htop-vim-navigation) asserts
   the htop versions its patch was checked against. If a nixpkgs update trips
   it, re-check the patch next to it and add the new version.
-- **mpvpaper-vk.** [`pkgs/mpvpaper-vk/`](../pkgs/mpvpaper-vk) plays the video
+- **mpvpaper-vk.** [`pkgs/vendor/mpvpaper-vk/`](../pkgs/vendor/mpvpaper-vk) plays the video
   wallpapers. It is nixpkgs' mpvpaper drawing through Vulkan, built against a
   private patched mpv so the system mpv stays stock, and an mpv update
   rebuilds it from source.
-  [`libmpv-vulkan.patch`](../pkgs/mpvpaper-vk/libmpv-vulkan.patch) adds a
+  [`libmpv-vulkan.patch`](../pkgs/vendor/mpvpaper-vk/libmpv-vulkan.patch) adds a
   `vulkan` libmpv render API that creates the device with mpv's own
   `mppl_create_vulkan` and hands it to the client. It also unmaps Vulkan hwdec
   frames after each render in the `gpu` renderer, which otherwise holds the
   `AVVkFrame` lock and deadlocks the decoder on loops, seeks and shutdown.
-  [`mpvpaper-vulkan.patch`](../pkgs/mpvpaper-vk/mpvpaper-vulkan.patch) replaces
+  [`mpvpaper-vulkan.patch`](../pkgs/vendor/mpvpaper-vk/mpvpaper-vulkan.patch) replaces
   mpvpaper's EGL path with libplacebo swapchains on that device and defaults
   `gpu-hwdec-interop` to `vulkan`, because libmpv otherwise loads every interop
   at startup, and the CUDA one holds about 1 GB of VRAM. Rebase the patches when
@@ -607,10 +607,10 @@ Treat a bump as a hardware change and test it on the device.
   priority must be interpreted from CPU niceness, distinct from explicit
   best-effort priority zero. Check boost/restore across threads and preservation
   of custom priorities when updating the 1.8.2 version assertion.
-- **Orca.** [`pkgs/orca-ade/`](../pkgs/orca-ade) builds one stablyai/orca release from source with
+- **Orca.** [`pkgs/vendor/orca-ade/`](../pkgs/vendor/orca-ade) builds one stablyai/orca release from source with
   our patches. [updating-orca.md](updating-orca.md) says how to move it and what each patch needs.
-- **Game stream capture.** [`pkgs/game-stream/`](../pkgs/game-stream) patches wf-recorder with
-  [`wf-recorder.patch`](../pkgs/game-stream/wf-recorder.patch): `--no-cursor` leaves out the pointer,
+- **Game stream capture.** [`pkgs/sandbox/game-stream/`](../pkgs/sandbox/game-stream) patches wf-recorder with
+  [`wf-recorder.patch`](../pkgs/sandbox/game-stream/wf-recorder.patch): `--no-cursor` leaves out the pointer,
   which the page draws, and a whole output is captured as such, since upstream's region of it in
   logical pixels loses edges at fractional scales. `wl-still` and `wl-input-bridge` read the screen
   and the pointer through `ext-image-copy-capture-v1`, whose protocol files come from
@@ -622,11 +622,11 @@ Treat a bump as a hardware change and test it on the device.
 - **GitHub's GraphQL schema.** `checks.<system>.agent-github` validates and runs
   the broker's GraphQL queries against `@octokit/graphql-schema`, GitHub's
   published schema, with graphql-js, both at the versions in
-  [`pkgs/agent-github/package-lock.json`](../pkgs/agent-github/package-lock.json).
+  [`pkgs/services/agent-github/package-lock.json`](../pkgs/services/agent-github/package-lock.json).
   Only the tests download them. To move them, run `npm install --save-dev
   --save-exact` there with the new versions and remove the local `node_modules`;
   graphql-js must stay on a major the schema package's `dependencies` allow.
-- **soulseek-rs.** [`pkgs/soulseek-rs/`](../pkgs/soulseek-rs) installs one
+- **soulseek-rs.** [`pkgs/vendor/soulseek-rs/`](../pkgs/vendor/soulseek-rs) installs one
   release's static musl binary for x86_64 as `soulseek-rs-unwrapped`, behind a
   Node wrapper that seeds `config.toml` with `shared_dirs = []`, reads the
   login from `/run/secrets-agents/soulseek-{username,password}` (the password
@@ -637,24 +637,24 @@ Treat a bump as a hardware change and test it on the device.
   connection in `clients`, and lists the global options that take a value; check
   the release's `src/daemon/proto/` and `--help` for changes. The skill is the
   release's `soulseek-rs/src/SKILL.md` with
-  [`skill.patch`](../pkgs/soulseek-rs/skill.patch). To move it, change `version`,
+  [`skill.patch`](../pkgs/vendor/soulseek-rs/skill.patch). To move it, change `version`,
   copy the tarball's digest from the release's `.sha256` asset, refresh the
   skill's hash and rebase the patch, then build `checks.x86_64-linux.soulseek-rs`
   and run a real `soulseek-rs daemon` until the watchdog stops it.
-- **Eisvogel.** [`pkgs/markdown-to-pdf/`](../pkgs/markdown-to-pdf) typesets
+- **Eisvogel.** [`pkgs/cli/markdown-to-pdf/`](../pkgs/cli/markdown-to-pdf) typesets
   with the Eisvogel LaTeX template at `v3.4.0`. Eisvogel 3.5.0 moved from the
   `sourcesanspro` TeX Live package to `sourcesans`, which nixpkgs doesn't
   package yet. Once the release's `texlive` has `sourcesans`, move `rev` to the
   newest Eisvogel tag and refresh its hash. Then run `markdown-to-pdf` on a file
   with a code block, a table and a Mermaid diagram, and check the PDF's fonts
   and layout.
-- **qwen3-tts-python.** [`pkgs/qwen3-tts-python/`](../pkgs/qwen3-tts-python)
+- **qwen3-tts-python.** [`pkgs/vendor/qwen3-tts-python/`](../pkgs/vendor/qwen3-tts-python)
   is Tohru's high-VRAM voice interpreter: a CUDA `torch-bin` scope (with
   `libnvshmem` built for the RTX 5090 only, without tests or examples) and
   faster-qwen3-tts 0.5.4 and qwen-tts-hf as wheels, on the release's
   transformers. qwen-tts-hf's 12 Hz tokenizer subclassed `MimiModel` as
   transformers 5.15 laid it out, which later releases split into encoder and
-  decoder models, so [`mimi-encoder.patch`](../pkgs/qwen3-tts-python/mimi-encoder.patch)
+  decoder models, so [`mimi-encoder.patch`](../pkgs/vendor/qwen3-tts-python/mimi-encoder.patch)
   vendors Mimi's encoder half in plain torch with the same parameter names,
   reading only `MimiConfig`'s fields. Its codes match 5.15's bit for bit; if a
   qwen-tts-hf release drops `MimiModel` itself, drop the patch. `sox` is packaged from its sdist
@@ -662,7 +662,7 @@ Treat a bump as a hardware change and test it on the device.
   wheel and `requires_dist` from PyPI and adjust the overrides. Then load
   `voice-tomoko` with `generate_custom_voice_streaming` and
   speaker `kuroki_tomoko`, as Tohru's worker does.
-- **REA.** [`pkgs/rea/`](../pkgs/rea) installs one `rea-agents` release from
+- **REA.** [`pkgs/mcp/rea/`](../pkgs/mcp/rea) installs one `rea-agents` release from
   the npm registry tarball, which bundles its dependencies with prebuilt addons
   for every platform; the package keeps the Linux x64 ones and patches them.
   The tarball leaves out the optional Frida bindings, so the package adds
@@ -672,7 +672,7 @@ Treat a bump as a hardware change and test it on the device.
   newer and JDK 25, both from the release. The wrapper turns off the update
   notice (`NO_UPDATE_NOTIFIER`) and points REA's optional providers (tshark,
   binwalk, ILSpy, apktool, WABT, pwntools, Chromium, `prlimit`) at Nix paths.
-  REA never runs `rea setup` here: [`pkgs/re-toolkit/mcp.nix`](../pkgs/re-toolkit/mcp.nix)
+  REA never runs `rea setup` here: [`pkgs/vendor/re-toolkit/mcp.nix`](../pkgs/vendor/re-toolkit/mcp.nix)
   registers it for Claude Code, Codex and OpenCode on the host and in the agent
   sandbox, and `features/personal.nix` installs its `reverse-engineer-anything`
   skill. `rea doctor` therefore reports the skill as unmanaged and the host as
@@ -682,7 +682,7 @@ Treat a bump as a hardware change and test it on the device.
   `balanced-match` entries, Frida's version, and the bundled addon directories.
   Run `rea doctor --json` (every `ghidra-*` check passes) and, over MCP,
   `open_binary` and `procedure_pseudo_code` on a small binary.
-- **mcp-lazy.** [`pkgs/mcp-lazy/`](../pkgs/mcp-lazy) is a small Rust program that
+- **mcp-lazy.** [`pkgs/mcp/mcp-lazy/`](../pkgs/mcp/mcp-lazy) is a small Rust program that
   fronts every stdio MCP server Nix configures for Claude Code, Codex, OpenCode
   and Antigravity, on the host and in the agent sandbox. It answers
   `initialize`, `ping` and the tool, prompt and resource listings from a
@@ -703,10 +703,10 @@ Treat a bump as a hardware change and test it on the device.
   blocked peer cannot hold up shutdown.
   To update its crates, change `Cargo.toml` and `Cargo.lock`, then build
   `'.#mcp-lazy.tests.protocol'` and `'.#worktree-closeout.tests.closeout'`,
-  which also runs it. [`bot-sandbox-refresh`](../pkgs/bot-sandbox-refresh)
+  which also runs it. [`bot-sandbox-refresh`](../pkgs/sandbox/bot-sandbox-refresh)
   recognizes mcp-lazy and the servers behind it by their command lines, so
   follow a renamed server there.
-- **pyghidra-mcp.** [`pkgs/pyghidra-mcp/`](../pkgs/pyghidra-mcp) is the
+- **pyghidra-mcp.** [`pkgs/mcp/pyghidra-mcp/`](../pkgs/mcp/pyghidra-mcp) is the
   `ghidra` MCP server for Claude Code, Codex and OpenCode on the host and in
   the agent sandbox, run over stdio by its `ghidra-mcp` launcher. It shares
   REA's Ghidra 12.2. JPype loads the JVM into the release's Python, so its
@@ -714,13 +714,13 @@ Treat a bump as a hardware change and test it on the device.
   refuses project paths with a dot-prefixed element, so the launcher keeps
   projects in `~/ghidra-mcp`, or `/var/tmp` when the home path has one. It packages `ghidrecomp` inline. To move either,
   change `version` and refresh its hash, then rebase
-  [`stdio-stdout.patch`](../pkgs/pyghidra-mcp/stdio-stdout.patch): ghidrecomp
+  [`stdio-stdout.patch`](../pkgs/mcp/pyghidra-mcp/stdio-stdout.patch): ghidrecomp
   and Ghidra print to stdout, so in stdio mode the patch gives the MCP stream
   its own copy of stdout and points fd 1 at stderr. Check it by importing a
   binary, decompiling a function and running `gen_callgraph` over stdio, with
   nothing but JSON-RPC on stdout. LaurieWired's GhidraMCP needs the exact
   Ghidra version it was built for, which nixpkgs may not have.
-- **mcp-nixos.** [`pkgs/mcp-nixos/settings.nix`](../pkgs/mcp-nixos/settings.nix)
+- **mcp-nixos.** [`pkgs/mcp/mcp-nixos/settings.nix`](../pkgs/mcp/mcp-nixos/settings.nix)
   registers the release's `mcp-nixos` as the `nixos` MCP server on `home` and in
   its agent sandbox, so it moves with nixpkgs. It looks packages and options up
   online, and its `store` action reads files under `/nix/store`. Its
@@ -732,7 +732,7 @@ Treat a bump as a hardware change and test it on the device.
   addresses in its `mcp_nixos/config.py` with
   [the hosts it needs](agent-egress.md#hosts-the-nixos-mcp-server-uses), and
   search its source for new uses of `subprocess`.
-- **gflow-cli.** [`pkgs/gflow-cli/`](../pkgs/gflow-cli) builds one PyPI sdist of
+- **gflow-cli.** [`pkgs/mcp/gflow-cli/`](../pkgs/mcp/gflow-cli) builds one PyPI sdist of
   the Google Flow command line, the `gflow` MCP server on `home` and in its agent
   sandboxes. Its wrapper turns off usage uploads (`GFLOW_CLI_TELEMETRY`) and the daily PyPI check
   (`GFLOW_CLI_UPDATE_CHECK`), ignores a `.env` in the working directory, and
@@ -742,26 +742,26 @@ Treat a bump as a hardware change and test it on the device.
   PyPI with nixpkgs' Node. To move it, change `version` and the hash, then take
   the Playwright version and wheel URL from the sdist's `uv.lock` and compare its
   `dependencies`. Leave out the `patchright` extra, a patched browser driver.
-  Rebase [`compact-mcp.patch`](../pkgs/gflow-cli/compact-mcp.patch), which
+  Rebase [`compact-mcp.patch`](../pkgs/mcp/gflow-cli/compact-mcp.patch), which
   shortens the server's instructions and adds `GFLOW_MCP_TOOLS`, the list of
   tools Antigravity and OpenCode get. The capture fails if one of them is renamed.
-  Rebase [`foreign-chrome-lock.patch`](../pkgs/gflow-cli/foreign-chrome-lock.patch)
+  Rebase [`foreign-chrome-lock.patch`](../pkgs/mcp/gflow-cli/foreign-chrome-lock.patch)
   too. The agent sandboxes share that directory with `home`, and a sandbox that
   exits with Chrome open leaves a `SingletonLock` naming another host, which
   Chrome refuses to open. The patch removes it once gflow holds the profile's lease.
   Before landing, search the source for new hosts, `subprocess` calls and
   `GFLOW_CLI_*` settings that send data, and build `'.#gflow-cli.tests.settings'`
   and `'.#gflow-cli.tests.lease'`.
-- **r2mcp.** [`pkgs/r2mcp/`](../pkgs/r2mcp) builds one radareorg/radare2-mcp
+- **r2mcp.** [`pkgs/mcp/r2mcp/`](../pkgs/mcp/r2mcp) builds one radareorg/radare2-mcp
   tag against nixpkgs' radare2. Move it with radare2's major version, then
   check `tools/list` and an `open_file` and `list_functions` call over stdio.
-- **Laravel Boost.** [`pkgs/laravel-boost-mcp/`](../pkgs/laravel-boost-mcp)
+- **Laravel Boost.** [`pkgs/mcp/laravel-boost-mcp/`](../pkgs/mcp/laravel-boost-mcp)
   runs the Boost installed in an [approved Laravel project](laravel-boost.md).
   Only its fallback PHP moves with nixpkgs. It relies on `artisan boost:mcp`, on Boost
   accepting protocol version 2025-06-18, and on the handshake answer copied into
   `package.nix`. After a new major version of Boost or `laravel/mcp`, compare
   those, then list the tools and call one in a trusted sandbox fixture.
-- **Zword.** [`pkgs/zword/`](../pkgs/zword) installs `zword` and `zword-mcp`
+- **Zword.** [`pkgs/mcp/zword/`](../pkgs/mcp/zword) installs `zword` and `zword-mcp`
   from the same x86-64 Linux [release archive](https://github.com/sai2fast/zword/releases).
   Check the release notes for store compatibility before updating the version
   and archive hash from `SHA256SUMS`. Nix registers the server for Codex, Claude
@@ -774,7 +774,7 @@ Treat a bump as a hardware change and test it on the device.
   discovery alone starts no server, then import a sample and list it again
   over the same connection after the idle exit. The proxy never resends a
   call whose outcome is unknown, and resends one that Zword never read once.
-- **Sculta and its sister engines.** [`pkgs/sculta-engines/`](../pkgs/sculta-engines)
+- **Sculta and its sister engines.** [`pkgs/mcp/sculta-engines/`](../pkgs/mcp/sculta-engines)
   builds Sculta, Hullyeah, BoneDry, Jolteon and RootCause from source, each at
   one wrong-nebula commit, plus Sculta's Python goal planner
   (`sculta-goal-planner`, `examples/goal-planner`), which finds the engines'
@@ -798,9 +798,9 @@ Treat a bump as a hardware change and test it on the device.
   Vulkan backend. Over stdio, list each server's
   tools, evaluate and export a small model in each, run the planner's
   two-engine poster example, and render once with `--backend gpu`.
-- **venice-e2ee.** [`pkgs/venice-e2ee/`](../pkgs/venice-e2ee) pins
+- **venice-e2ee.** [`pkgs/services/venice-e2ee/`](../pkgs/services/venice-e2ee) pins
   `@phala/dcap-qvl`, which verifies Intel's quotes, in `package-lock.json`, and
-  the enclave it accepts in [`policy.ts`](../pkgs/venice-e2ee/policy.ts). When
+  the enclave it accepts in [`policy.ts`](../pkgs/services/venice-e2ee/policy.ts). When
   Venice's provider moves to a new dstack release or VM shape, every request fails
   with "the enclave booted firmware or an OS image that is not in the policy".
   Don't copy the new values from the quote: recompute MRTD and RTMR0 to RTMR2 with
@@ -812,12 +812,12 @@ Treat a bump as a hardware change and test it on the device.
   After either, or when Venice changes the model's chat template or tool parser,
   run an OpenCode turn that uses a tool; frequent "the enclave deleted a tool
   call" lines in the proxy's log mean `tools.ts`'s prompt needs work.
-- **Firecrawl Local and the web MCP.** [`pkgs/firecrawl-local/`](../pkgs/firecrawl-local)
+- **Firecrawl Local and the web MCP.** [`pkgs/vendor/firecrawl-local/`](../pkgs/vendor/firecrawl-local)
   builds one `firecrawl-local` crate release. Its wrapper defaults
   `FIRECRAWL_CLOUD` to `off`, since search, blocked pages and Alexandria
   otherwise go to Firecrawl Cloud with an install ID, and points it at
   nixpkgs' Chromium for JavaScript pages. The crate has no local search, so
-  [`pkgs/web-mcp/`](../pkgs/web-mcp), OpenCode's `web` MCP server, searches
+  [`pkgs/mcp/web-mcp/`](../pkgs/mcp/web-mcp), OpenCode's `web` MCP server, searches
   through a private SearXNG and reads pages through `firecrawl-local serve`.
   The first tool call starts both under one supervisor per user, which every
   OpenCode session shares and which stops them a few seconds after the last
@@ -835,7 +835,7 @@ Treat a bump as a hardware change and test it on the device.
   connects to pages directly, ignoring the egress proxy, so JavaScript scrapes
   need the direct route: in a sandbox without one, only plain HTTP scrapes and
   search, which SearXNG sends through the proxy, work.
-  [`pkgs/reddit-read/`](../pkgs/reddit-read) also starts `firecrawl-local serve`
+  [`pkgs/cli/reddit-read/`](../pkgs/cli/reddit-read) also starts `firecrawl-local serve`
   for one call when Reddit refuses its direct request, and reads `rawHtml` from
   `/v2/scrape`; run its `read` test after an update.
 

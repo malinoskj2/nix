@@ -41,7 +41,7 @@ Report findings in the reviewed scope with their rule names, separating ones
 the change introduced from ones it only touches. Report project overrides that
 switch off a compiler flag the change relies on. `ts-lints --paths` prints the
 source of truth: `config.mjs` (built-in rule levels), `plugin/rules/` (custom
-rules) and `tsconfig.strict.json` (compiler flags), in `pkgs/ts-lints/` of the
+rules) and `tsconfig.strict.json` (compiler flags), in `pkgs/cli/ts-lints/` of the
 Nix repository. Do not re-review what a lint enforces; review what it cannot
 see, using [`checklist.md`](checklist.md). If `ts-lints` is unavailable or
 fails, report that gap and check the mechanized rules by hand.

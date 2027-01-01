@@ -55,7 +55,7 @@ in
                 type = lib.types.str;
                 default =
                   let
-                    manifest = ../../../pkgs/agent-github/manifests/${name}.json;
+                    manifest = ../../../pkgs/services/agent-github/manifests/${name}.json;
                   in
                   if builtins.pathExists manifest then (lib.importJSON manifest).name else "${name}-bot";
               };

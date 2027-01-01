@@ -2,7 +2,7 @@
 
 `sandbox-runner` asks a host-side runner, private to this sandbox, to start things on the host's Docker engine. Everything it starts belongs to this sandbox: another sandbox can't see or touch it, and it is removed when this sandbox exits or after 12 idle hours. Each sandbox may run 4 disposable sandboxes, 4 stacks and 4 candidate images at once.
 
-A disposable sandbox is a fresh sibling with one Git worktree shared read-write at the same path, its own empty home, the GPU, and its own VNC and preview ports. It has no logins and none of the other shared directories, and it doesn't run Steam: it keeps Docker's seccomp profile, with the additions in the Nix repo's `pkgs/agent-sandbox/seccomp-additions.json`, and sits behind the egress proxy on its internal network.
+A disposable sandbox is a fresh sibling with one Git worktree shared read-write at the same path, its own empty home, the GPU, and its own VNC and preview ports. It has no logins and none of the other shared directories, and it doesn't run Steam: it keeps Docker's seccomp profile, with the additions in the Nix repo's `pkgs/sandbox/agent-sandbox/seccomp-additions.json`, and sits behind the egress proxy on its internal network.
 
 - `sandbox-runner sandbox launch [--worktree DIR] [--display] [--no-gpu]` starts one from this sandbox's image and prints its ID, address, VNC and preview URLs.
 - To review a sandbox image change, build it and launch from the result: `sandbox-runner sandbox launch --build "$(nix build --no-link --print-out-paths .#agent-sandbox.image)"`. `sandbox-runner image load <path>` loads one without launching. A candidate is removed with the last disposable sandbox started from it, and launching again reloads it.

@@ -84,7 +84,7 @@ to reach it can use its tools. It must not be exposed through a public proxy.
 ## Verify
 
 ```sh
-cd pkgs/discord-context
+cd pkgs/mcp/discord-context
 npm ci --ignore-scripts
 npm test
 ```

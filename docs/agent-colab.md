@@ -135,7 +135,7 @@ The unit's memory mostly holds the file cache of stored files, which the kernel 
 itself needs up to about 0.7 GB while it uploads.
 
 `nix build '.#agent-colab.tests.colab'` runs the broker against a fake Google whose machines
-run the real program from `pkgs/agent-colab/machine.py`.
+run the real program from `pkgs/services/agent-colab/machine.py`.
 
 ## First live test
 

@@ -22,7 +22,7 @@ composer require laravel/boost --dev
 
 Commit `composer.json` and `composer.lock`. To allow automatic discovery, add the
 project's exact physical directory to `trustedBoostProjects` in
-[`package.nix`](../pkgs/laravel-boost-mcp/package.nix), for example
+[`package.nix`](../pkgs/mcp/laravel-boost-mcp/package.nix), for example
 `trustedBoostProjects ? [ "/home/jesse/projects/example" ]`. The default list is
 empty. After deploying the updated sandbox, start a new session in that folder.
 

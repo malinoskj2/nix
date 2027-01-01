@@ -76,7 +76,7 @@ in
         CLAUDE_CODE_ENABLE_TODO_TOOLS = "1";
         CLAUDE_CODE_AUTO_COMPACT_WINDOW = "400000";
       }
-      // import ../../../pkgs/agent-sandbox/claude-telemetry-off.nix;
+      // import ../../../pkgs/sandbox/agent-sandbox/claude-telemetry-off.nix;
       hooks.PostToolUse = [
         {
           matcher = "TaskUpdate";

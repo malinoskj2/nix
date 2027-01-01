@@ -4,6 +4,6 @@
 
   agentTools = {
     inherit (pkgs.sculta-engines) skills;
-    inherit (pkgs.callPackage ../../pkgs/sculta-engines/mcp.nix { }) mcpServers;
+    inherit (pkgs.callPackage ../../pkgs/mcp/sculta-engines/mcp.nix { }) mcpServers;
   };
 }

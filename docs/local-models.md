@@ -1,7 +1,7 @@
 # Shared local model storage
 
 The `home` Home Manager profile declares the catalog in
-`pkgs/local-models/catalog.json`, plus Real-ESRGAN files supplied by Nix.
+`pkgs/services/local-models/catalog.json`, plus Real-ESRGAN files supplied by Nix.
 `MODEL_ROOT` is `~/.local/share/models` on the install drive. It holds the
 deployed catalog, readiness report, usage history, model aliases, per-alias
 usage notes and pinned runner checkouts. The
@@ -262,7 +262,7 @@ waiting on them, are reported but don't fail it.
 
 ## Disabling an entry
 
-Set `"enabled": false` on an entry in `pkgs/local-models/catalog.json`. After the
+Set `"enabled": false` on an entry in `pkgs/services/local-models/catalog.json`. After the
 next switch it behaves as if it weren't in the catalog: it is left out of the
 deployed `catalog.json` and `readiness.json`, its `by-name` alias goes, and
 nothing downloads for it. Its files stay, and so do its views. The build splits
@@ -318,7 +318,7 @@ On home, `local-models retire-ssd` previews SSD cleanup for VecShape,
 Direct3D-V3 1.1, Hunyuan3D-2 and 2mv, Dory 1.0, Wan 2.1 FLF2V, both
 Qwen3.8 27B GGUFs, VFIMamba, EMA-VFI, and GMFSS. Once the updated
 catalog is deployed, stop any direct consumers of the retired files and
-run `node pkgs/local-models/archive-retired-models.mjs --preview` from
+run `node pkgs/services/local-models/archive-retired-models.mjs --preview` from
 the Nix checkout on home. The helper plans missing Wan FLF and Qwen
 archive files from the configured scratch SSD. Use `--apply` to copy
 them with rsync and publish them at the pinned snapshot paths. Existing
@@ -440,7 +440,7 @@ call, and `ready` for the overall verdict. The command exits 0 only when every
 reference is ready and no load is unresolved, 1 otherwise, and 2 on a usage
 error or unreadable catalog. `--source-catalog FILE` (or
 `LOCAL_MODELS_SOURCE_CATALOG`) replaces the default
-`~/nix/pkgs/local-models/catalog.json`.
+`~/nix/pkgs/services/local-models/catalog.json`.
 
 ## Usage notes and runner sources
 
@@ -453,7 +453,7 @@ An entry's `extras` points agents at how to run it:
 }
 ```
 
-`usage` names a Markdown file in `pkgs/local-models/usage/`. Entries of one
+`usage` names a Markdown file in `pkgs/services/local-models/usage/`. Entries of one
 family can share a file. It covers what the model does, its base and
 dependencies, the upstream runner and pinned commit, the entry script and
 config, memory needs and offload or quantisation options on one RTX 5090, a

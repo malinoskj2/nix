@@ -23,7 +23,7 @@ stdin. `core.hooksPath` doesn't turn the scan off. The agent sandbox mounts `~/.
 `/nix/store`, so the same hook applies there.
 
 For each ref the push updates, the hook
-([`pkgs/betterleaks-push-gate/pre-push.sh`](../pkgs/betterleaks-push-gate/pre-push.sh))
+([`pkgs/cli/betterleaks-push-gate/pre-push.sh`](../pkgs/cli/betterleaks-push-gate/pre-push.sh))
 scans:
 
 - an update: the commits between the remote's old commit and the new one;
@@ -40,10 +40,11 @@ then push again. A false positive can go in a `.betterleaksignore` (or
 `.betterleaks.toml` configs aren't loaded.
 
 The scan uses the package's own
-[`betterleaks.toml`](../pkgs/betterleaks-push-gate/betterleaks.toml) (store path,
+[`betterleaks.toml`](../pkgs/cli/betterleaks-push-gate/betterleaks.toml) (store path,
 not `--unsafe-auto-load-config`): the default rules plus one allowlist for
 `generic-password` matches that are a `Buffer` type annotation on a `password`
-parameter or a `password` assigned from the `#newPassword` method call, in `pkgs/secret/secret-unlock*.mts`. Any other match, in those files or elsewhere,
+parameter or a `password` assigned from the `#newPassword` method call, in
+`pkgs/cli/secret/secret-unlock*.mts` (`pkgs/secret/` in older commits). Any other match, in those files or elsewhere,
 still fails. The GitHub broker's scan uses the same file;
 `betterleaks-allowlist` checks the cases.
 
@@ -78,7 +79,7 @@ repository's hooks alone, since that wrapper never runs them.
 ## `--no-verify`
 
 `git push --no-verify` skips every pre-push hook. The `git` on `PATH` is a thin
-wrapper ([`git.sh`](../pkgs/betterleaks-push-gate/git.sh)) that refuses
+wrapper ([`git.sh`](../pkgs/cli/betterleaks-push-gate/git.sh)) that refuses
 `push --no-verify`, and its abbreviations, before git runs. `git commit
 --no-verify` and every other command pass straight through.
 
@@ -99,7 +100,7 @@ refused. Agents are told never to use it.
 `gh` pushes commits by running `git push` from `PATH`, so `gh pr create --push`,
 `gh repo create --push` and `gh skills publish` go through the hook. Some
 commands write to a repository through the API instead, which no local hook
-sees. The `gh` on `PATH` is a wrapper ([`gh.sh`](../pkgs/betterleaks-push-gate/gh.sh))
+sees. The `gh` on `PATH` is a wrapper ([`gh.sh`](../pkgs/cli/betterleaks-push-gate/gh.sh))
 that refuses them:
 
 - `gh repo sync`, whose remote mode moves a fork's branch through the

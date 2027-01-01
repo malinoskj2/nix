@@ -4,7 +4,7 @@
   ...
 }:
 let
-  artcraft = pkgs.callPackage ../../../pkgs/agent-sandbox/artcraft.nix { };
+  artcraft = pkgs.callPackage ../../../pkgs/sandbox/agent-sandbox/artcraft.nix { };
   # The harness starts stdio servers from its workspace. Use the enclosing worktree
   # even when the session starts from a project subdirectory.
   workspaceServer = useBubblewrap: name: server: {

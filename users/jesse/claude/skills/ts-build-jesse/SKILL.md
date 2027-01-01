@@ -35,7 +35,7 @@ tool failure; `--json` gives a machine-readable report, `--no-types` and
 `--no-tsc` skip the slow passes. A project's explicit compiler option wins over
 ours and the report lists it.
 
-`ts-lints --paths` prints the source of truth (`pkgs/ts-lints/` in the Nix
+`ts-lints --paths` prints the source of truth (`pkgs/cli/ts-lints/` in the Nix
 repository):
 
 - `config.mjs`: built-in rule levels from ESLint, typescript-eslint

@@ -80,10 +80,25 @@ sets its outputs in `desktop.monitors`.
 
 ### Packages, overlays and patches
 
-Each `pkgs/<name>/package.nix` is a local package. `pkgs/default.nix` picks up
-directories containing `package.nix`, and the `additions` overlay exposes them
-as `pkgs.<name>`. A new package also goes in the `exportedPackages` list in `flake.nix`.
-Its `callPackage` supplies claude-code and codex from `pkgs.unstable`; `pkgs.opencode` is
+Each `pkgs/<group>/<name>/package.nix` is a local package. `pkgs/default.nix` picks up
+directories containing `package.nix` in every group, and the `additions` overlay exposes them
+as `pkgs.<name>`, without the group. A name can be in only one group. A new package also goes in
+the `exportedPackages` list in `flake.nix`.
+
+A new package goes in the first group that fits:
+
+1. `sandbox/`: the agent sandbox and what runs, restarts or streams it.
+2. `mcp/`: anything whose main use is an MCP server, ours or packaged, and the shared
+   `agent-mcp-clients.nix`, which renders server settings for each agent.
+3. `vendor/`: other people's software that we package, patch or bundle.
+4. `services/`: our brokers, daemons and local servers, with the tools that drive them
+   (`nix-land` sits beside `host-switch`, `qwen-prompt` beside `model-supervisor`).
+5. `cli/`: everything else we write, mostly command-line tools.
+
+Keep one project in one group, and don't nest groups. A file that several packages share lives
+with the package that owns it.
+
+`pkgs/default.nix`'s `callPackage` supplies claude-code and codex from `pkgs.unstable`; `pkgs.opencode` is
 `pkgs.unstable.opencode`, OpenCode 2, everywhere. Install
 local packages by name. Linux-only packages set `meta.platforms`. `git-open-branch` installs the
 `git-open` command.
@@ -139,7 +154,7 @@ The command waits and prints the result. To see the service log, run
 `journalctl -u host-switch.service` on home. A switch that restarts Docker also restarts the
 sandboxes, including the one that asked.
 
-Other repositories' reviewed branches land through `repo-land` (`pkgs/repo-land/`), which
+Other repositories' reviewed branches land through `repo-land` (`pkgs/cli/repo-land/`), which
 queues per repository, copies the reviewed commit out of the sandbox-writable repository
 with plain file reads (Git never runs there), rebases onto `main`, refuses unless
 `git range-diff` shows every reviewed patch unchanged, tests and pushes. It never moves a
@@ -156,7 +171,7 @@ to the desktop, and update it when the language changes.
 ## Updating inputs
 
 Read [`docs/updating.md`](docs/updating.md) before you move an input, a version or a
-pin, or change a package or patch it covers. Before you change `pkgs/orca-ade`, read
+pin, or change a package or patch it covers. Before you change `pkgs/vendor/orca-ade`, read
 [`docs/updating-orca.md`](docs/updating-orca.md) instead: its first sections, then the
 heading of each patch you touch.
 

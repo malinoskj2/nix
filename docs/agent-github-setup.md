@@ -27,7 +27,7 @@ straight into `secret` and are never written to disk. How the broker then uses t
       from its manifest: private, no webhook, only the permissions in the table in
       [agent-github.md](agent-github.md#the-apps).
    2. Click **Create GitHub App for malinoskj2**. If GitHub says the name is taken, stop
-      and tell Tohru: the slug lives in `pkgs/agent-github/manifests/` and the Nix config.
+      and tell Tohru: the slug lives in `pkgs/services/agent-github/manifests/` and the Nix config.
    3. GitHub returns to the setup page, which stores the key as `github-app-<bot>-key` and
       shows an **install it** link. If `secret` fails, the page keeps the key in memory and
       offers a link to store it again once you've fixed the cause.

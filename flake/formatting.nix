@@ -24,7 +24,7 @@
           parts = lib.splitString "/" path;
         in
         lib.concatStringsSep "/" (
-          if lib.head parts == "pkgs" && lib.length parts > 2 then lib.take 2 parts else lib.init parts
+          if lib.head parts == "pkgs" && lib.length parts > 3 then lib.take 3 parts else lib.init parts
         );
     in
     {

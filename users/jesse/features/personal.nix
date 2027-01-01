@@ -42,7 +42,7 @@
   ];
 
   agentTools = {
-    inherit (pkgs.callPackage ../../../pkgs/re-toolkit/mcp.nix { }) mcpServers;
+    inherit (pkgs.callPackage ../../../pkgs/vendor/re-toolkit/mcp.nix { }) mcpServers;
     skills.reverse-engineer-anything = pkgs.rea.skill;
   };
 
