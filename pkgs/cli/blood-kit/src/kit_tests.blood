@@ -7,6 +7,8 @@ priv struct Args {
     name: str
     @cli.Command(help: "Print JSON")
     json: bool
+    @cli.Command(short: "w", default: "hi", help: "Greeting to use")
+    word: str
 }
 
 @derive(std.Json)
@@ -17,7 +19,7 @@ priv struct Ran { code: u8, stdout: str, stderr: str }
 priv fn greet(args: Args) needs { std.sys.Stdio } fails { kit.Failed } {
     if args.name == "nobody" { fail kit.failed("nobody is here; name somebody") }
     if args.name == "1" { fail kit.usage("a name isn't a number") }
-    if args.json { kit.print_json(Greeting { text: "hi ${args.name}" })? } else { kit.print("hi ${args.name}\n")? }
+    if args.json { kit.print_json(Greeting { text: "${args.word} ${args.name}" })? } else { kit.print("${args.word} ${args.name}\n")? }
 }
 
 priv fn run(words: [str]) -> Ran fails { std.Malformed } {
@@ -64,6 +66,17 @@ test "a refused command line exits 2 and points at help" {
     }
     assert run([])?.stderr == "greet: the following required arguments were not provided: <NAME>; run 'greet --help'\n"
     assert run(["ana", "--nope"])?.stderr == "greet: unexpected argument '--nope' found; run 'greet --help'\n"
+}
+
+test "an option is never another option's value" {
+    for word in ["--word", "-w"] {
+        let swallowed = run(["ana", word.clone(), "--json"])?
+        assert swallowed.code == 2
+        assert swallowed.stdout.contains("a value is required for")
+    }
+    assert run(["ana", "--word", "yo"])?.stdout == "yo ana\n"
+    assert run(["ana", "--word=--json"])?.stdout == "--json ana\n"
+    assert run(["--", "--word"])?.stdout == "hi --word\n"
 }
 
 test "json covers every failure, wherever --json comes" {
