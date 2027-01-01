@@ -1,9 +1,12 @@
 {
   lib,
   bash,
+  blood-kit,
+  broker-client,
   coreutils,
   esbuild,
   gnutar,
+  gzip,
   nodejs-slim,
   python3,
   runCommand,
@@ -39,7 +42,7 @@ let
         ];
       }
       ''
-        esbuild ${sources false}/agent-colab/{broker,client}.ts --bundle --platform=node --format=esm --target=node24 \
+        esbuild ${sources false}/agent-colab/broker.ts --bundle --platform=node --format=esm --target=node24 \
           --out-extension:.js=.mjs --outdir="$out"
         cp ${./machine.py} "$out/machine.py"
         cc -shared -fPIC -I ${lib.getDev nodejs-slim}/include/node \
@@ -54,13 +57,15 @@ let
     '';
   };
 
-  client = writeShellApplication {
-    name = "colab-job";
-    runtimeInputs = [ gnutar ];
-    text = ''
-      ${unsetNode}
-      exec ${lib.getExe nodejs-slim} ${programs}/client.mjs "$@"
-    '';
+  client = blood-kit.buildTool {
+    pname = "colab-job";
+    directory = ./.;
+    description = "Run jobs on a rented Colab GPU machine through the host's Colab broker";
+    libraries = [ broker-client ];
+    runtimeInputs = [
+      gnutar
+      gzip
+    ];
   };
 
   loginPython = python3.withPackages (ps: [ ps.secretstorage ]);
@@ -92,6 +97,7 @@ symlinkJoin {
   ];
   passthru = {
     inherit client login;
+    tests.unit = client.tests.unit;
     tests.colab =
       runCommand "agent-colab-tests"
         {

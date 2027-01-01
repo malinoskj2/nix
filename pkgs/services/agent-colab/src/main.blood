@@ -1,0 +1,178 @@
+namespace colab
+
+const TOOL: str = "colab-job"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Run jobs on a rented Colab GPU machine through the host's Colab broker, which holds the Google sign-in and the only queue, and starts and deletes the machine.\n\nThe run command leaves its results in $$COLAB_OUT. Exit code 99 means that the GPU is too small, so the job moves on to its next GPU. Jobs share a machine while --code, --setup, --run and --file are the same, so put what differs into --input and --settings.\n\nResults go to a new folder: out/, job.log and job.json. They stay on the host for 7 days, or less when it runs out of room.",
+    after_help: "Exit codes:\n  0 done, 1 refused or broken, 2 refused command line, 3 not finished at --timeout, 4 the job failed or was cancelled\n\nExamples:\n  colab-job run --code tools/render --setup 'bash setup.sh' --run 'python3 render.py' --gpu L4 --time-limit 20\n  colab-job submit --run 'python3 train.py' --code src --file model.safetensors=/models/model.safetensors --settings '{\"seed\":1}'\n  colab-job wait c12-0a1b2c3d\n  colab-job result c12-0a1b2c3d --out .tmp/render\n  colab-job status\n  colab-job list --limit 5\n  colab-job cancel c12-0a1b2c3d",
+)
+pub enum Action {
+    @cli.Command(help: "Queue a job and print its id")
+    Submit {
+        @cli.Command(value_name: "COMMAND", help: "Bash command for the job, run in the code folder")
+        run: str
+        @cli.Command(value_name: "DIR", help: "Small folder, unpacked once per machine")
+        code: Option<str>
+        @cli.Command(value_name: "COMMAND", help: "Bash command, once per machine, before its first job")
+        setup: Option<str>
+        @cli.Command(value_name: "NAME=PATH", help: "Large file, sent once per machine to $$COLAB_FILES/NAME (repeatable)")
+        file: Vec<str>
+        @cli.Command(value_name: "DIR", help: "Folder for this job, at $$COLAB_INPUT")
+        input: Option<str>
+        @cli.Command(value_name: "JSON", help: "A JSON object or @FILE, in the file $$COLAB_SETTINGS")
+        settings: Option<str>
+        @cli.Command(value_name: "LIST", default: "L4,G4,A100", help: "GPUs in order of preference")
+        gpu: str
+        @cli.Command(long: "time-limit", alias: "limit", value_name: "MINUTES", default: "60", help: "Time limit of the run command, at most 180")
+        time_limit: f64
+        @cli.Command(value_name: "LABEL", help: "Shown in list and status")
+        name: Option<str>
+        @cli.Command(help: "Print the job as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Submit a job, wait for it and fetch the result")
+    Run {
+        @cli.Command(value_name: "COMMAND", help: "Bash command for the job, run in the code folder")
+        run: str
+        @cli.Command(value_name: "DIR", help: "Small folder, unpacked once per machine")
+        code: Option<str>
+        @cli.Command(value_name: "COMMAND", help: "Bash command, once per machine, before its first job")
+        setup: Option<str>
+        @cli.Command(value_name: "NAME=PATH", help: "Large file, sent once per machine to $$COLAB_FILES/NAME (repeatable)")
+        file: Vec<str>
+        @cli.Command(value_name: "DIR", help: "Folder for this job, at $$COLAB_INPUT")
+        input: Option<str>
+        @cli.Command(value_name: "JSON", help: "A JSON object or @FILE, in the file $$COLAB_SETTINGS")
+        settings: Option<str>
+        @cli.Command(value_name: "LIST", default: "L4,G4,A100", help: "GPUs in order of preference")
+        gpu: str
+        @cli.Command(long: "time-limit", alias: "limit", value_name: "MINUTES", default: "60", help: "Time limit of the run command, at most 180")
+        time_limit: f64
+        @cli.Command(value_name: "LABEL", help: "Shown in list and status")
+        name: Option<str>
+        @cli.Command(value_name: "DIR", help: "The new folder for the result [default: <worktree>/.tmp/colab/ID]")
+        out: Option<str>
+        @cli.Command(value_name: "SECONDS", default: "86400", help: "How long to wait for the job")
+        timeout: f64
+        @cli.Command(help: "Print the job and its folder as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Wait for a job")
+    Wait {
+        @cli.Command(positional: true, help: "The id that submit or run printed")
+        id: str
+        @cli.Command(value_name: "SECONDS", default: "86400", help: "How long to wait for the job")
+        timeout: f64
+        @cli.Command(help: "Print the job as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Fetch a finished job, also a failed one")
+    Result {
+        @cli.Command(positional: true, help: "The id that submit or run printed")
+        id: str
+        @cli.Command(value_name: "DIR", help: "The new folder for the result [default: <worktree>/.tmp/colab/ID]")
+        out: Option<str>
+        @cli.Command(help: "Print the job and its folder as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Show one job, or the machine, the queue and today's units")
+    Status {
+        @cli.Command(positional: true, help: "The id that submit or run printed")
+        id: Option<str>
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "List recent jobs, newest first")
+    List {
+        @cli.Command(value_name: "N", default: "20", help: "The most jobs to list")
+        limit: u64
+        @cli.Command(help: "Print the jobs as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Cancel a job")
+    Cancel {
+        @cli.Command(positional: true, help: "The id that submit or run printed")
+        id: str
+        @cli.Command(help: "Print the job as JSON")
+        json: bool
+    }
+}
+
+pub fn main() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+{
+    kit.run_for_code<Action>(TOOL) { action => try work(action.clone()) }
+}
+
+fn work(move action: Action) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    match move action {
+        .Submit { run, code, setup, file, input, settings, gpu, time_limit, name, json } => {
+            let order = Order { run, code, setup, files: file, input, settings, gpu, minutes: time_limit, name }
+            let job = submit(order)?
+            show(json, job, text_of(job, "id"))?
+            0
+        },
+        .Run { run, code, setup, file, input, settings, gpu, time_limit, name, out, timeout, json } => {
+            check_timeout(timeout)?
+            if out is .Some { let _ = new_folder("", out)? }
+            let order = Order { run, code, setup, files: file, input, settings, gpu, minutes: time_limit, name }
+            let id = text_of(submit(order)?, "id")
+            say("job $id is in the queue. If this command stops, use: $TOOL result $id")
+            let waited = wait(id, timeout)?
+            if code_of(waited) == 3 {
+                show(json, waited, "$id isn't finished. Later: $TOOL wait $id, then $TOOL result $id")?
+                return 3
+            }
+            fetch(id, out, json)?
+        },
+        .Wait { id, timeout, json } => {
+            check_timeout(timeout)?
+            let job = wait(id, timeout)?
+            show(json, job, describe(job))?
+            code_of(job)
+        },
+        .Result { id, out, json } => fetch(id, out, json)?,
+        .Status { id: .None, json } => {
+            let reply = ask(request("status"))?
+            show(json, broker.without(reply, "ok"), overview(reply))?
+            0
+        },
+        .Status { id: .Some(id), json } => {
+            let reply = ask(about("status", id))?
+            let job = broker.value_at(reply, "job")
+            let tail = broker.text_at(reply, "tail") ?? ""
+            let log = tail.trim_end()
+            show(json, broker.with(job, "tail", broker.text(tail)), if log.is_empty() { describe(job) } else { "${describe(job)}\n$log" })?
+            0
+        },
+        .List { limit, json } => {
+            let list = request("list")
+            list.push("limit", std.json.Value.from_u64(limit))
+            let jobs = broker.items_at(ask(list)?, "jobs")
+            let answer = std.json.object()
+            answer.push("jobs", broker.list(jobs))
+            show(json, answer.finish(), std.text.join([named(job) for job in jobs], "\n"))?
+            0
+        },
+        .Cancel { id, json } => {
+            let job = broker.value_at(ask(about("cancel", id))?, "job")
+            let stopped = text_of(job, "state") == "cancelled"
+            show(json, job, if stopped { describe(job) } else { "${text_of(job, "id")} is being stopped" })?
+            0
+        },
+    }
+}
+
+priv fn check_timeout(seconds: f64) fails { kit.Failed } {
+    if !(seconds >= 0.0) { fail kit.usage("--timeout takes a number of seconds, 0 or more") }
+}
+
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("$TOOL: $text") }
+
+fn show(json: bool, value: std.json.Value, line: str) needs { std.sys.Stdio } fails { kit.Failed } {
+    if json { kit.print_json(value)? } else { kit.print("$line\n")? }
+}

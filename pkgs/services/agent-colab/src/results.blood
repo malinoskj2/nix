@@ -1,0 +1,136 @@
+namespace colab
+
+const MAX_LOG: u64 = 4_194_304
+const MAX_OUTPUTS: u64 = 64
+const MAX_OUTPUT_BYTES: u64 = 2_147_483_648
+
+struct Output { name: str, size: u64, sha256: str }
+
+fn new_folder(id: str, out: Option<str>) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let cwd = here()?
+    let folder = std.path.normalize(std.path.join(cwd, out ?? "${broker.worktree(cwd) ?? cwd}/.tmp/colab/$id"))
+    if broker.exists(folder) { fail kit.failed("$folder already exists") }
+    folder
+}
+
+/// Saves the job's results in a new folder, which appears only once it is complete, and answers the
+/// exit code the job stands for.
+fn fetch(id: str, out: Option<str>, json: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let folder = new_folder(id, out)?
+    let (process, number) = std.sys.Fs.temp_seed("")
+    let draft = "$folder.partial-$process-$number"
+    let connection = broker.Connection.open(socket(), LONG) catch { lost => fail unreachable(lost) }
+    defer connection.close()
+    let job = try {
+        let _ = connection.send_text("${about("result", id).finish().encode()}\n")?
+        let reply = connection.answer(MAX_LINE)?
+        accepted(reply)?
+        errdefer std.sys.Fs.remove_tree(draft) ?? ()
+        receive(mut connection, reply, draft)?
+        std.sys.Fs.rename(draft, folder)?
+        broker.value_at(reply, "job")
+    } catch {
+        broker.Lost { trouble, path, seconds } => {
+            let lost = broker.Lost { trouble, path, seconds }
+            fail kit.failed("the Colab broker ${lost.reason()}. Run '$TOOL result $id' again")
+        },
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot write $folder: ${kind.message()}"),
+        kit.Failed { kind, message, code } => fail kit.Failed { kind, message, code },
+    }
+    show(json, broker.with(job, "folder", broker.text(folder)), "${describe(job)}\nresult: $folder")?
+    code_of(job)
+}
+
+fn receive(mut connection: broker.Connection, reply: std.json.Value, draft: str)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { broker.Lost, kit.Failed, std.sys.IoError }
+{
+    let job = broker.value_at(reply, "job")
+    let outputs = outputs_of(job)?
+    let log = broker.value_at(reply, "logSize").as_u64() ?? std.u64.MAX
+    if log > MAX_LOG { fail kit.failed("the results have unsafe names or sizes") }
+    std.sys.Fs.make_dir_all("$draft/out")?
+    let _ = save(mut connection, "$draft/job.log", log)?
+    for output in outputs {
+        if save(mut connection, "$draft/out/${output.name}", output.size)? != output.sha256 {
+            fail kit.failed("${output.name} arrived damaged")
+        }
+    }
+    let file = std.sys.Fs.open("$draft/job.json", .CreateNew)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, "${std.json.encode_pretty(job)}\n")?
+}
+
+/// Saves the next `size` bytes as a new file and answers their SHA-256.
+fn save(mut connection: broker.Connection, path: str, size: u64) -> str
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { broker.Lost, std.sys.IoError }
+{
+    if (try std.path.parent(path)) is .Ok(folder) { std.sys.Fs.make_dir_all(folder)? }
+    let file = std.sys.Fs.open(path, .CreateNew)?
+    defer std.sys.Fs.close_quiet(move file)
+    connection.receive_hashed(file, size)?
+}
+
+/// The output files the job lists. The machine that named them ran untrusted code, so a name or
+/// size that could leave the folder or fill the disk is refused.
+fn outputs_of(job: std.json.Value) -> Vec<Output> fails { kit.Failed } {
+    let outputs: Vec<Output> = []
+    for entry in broker.items_at(job, "outputs") {
+        let name = text_of(entry, "name")
+        let sha256 = text_of(entry, "sha256")
+        let size = broker.value_at(entry, "size").as_u64() ?? std.u64.MAX
+        if !is_safe_path(name) || size > MAX_OUTPUT_BYTES || !is_sha256(sha256) {
+            fail kit.failed("a result has an unsafe name or size")
+        }
+        outputs.push(Output { name, size, sha256 })
+    }
+    if outputs.len() > MAX_OUTPUTS || !are_distinct([output.name.clone() for output in outputs]) {
+        fail kit.failed("the results have unsafe names or sizes")
+    }
+    outputs
+}
+
+/// Up to four folders and a file name, each plain enough for any file system and shell.
+fn is_safe_path(path: str) -> bool {
+    let segments = path.split("/")
+    if segments.len() > 5 { return false }
+    for segment in segments { if !is_plain(segment) { return false } }
+    true
+}
+
+priv fn is_plain(segment: str) -> bool {
+    if segment.is_empty() || segment.len() > 120 || !is_letter_or_digit(segment.byte(0)) { return false }
+    for i in 1..segment.len() {
+        let c = segment.byte(i)
+        if !is_letter_or_digit(c) && c != '_' && c != '.' && c != '-' { return false }
+    }
+    true
+}
+
+priv fn is_letter_or_digit(c: u8) -> bool {
+    let lower = std.text.ascii_lower(c)
+    broker.is_digit(c) || lower >= 'a' && lower <= 'z'
+}
+
+fn is_sha256(text: str) -> bool {
+    if text.len() != 64 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !broker.is_digit(c) && !(c >= 'a' && c <= 'f') { return false }
+    }
+    true
+}
+
+/// Whether no two paths are equal and none is also the folder of another.
+fn are_distinct(paths: [str]) -> bool {
+    for i in 0..paths.len() {
+        for j in 0..paths.len() {
+            if i != j && (paths[i] == paths[j] || paths[j].starts_with("${paths[i]}/")) { return false }
+        }
+    }
+    true
+}

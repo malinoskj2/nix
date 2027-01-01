@@ -1,0 +1,9 @@
+Package {
+    name: "colab-job"
+    entry: "colab.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "kit", caps: [.Env, .Process, .Stdio] }
+        Dep { name: "broker", caps: [.Env, .Fs, .Net] }
+    ]
+}
