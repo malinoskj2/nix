@@ -1,0 +1,58 @@
+namespace autopause
+
+const SOCKET: str = ".socket2.sock"
+const START_ATTEMPTS: u64 = 30
+
+/// The user unit can start before Hyprland's environment reaches systemd, so this waits for the
+/// compositor's socket and answers the instance that owns it.
+fn wait_for_hyprland() -> str needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let root = "${required("XDG_RUNTIME_DIR")?}/hypr"
+    let named = std.sys.Env.var("HYPRLAND_INSTANCE_SIGNATURE") ?? ""
+    for _ in 0..START_ATTEMPTS {
+        if instance(root, named) is .Some(signature) { return signature.clone() }
+        std.sys.Clock.sleep(std.time.seconds(1))
+    }
+    fail kit.failed("no single Hyprland instance appeared in $root within $START_ATTEMPTS s")
+}
+
+/// The named instance when its socket exists, and otherwise the only one there is.
+fn instance(root: str, named: str) -> Option<str> needs { std.sys.Fs } {
+    if !named.is_empty() && has_socket("$root/$named") { return .Some(named.clone()) }
+    let found: Vec<str> = []
+    for entry in std.sys.Fs.list(root) ?? [] {
+        if !entry.name.starts_with(".") && has_socket("$root/${entry.name}") { found.push(entry.name.clone()) }
+    }
+    if found.len() == 1 { found.get_cloned(0) } else { .None }
+}
+
+priv fn has_socket(directory: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists("$directory/$SOCKET") ?? false }
+
+fn socket_path(signature: str) -> str needs { std.sys.Env } fails { kit.Failed } {
+    "${required("XDG_RUNTIME_DIR")?}/hypr/$signature/$SOCKET"
+}
+
+/// The D-Bus path of the login session whose lock state counts.
+fn login_session() -> str needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    let id = std.sys.Env.var("XDG_SESSION_ID") ?? ""
+    if id.is_empty() {
+        let user = required("USER")?
+        id = kit.capture(["loginctl", "show-user", user, "--property=Display", "--value"], 10)?.trim()
+    }
+    if id.is_empty() { fail kit.failed("this user has no graphical login session") }
+    let answer = kit.capture([
+        "busctl", "--system", "--json=short", "call", LOGIND, "/org/freedesktop/login1",
+        "org.freedesktop.login1.Manager", "GetSession", "s", id.clone(),
+    ], 10)?
+    let reply: Option<SessionReply> = try std.json.decode<SessionReply>(answer)
+    if reply is .Some(r) && r.data.get_cloned(0) is .Some(path) && !path.is_empty() { return path }
+    fail kit.failed("logind gave no path for session $id")
+}
+
+@derive(std.Json)
+priv struct SessionReply { data: Vec<str> }
+
+priv fn required(name: str) -> str needs { std.sys.Env } fails { kit.Failed } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { fail kit.failed("$name is not set; run this inside the desktop session") }
+    value
+}

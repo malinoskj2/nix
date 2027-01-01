@@ -1,0 +1,151 @@
+namespace autopause
+
+const TERM: i32 = 15
+
+@derive(Eq, Show)
+pub enum Event {
+    /// Something that can cover or uncover a wallpaper.
+    Changed
+    NewSurface
+    MonitorAdded { name: str }
+    HyprlandClosed
+    LogindClosed
+}
+
+/// Follows Hyprland's events, for new mpvpaper surfaces and changes to the visible workspaces and
+/// their windows, and logind's, for locking and unlocking. A failed update waits for the next event.
+///
+/// Tohru's owner only plays assigned monitors, so once the events are connected every monitor
+/// without a playable assignment gets a random video. A monitor added after that is an event.
+fn follow(desktop: Desktop)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks }
+    fails { kit.Failed }
+{
+    let path = socket_path(desktop.signature)?
+    let socket = std.sys.Unix.connect(path) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot connect to $path: ${kind.message()}"),
+    }
+    let logind = std.sys.spawn_stdout_raw(monitor_command(desktop.session), .{
+        stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    }) catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Net.close_quiet(move socket)
+            fail kit.failed("cannot run gdbus: ${kind.message()}")
+        },
+    }
+    let logind_pid = logind.pid().to_u64()
+    let events: std.sync.Channel<Event> = std.sync.Channel.new(0)
+    let last = scope {
+        let hyprland = fork { read_hyprland(socket, events) }
+        let reaction = fork {
+            let last = react(desktop, events)
+            std.sys.Process.kill(logind_pid, TERM) ?? ()
+            last
+        }
+        read_logind(mut logind, events)
+        hyprland.cancel()
+        reaction.join_ok()
+    }
+    logind.abort()
+    std.sys.Net.close_quiet(move socket)
+    std.sync.Channel.release(move events)
+    if last is .LogindClosed { fail kit.failed("gdbus stopped, so locking would go unnoticed") }
+}
+
+priv fn monitor_command(session: str) -> std.sys.RawCommand {
+    let words: [str; 7] = ["gdbus", "monitor", "--system", "--dest", LOGIND, "--object-path", session.clone()]
+    std.sys.RawCommand.new([std.text.into_bytes(word.clone()) for word in words])
+}
+
+priv fn read_hyprland(socket: std.os.Fd, events: std.sync.Channel<Event>) needs { std.sys.Net } {
+    let pending = std.bytes.Bytes.new()
+    loop {
+        let got = std.sys.Net.recv(socket, mut pending) ?? 0
+        if got == 0 { break }
+        for line in take_lines(mut pending) {
+            if hyprland_event(line) is .Some(event) { let _ = events.send(event) }
+        }
+    }
+    let _ = events.send(.HyprlandClosed)
+}
+
+priv fn read_logind(mut child: std.sys.ReadPipeChild, events: std.sync.Channel<Event>) needs { std.sys.Process } {
+    let pending = std.bytes.Bytes.new()
+    loop {
+        let got = child.read_some(mut pending) ?? 0
+        if got == 0 { break }
+        for line in take_lines(mut pending) {
+            if line.contains("LockedHint") { let _ = events.send(.Changed) }
+        }
+    }
+    let _ = events.send(.LogindClosed)
+}
+
+/// Takes the complete lines out of `pending` and leaves the unfinished one. Window titles can hold
+/// any bytes, so the text is decoded after it is split.
+fn take_lines(mut pending: std.bytes.Bytes) -> Vec<str> {
+    let lines: Vec<str> = []
+    let start: u64 = 0
+    for at in 0..pending.len() {
+        if pending.byte(at) == '\n' {
+            lines.push(std.text.from_utf8_lossy(pending.view_range(start, at)))
+            start = at + 1
+        }
+    }
+    pending.consume(start)
+    lines
+}
+
+const COVERING: [str; 8] = [
+    "workspace", "focusedmon", "activespecial", "monitor", "openwindow", "closewindow", "movewindow", "changefloatingmode",
+]
+
+fn hyprland_event(line: str) -> Option<Event> {
+    if line.starts_with("openlayer>>mpvpaper") { return .Some(.NewSurface) }
+    if (try line.strip_prefix("monitoradded>>")) is .Ok(name) { return .Some(.MonitorAdded { name: name.clone() }) }
+    for prefix in COVERING { if line.starts_with(prefix) { return .Some(.Changed) } }
+    .None
+}
+
+/// Updates the wallpapers until one of the streams ends, and answers which. Events that arrive
+/// during an update share the next one.
+fn react(desktop: Desktop, events: std.sync.Channel<Event>) -> Event
+    needs { std.sys.Clock, std.sys.Process, std.sys.Stdio, std.tasks.Tasks }
+{
+    let bare: std.sync.Channel<Option<str>> = std.sync.Channel.new(0)
+    let last = scope {
+        let assigning = fork { assign_each(desktop, bare) }
+        let _ = bare.send(.None)
+        desktop.apply_to_new_surface()
+        let last = update_until_closed(desktop, events, bare)
+        std.sync.Channel.close(bare)
+        assigning.join_ok()
+        last
+    }
+    std.sync.Channel.release(move bare)
+    last
+}
+
+/// Assigning a video can take longer than an update may wait, so it has its own task.
+priv fn assign_each(desktop: Desktop, bare: std.sync.Channel<Option<str>>) needs { std.sys.Process, std.sys.Stdio } {
+    while (try bare.recv()) is .Ok(monitor) { desktop.assign_missing(monitor) }
+}
+
+priv fn update_until_closed(desktop: Desktop, events: std.sync.Channel<Event>, bare: std.sync.Channel<Option<str>>) -> Event
+    needs { std.sys.Clock, std.sys.Process }
+{
+    loop {
+        let batch: Vec<Event> = [events.recv() ?? .HyprlandClosed]
+        while events.try_recv() is .Ok(event) { batch.push(event) }
+        let surface = false
+        for event in batch {
+            match event {
+                .HyprlandClosed | .LogindClosed => return event.clone(),
+                .NewSurface => { surface = true },
+                .MonitorAdded { name } => { let _ = bare.send(.Some(name.clone())) },
+                .Changed => {},
+            }
+        }
+        if surface { desktop.apply_to_new_surface() } else { let _ = desktop.applied() }
+    }
+}

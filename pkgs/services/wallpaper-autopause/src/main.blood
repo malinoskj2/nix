@@ -1,0 +1,25 @@
+namespace autopause
+
+const TOOL: str = "wallpaper-autopause"
+
+@derive(Copy, cli.Command)
+@cli.Command(
+    about: "Pause each monitor's video wallpaper while a window covers its workspace or the session is locked.\n\nRuns until Hyprland exits. Monitors without a wallpaper get a random one.",
+    after_help: "Exit codes:\n  0 Hyprland exited, 1 failure, 2 refused command line\n\nExample:\n  wallpaper-autopause",
+)
+pub struct Args {}
+
+pub fn main() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+{
+    provide { std.tasks.PoolTasks } { kit.run<Args>(TOOL) { _args => try start()} }
+}
+
+fn start()
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio, std.sys.Unix, std.tasks.Tasks }
+    fails { kit.Failed }
+{
+    let signature = wait_for_hyprland()?
+    let session = login_session()?
+    follow(Desktop { signature, session })?
+}
