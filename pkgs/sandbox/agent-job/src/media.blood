@@ -1,0 +1,145 @@
+namespace job
+
+const MAX_SPEC: u64 = 65536
+const MAX_NAMES: u64 = 64
+
+@derive(std.Json)
+pub struct Recipe {
+    pub version: i64
+    pub quality: str
+    @std.Json(rename: "toolVersion")
+    pub tool_version: str
+    pub seed: std.json.Value
+    @std.Json(rename: "modelRevision")
+    pub model_revision: std.json.Value
+    pub parameters: std.json.Value
+    pub sources: Vec<str>
+    pub tools: Vec<str>
+    pub fresh: bool
+    pub output: str
+}
+
+/// What a generator depends on right now, and where its files are.
+pub struct Inputs { pub identity: str, pub generator: str, pub request: str, pub output: str, pub fresh: bool }
+
+fn Recipe.is_complete(recipe: Recipe) -> bool {
+    let pinned = recipe.model_revision.is_null() || is_revision(recipe.model_revision.as_str() ?? "")
+    let seeded = match recipe.seed {
+        .Number { .. } => is_safe_seed(recipe.seed.as_f64() ?? -1.0),
+        .Str { value } => is_digits(value) && value.len() <= 40,
+        _ => false,
+    }
+    recipe.version == 1 && pinned && seeded && !recipe.quality.trim().is_empty() && !recipe.tool_version.trim().is_empty() && recipe.parameters.is_object() && !recipe.sources.is_empty() && recipe.sources.len() <= MAX_NAMES && recipe.tools.len() <= MAX_NAMES
+}
+
+priv fn is_safe_seed(seed: f64) -> bool { seed >= 0.0 && seed <= 9007199254740991.0 && seed.to_i64().to_f64() == seed }
+
+priv fn is_digits(text: str) -> bool {
+    for i in 0..text.len() { if text.byte(i) < '0' || text.byte(i) > '9' { return false } }
+    !text.is_empty()
+}
+
+priv fn is_revision(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    text.len() == 40 || text.len() == 64
+}
+
+/// Reads the request and identifies everything it names, without reading those files.
+fn inspect(spec: str, program: str) -> Inputs needs { Kernel, std.sys.Fs } fails { kit.Failed } {
+    if !is_local(".") { fail not_local(".") }
+    let here = stat_of(".")?
+    let request = in_worktree(spec)?
+    let generator = in_worktree(program)?
+    let version = stamp(request)?
+    let text = std.sys.Fs.read_regular_bounded_nofollow(request, MAX_SPEC) catch {
+        e => fail kit.failed("cannot read $spec: ${e.kind.message()}"),
+    }
+    let recipe = std.json.decode<Recipe>(std.text.from_utf8_lossy(text)) catch {
+        _ => fail kit.failed("$spec is not a complete media request"),
+    }
+    if !recipe.is_complete() { fail kit.failed("$spec is not a complete media request") }
+    let parts: Vec<str> = ["${here.dev}", "${here.inode}", version.clone(), stamp(generator)?]
+    for name in recipe.sources { parts.push(stamp(in_worktree(name)?)?) }
+    for name in recipe.tools { parts.push(stamp(in_worktree(name)?)?) }
+    if stamp(request)? != version { fail kit.failed("$spec changed while it was read") }
+    Inputs { identity: std.text.join(parts, "/"), generator, request, output: in_worktree(recipe.output)?, fresh: recipe.fresh }
+}
+
+/// The absolute path of a worktree-relative name whose directories are real and local.
+priv fn in_worktree(name: str) -> str needs { Kernel, std.sys.Fs } fails { kit.Failed } {
+    let parts = name.split("/")
+    for part in parts {
+        if part.is_empty() || part == "." || part == ".." || part.contains("\0") {
+            fail kit.failed("'$name' is not a plain path inside the worktree")
+        }
+    }
+    let path = std.sys.Fs.resolve(".") catch { e => fail kit.failed("cannot read this directory: ${e.kind.message()}") }
+    for i in 0..parts.len() - 1 {
+        path = "$path/${parts[i]}"
+        if stat_of(path)?.kind != .Dir { fail kit.failed("$path is not a directory, or is a link") }
+        if !is_local(path) { fail not_local(path) }
+    }
+    "$path/${parts[parts.len() - 1]}"
+}
+
+priv fn not_local(path: str) -> kit.Failed { kit.failed("$path is not on local storage, which media reuse needs") }
+
+priv fn stat_of(path: str) -> std.sys.Stat needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.lstat(path) catch { e => fail kit.failed("cannot read $path: ${e.kind.message()}") }
+}
+
+priv fn stamp(path: str) -> str needs { Kernel, std.sys.Fs } fails { kit.Failed } {
+    let found = stat_of(path)?
+    if found.kind != .File { fail kit.failed("$path is not a regular file") }
+    if !is_local(path) { fail not_local(path) }
+    identity(found)
+}
+
+/// Names one state of one file. Any write, or another file in its place, changes the ctime.
+priv fn identity(found: std.sys.Stat) -> str {
+    "${found.dev}:${found.inode}:${found.changed.ns}:${found.modified.ns}:${found.len}"
+}
+
+/// Writes the receipt that `retrieve` needs when the finished output can stand for its inputs.
+fn keep_receipt(path: str, before: Inputs, spec: str, program: str, output: std.os.Fd) -> bool
+    needs { Kernel, std.sys.Fs }
+    fails { kit.Failed }
+{
+    if before.fresh { return false }
+    let after = inspect(spec, program)?
+    let made = std.sys.Fs.stat_fd(output) catch { e => fail kit.failed("cannot read the output: ${e.kind.message()}") }
+    if before.identity != after.identity || made.len == 0 || identity(made) != stamp(before.output)? { return false }
+    std.sys.Fs.write("$path/media", std.bytes.of_str(receipt(after, identity(made)))) catch {
+        e => fail kit.failed("cannot write the receipt: ${e.kind.message()}"),
+    }
+    true
+}
+
+priv fn receipt(inputs: Inputs, output: str) -> str { "${inputs.identity}\n$output\n" }
+
+fn retrieve(id: str, spec: str, program: str, fresh: bool)
+    needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let found = read_job(id)?.job
+    let usable = !fresh && found.media == .Some(true) && found.state == "succeeded" && found.reusable == .Some(true)
+    // A missing or changed dependency only means that there is no match.
+    if usable && (try match_receipt(folder(id)?, spec, program)) is .Ok(.Some(path)) {
+        kit.print("$path\n")?
+        return
+    }
+    fail kit.failed("no verified media match")
+}
+
+priv fn match_receipt(path: str, spec: str, program: str) -> Option<str> needs { Kernel, std.sys.Fs } fails { kit.Failed } {
+    let current = inspect(spec, program)?
+    if current.fresh { return .None }
+    let kept = std.sys.Fs.read_text("$path/media") catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed => return .None,
+    }
+    if receipt(current, stamp(current.output)?) == kept { .Some(current.output) } else { .None }
+}

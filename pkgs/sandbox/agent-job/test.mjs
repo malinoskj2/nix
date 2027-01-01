@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { execFile, spawn } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, symlinkSync, unlinkSync, writeFileSync } from "node:fs";
+import { createConnection } from "node:net";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { promisify } from "node:util";
 
-const tool = join(import.meta.dirname, "agent-job.mjs");
+const tool = process.env.AGENT_JOB;
 
 function setup(t) {
   const dir = mkdtempSync(join(tmpdir(), "jobs-"));
@@ -14,7 +15,7 @@ function setup(t) {
   const env = { ...process.env, XDG_RUNTIME_DIR: dir };
   const log = join(dir, "log");
   async function run(...args) {
-    const result = await promisify(execFile)(process.execPath, [tool, ...args], { cwd: dir, env, timeout: 8000 });
+    const result = await promisify(execFile)(tool, args, { cwd: dir, env, timeout: 8000 });
     return result.stdout.trim();
   }
   const start = (script) => run("start", log, "--", process.execPath, "-e", script);
@@ -106,13 +107,13 @@ test("media receipt excludes partial outputs, unstable sources, unpinned recipes
 test("concurrent waiters and a late reader get one identical terminal event after a disconnect", async (t) => {
   const { run, start, log, env } = setup(t);
   const id = await start(`
-    const mark = (...args) => require('node:child_process').execFileSync(process.execPath, [${JSON.stringify(tool)}, ...args]);
+    const mark = (...args) => require('node:child_process').execFileSync(${JSON.stringify(tool)}, args);
     console.log("private content");
     mark("phase", "wait");
     mark("ready");
     setTimeout(() => mark("phase", "retrieve"), 400);
   `);
-  const gone = spawn(process.execPath, [tool, "wait", id], { env });
+  const gone = spawn(tool, ["wait", id], { env });
   const ready = JSON.parse(await run("wait-ready", id));
   assert.ok(ready.ready >= ready.started);
   gone.kill();
@@ -130,7 +131,7 @@ test("concurrent waiters and a late reader get one identical terminal event afte
   }
   assert.ok(!JSON.stringify(last).includes("private content"));
   assert.equal(readFileSync(log, "utf8").trim(), "private content");
-  await assert.rejects(start("process.exit(9)"), /EEXIST/);
+  await assert.rejects(start("process.exit(9)"), /log exists/);
   assert.equal(JSON.parse(await run("status", id)).finished, last.finished);
 });
 
@@ -166,4 +167,55 @@ test("lost socket falls back to the durable event without resubmitting", async (
   const path = join(dir, "agent-job-" + id);
   unlinkSync(join(path, "events"));
   assert.equal(JSON.parse(await run("wait", id)).state, "succeeded");
+});
+
+test("mistakes are told apart from unknown outcomes", async t => {
+  const { run, dir, start } = setup(t);
+  const absent = "0".repeat(8) + "-0000-4000-8000-" + "0".repeat(12);
+  const id = await start("setTimeout(()=>{}, 300)");
+  for (const [args, code, said] of [
+    [[], 2, /--help/], [["start"], 2, /LOG/i], [["start", "other"], 2, /COMMAND/i], [["wait", "../bad"], 2, /invalid job ID/],
+    [["wait", absent], 125, /no job/], [["cancel", absent], 125, /no job/], [["status", absent], 1, /no job/],
+    [["ready"], 1, /only inside a job/], [["phase", "lunch"], 2, /retrieve/], [["phase", "wait"], 1, /only inside a job/],
+    [["resumed", id, absent], 1, /still running/], [["resumed", id, "me"], 2, /reader/],
+    [["start", join(dir, "no/such/log"), "--", "true"], 1, /cannot create/],
+  ]) await assert.rejects(run(...args), error => error.code === code && said.test(error.stderr), args.join(" "));
+  for (const command of ["start", "media", "retrieve", "wait", "wait-ready", "status", "cancel", "resumed", "ready", "phase"]) {
+    assert.match(await run(command, "--help"), new RegExp(`Usage: agent-job ${command}`));
+  }
+  await run("wait", id);
+});
+
+test("the command keeps its arguments, environment and signal, and its parent job is recorded", async t => {
+  const { run, log, dir } = setup(t);
+  const script = 'console.log(JSON.stringify(process.argv.slice(1)), process.env.AGENT_JOB_ID, process.env.KEPT); process.kill(process.pid, "SIGUSR2")';
+  process.env.KEPT = "a=b c";
+  t.after(() => delete process.env.KEPT);
+  const args = ["--", "-x", "--help", "two words", "", "é"];
+  const { stdout } = await promisify(execFile)(tool, ["start", log, "--", process.execPath, "-e", script, "--", ...args],
+    { cwd: dir, env: { ...process.env, XDG_RUNTIME_DIR: dir, AGENT_JOB_ID: "1".repeat(8) + "-1111-4111-8111-" + "1".repeat(12) } });
+  const id = stdout.trim();
+  await assert.rejects(run("wait", id), { code: 125 });
+  const job = JSON.parse(await run("status", id));
+  assert.equal(job.state, "failed");
+  assert.equal(job.code, null);
+  assert.equal(job.signal, "SIGUSR2");
+  assert.match(job.parent, /^1{8}-/);
+  assert.equal(readFileSync(log, "utf8"), `${JSON.stringify(args)} ${id} a=b c\n`);
+});
+
+test("silent and garbled clients don't disturb the job", async t => {
+  const { run, start, dir } = setup(t);
+  const id = await start("setTimeout(()=>{}, 700)");
+  const connect = text => new Promise(resolve => {
+    const socket = createConnection(join(dir, "agent-job-" + id, "events"), () => text && socket.write(text));
+    socket.on("error", () => {});
+    socket.once("close", () => resolve(Date.now()));
+  });
+  const silent = connect("");
+  for (const text of ["dance\n", "x".repeat(200), "phase lunch\n"]) await connect(text);
+  assert.equal(JSON.parse(await run("status", id)).state, "running");
+  const done = JSON.parse(await run("wait", id));
+  assert.equal(done.state, "succeeded");
+  assert.ok(await silent >= done.finished);
 });

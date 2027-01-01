@@ -2,6 +2,7 @@
   agent-mail,
   agent-memory,
   agent-github,
+  agent-job,
   agent-timings,
   agent-vault,
   agent-colab,
@@ -484,16 +485,6 @@ let
   orcaCli = writeShellScriptBin "orca-ide" ''
     exec ${lib.getExe orca-ade} "$@"
   '';
-  jobTools = lib.fileset.toSource {
-    root = ./.;
-    fileset = lib.fileset.unions [
-      ./agent-job.mjs
-      ./job-media.mjs
-    ];
-  };
-  agentJob = writeShellScriptBin "agent-job" ''
-    exec ${lib.getExe nodejs} ${jobTools}/agent-job.mjs "$@"
-  '';
 
   orcaCurl = writeShellApplication {
     name = "curl";
@@ -683,7 +674,7 @@ let
     # Match the host's development and inspection tools so agents can use PATH
     # instead of searching the shared store. Prefer Clang for cc and c++.
     paths = [
-      agentJob
+      agent-job
       agent-timings
       at-spi2-core
       bacon
@@ -1309,9 +1300,6 @@ symlinkJoin {
           cp ${./egress.sh} egress.sh
           cp ${./agent-sandbox-preview-ports.sh} agent-sandbox-preview-ports.sh
           cp ${./test-launcher-mounts.py} test-launcher-mounts.py
-          ln -s ${jobTools}/agent-job.mjs agent-job.mjs
-          cp ${./test-agent-job.mjs} test-agent-job.mjs
-          node --test test-agent-job.mjs
           python3 -B test-launcher-mounts.py -v
           cp ${./test-mail-mount.py} test-mail-mount.py
           python3 -B test-mail-mount.py -v

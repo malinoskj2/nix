@@ -1,0 +1,326 @@
+namespace job
+
+const LISTENER: std.sys.Token = std.sys.Token { raw: 0 }
+const EXIT: std.sys.Token = std.sys.Token { raw: 1 }
+const FIRST_CLIENT: u64 = 2
+const READABLE: std.sys.Interest = std.sys.Interest.of(.Readable)
+const MAX_CLIENTS: u64 = 128
+const MAX_ACTION: u64 = 32
+/// How long a client may take to say what it wants.
+const SILENCE_NS: u64 = 5_000_000_000
+const TERM: i32 = 15
+
+/// A connection to the event socket. `waits` is empty until its request has arrived.
+pub linear struct Client { socket: std.os.Fd, id: u64, since: u64, input: std.bytes.Bytes, waits: Option<Action>, done: bool }
+
+pub struct Clock { phase: str, since: u64, totals: std.OrderedMap<str, i64> }
+
+fn Clock.enter(mut clock: Clock, phase: str) needs { std.sys.Clock } {
+    let at = std.sys.Clock.now()
+    if !clock.phase.is_empty() {
+        let spent = ((at - clock.since + 500_000) / 1_000_000).to_i64()
+        clock.totals.insert(clock.phase.clone(), (clock.totals.get(clock.phase) ?? 0) + spent)
+    }
+    clock.phase = phase.clone()
+    clock.since = at
+}
+
+/// Runs the command, answers its clients and records how it ended. Started only by `start`.
+fn supervise(id: str, command: Vec<str>)
+    needs {
+        Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process,
+        std.sys.Stdio, std.sys.Unix,
+    }
+    fails { kit.Failed }
+{
+    let path = folder(id)?
+    let job = read_job(id)?.job
+    if job.state != "starting" || command.is_empty() { fail kit.failed("only '$TOOL start' starts a supervisor") }
+    run_job(path, mut job, command) catch {
+        std.sys.IoError { kind, path: culprit } => fail kit.failed("cannot supervise job $id: $culprit: ${kind.message()}"),
+        std.os.Errno { code } => fail kit.failed("cannot supervise job $id: ${std.os.Errno { code }.message()}"),
+    }
+}
+
+priv fn run_job(path: str, mut job: Job, command: Vec<str>)
+    needs {
+        Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process,
+        std.sys.Stdio, std.sys.Unix,
+    }
+    fails { std.os.Errno, std.sys.IoError }
+{
+    let listener = std.sys.Unix.listen("$path/events", MAX_CLIENTS.to_i32())?
+    defer close(move listener)
+    std.sys.Net.set_nonblocking(listener, true)?
+    job.started = .Some(now())
+    job.state = "running"
+    store(path, job)?
+    let clock = Clock { phase: "", since: 0, totals: std.OrderedMap.new() }
+    clock.enter("unclassified")
+    let ending = if job.media == .Some(true) {
+        run_media(path, mut job, command, listener, mut clock)?
+    } else {
+        run_child(path, mut job, command, .None, listener, mut clock)?
+    }
+    clock.enter("")
+    ending.record(mut job)
+    job.finished = .Some(now())
+    job.phases_ms = .Some(clock.totals.clone())
+    store(path, job)?
+    std.sys.Fs.remove("$path/events")?
+}
+
+/// How the command ended, or why it never ran.
+pub enum Ending { Exited(std.sys.Exit), Unstarted(str) }
+
+fn Ending.record(ending: Ending, mut job: Job) {
+    match ending {
+        .Unstarted(reason) => {
+            job.state = "failed"
+            job.error = .Some(reason.clone())
+        },
+        .Exited(.Code { code }) => {
+            job.state = if code == 0 { "succeeded" } else { "failed" }
+            job.code = .Some(std.json.Value.from_u64(code.to_u64()))
+            job.signal = .Some(.Null)
+        },
+        .Exited(.Signal { number }) => {
+            job.state = if number.to_i32() == TERM && job.cancel_requested.is_some() { "cancelled" } else { "failed" }
+            job.code = .Some(.Null)
+            job.signal = .Some(.Str { value: signal_name(number) })
+        },
+        .Exited(.Unknown) => {
+            job.state = "failed"
+            job.code = .Some(.Null)
+            job.signal = .Some(.Null)
+        },
+    }
+}
+
+priv fn run_media(path: str, mut job: Job, command: Vec<str>, listener: std.os.Fd, mut clock: Clock) -> Ending
+    needs {
+        Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process,
+        std.sys.Stdio, std.sys.Unix,
+    }
+    fails { std.os.Errno, std.sys.IoError }
+{
+    let program = command[0]
+    let spec = command[1]
+    let before = inspect(spec, program) catch {
+        e => {
+            std.sys.Stdio.eprintln("$TOOL: unable to prepare job: ${e.message}")
+            return give_up(path, "invalid request")
+        },
+    }
+    let output = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(before.output), .ReadWriteCreateNew, 0o600) catch {
+        e => {
+            std.sys.Stdio.eprintln("$TOOL: unable to create ${before.output}: ${e.kind.message()}")
+            return give_up(path, error_name(e.kind))
+        },
+    }
+    defer close_file(move output)
+    let ending = run_child(path, mut job, [before.generator.clone()], .Some(before.clone()), listener, mut clock)?
+    let succeeded = ending is .Exited(.Code { code: 0 })
+    job.reusable = .Some(false)
+    if succeeded {
+        match try keep_receipt(path, before, spec, program, output) {
+            .Ok(kept) => job.reusable = .Some(kept),
+            .Err(e) => std.sys.Stdio.eprintln("$TOOL: keeping the output without reuse: ${e.message}"),
+        }
+    }
+    ending
+}
+
+priv fn close_file(move file: std.os.Fd) needs { std.sys.Fs } { std.sys.Fs.close(move file) ?? () }
+
+/// Runs `argv` until it exits. A media generator writes to its output and gets its request.
+priv fn run_child(path: str, mut job: Job, argv: Vec<str>, media: Option<Inputs>, listener: std.os.Fd, mut clock: Clock) -> Ending
+    needs {
+        Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process,
+        std.sys.Unix,
+    }
+    fails { std.os.Errno, std.sys.IoError }
+{
+    let command = std.sys.argv_command(argv)
+    let env: Vec<str> = ["AGENT_JOB_ID=${job.id}"]
+    for (name, value) in std.sys.Env.vars() {
+        if name != "AGENT_JOB_ID" && (name != "AGENT_MEDIA_REQUEST" || media.is_none()) { env.push("$name=$value") }
+    }
+    let stdout: std.sys.Stream = .Inherit
+    if media is .Some(inputs) {
+        env.push("AGENT_MEDIA_REQUEST=${inputs.request}")
+        stdout = .File { path: inputs.output.clone(), append: true }
+    }
+    command.env = .Some(env)
+    let options = std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let child = std.sys.spawn_io(command, options) catch { e => return give_up(path, error_name(e.kind)) }
+    announce(path)
+    let exit = Kernel.pidfd_open(child.pid().to_i32(), 0) catch {
+        e => {
+            child.abort()
+            fail e
+        },
+    }
+    defer close_raw(exit)
+    let served = try serve(path, mut job, child.pid(), exit, listener, mut clock)
+    let ended = child.wait() ?? .Unknown
+    served?
+    .Exited(ended)
+}
+
+/// Answers clients until the process behind `exit` ends.
+priv fn serve(path: str, mut job: Job, pid: u32, exit: i32, listener: std.os.Fd, mut clock: Clock)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Unix }
+    fails { std.sys.IoError }
+{
+    let poller = std.sys.Poll.open()?
+    defer close_poller(mut poller)
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), LISTENER, READABLE)?
+    std.sys.Poll.register(mut poller, exit, EXIT, READABLE)?
+    let clients = Vec.new_linear<Client>()
+    defer close_all(move clients)
+    let events: Vec<std.sys.PollEvent> = []
+    let next = FIRST_CLIENT
+    while true {
+        let _ = std.sys.Poll.wait(mut poller, mut events, patience(clients))?
+        let ready: Vec<u64> = []
+        for event in events {
+            if event.token == EXIT { return }
+            if event.token == LISTENER { welcome(mut poller, mut clients, listener, mut next) } else { ready.push(event.token.raw) }
+        }
+        let before = (job.ready.is_some(), job.cancel_requested.is_some())
+        for i in 0..clients.len_linear() {
+            if ready.contains(clients[i].id) { clients[i].hear(mut job, pid, mut clock) }
+        }
+        // Clients take the closed connection as news, so the state has to be there first.
+        if before != (job.ready.is_some(), job.cancel_requested.is_some()) { store(path, job)? }
+        let heard = std.mem.replace(mut clients, Vec.new_linear<Client>())
+        heard.drain_with { move client =>
+            if client.is_finished(job) { dismiss(mut poller, move client) } else { clients.push_linear(move client) }
+        }
+    }
+}
+
+/// How long the next client may still stay silent.
+priv fn patience(clients: Vec<Client>) -> Option<u64> needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    let left: Option<u64> = .None
+    for client in clients.view_linear() {
+        if client.waits.is_some() { continue }
+        let until = client.since + SILENCE_NS
+        let rest = if until > now { until - now } else { 0 }
+        left = .Some(if left is .Some(least) && least < rest { least } else { rest })
+    }
+    left
+}
+
+priv fn welcome(mut poller: std.sys.Poller, mut clients: Vec<Client>, listener: std.os.Fd, mut next: u64)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Unix }
+{
+    let .Ok(socket) = try std.sys.Unix.accept(listener) else { return }
+    let usable = clients.len_linear() < MAX_CLIENTS && (try std.sys.Net.set_nonblocking(socket, true)).is_ok() && (try std.sys.Poll.register_fd(mut poller, socket.borrow(), std.sys.Token { raw: next }, READABLE)).is_ok()
+    if !usable {
+        close(move socket)
+        return
+    }
+    clients.push_linear(Client { socket: move socket, id: next, since: std.sys.Clock.now(), input: std.bytes.Bytes.new(), waits: .None, done: false })
+    next += 1
+}
+
+priv fn dismiss(mut poller: std.sys.Poller, move client: Client) needs { std.sys.Net, std.sys.Poll } {
+    let Client { socket, .. } = move client
+    std.sys.Poll.deregister_fd(mut poller, socket.borrow()) ?? ()
+    close(move socket)
+}
+
+priv fn close_all(move clients: Vec<Client>) needs { std.sys.Net } {
+    clients.drain_with { move client =>
+        let Client { socket, .. } = move client
+        close(move socket)
+    }
+}
+
+priv fn Client.is_finished(client: Client, job: Job) -> bool needs { std.sys.Clock } {
+    if client.done { return true }
+    if client.waits is .Some(action) { action.is_answered(job) } else { std.sys.Clock.now() - client.since >= SILENCE_NS }
+}
+
+/// Reads what a client sent and acts on it once the line is complete.
+priv fn Client.hear(mut client: Client, mut job: Job, pid: u32, mut clock: Clock)
+    needs { std.sys.Clock, std.sys.Net, std.sys.Process }
+{
+    let count = std.sys.Net.recv_upto(client.socket, mut client.input, MAX_ACTION + 1) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => return,
+        std.sys.IoError { .. } => 0,
+    }
+    client.done = count == 0 || client.input.len() > MAX_ACTION
+    let text = std.text.from_utf8_lossy(client.input)
+    if client.done || client.waits.is_some() || !text.ends_with("\n") { return }
+    match text.trim() {
+        "ready" => {
+            if job.ready.is_none() { job.ready = .Some(now()) }
+            client.done = true
+        },
+        "wait" => client.waits = .Some(.Wait),
+        "wait-ready" => client.waits = .Some(.WaitReady),
+        "cancel" => {
+            client.waits = .Some(.Cancel)
+            if job.cancel_requested.is_some() { return }
+            if (try std.sys.Process.kill(pid.to_u64(), TERM)).is_ok() { job.cancel_requested = .Some(now()) } else { client.done = true }
+        },
+        _ => {
+            let phase = std.text.strip_prefix(text.trim(), "phase ") ?? ""
+            if PHASES.to_vec().contains(phase) { clock.enter(phase) }
+            client.done = true
+        },
+    }
+}
+
+/// Tells the waiting launcher that the job has started, or has already failed to.
+priv fn announce(path: str) needs { std.sys.Net, std.sys.Unix } {
+    if (try std.sys.Unix.connect("$path/launch")) is .Ok(socket) { close(move socket) }
+}
+
+priv fn give_up(path: str, reason: str) -> Ending needs { std.sys.Net, std.sys.Unix } {
+    announce(path)
+    .Unstarted(reason.clone())
+}
+
+/// The errno name of a failure, which is what the job's `error` holds.
+fn error_name(kind: std.sys.IoKind) -> str {
+    match kind {
+        .NotFound => "ENOENT",
+        .Denied => "EACCES",
+        .Exists => "EEXIST",
+        .NotDir => "ENOTDIR",
+        .IsDir => "EISDIR",
+        .Invalid => "EINVAL",
+        .NotPermitted => "EPERM",
+        .Other { code } => std.os.Errno { code }.name(),
+        _ => kind.message(),
+    }
+}
+
+const SIGNALS: [str; 31] = [
+    "SIGHUP", "SIGINT", "SIGQUIT", "SIGILL", "SIGTRAP", "SIGABRT", "SIGBUS", "SIGFPE", "SIGKILL",
+    "SIGUSR1", "SIGSEGV", "SIGUSR2", "SIGPIPE", "SIGALRM", "SIGTERM", "SIGSTKFLT", "SIGCHLD",
+    "SIGCONT", "SIGSTOP", "SIGTSTP", "SIGTTIN", "SIGTTOU", "SIGURG", "SIGXCPU", "SIGXFSZ",
+    "SIGVTALRM", "SIGPROF", "SIGWINCH", "SIGIO", "SIGPWR", "SIGSYS",
+]
+
+fn signal_name(number: u8) -> str {
+    let index = number.to_u64()
+    if index >= 1 && index <= SIGNALS.len() { SIGNALS[index - 1].clone() } else { "SIG$number" }
+}
+
+/// Closes a descriptor that has no owner.
+fn close_raw(fd: i32) needs { Kernel } { let _ = Kernel.close(fd) ?? 0 }
+
+fn close_poller(mut poller: std.sys.Poller) needs { std.sys.Poll } { std.sys.Poll.close(mut poller) ?? () }

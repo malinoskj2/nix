@@ -1,0 +1,24 @@
+namespace job
+
+test "a job ID is a lowercase UUID" {
+    assert is_id("0b9f7c1e-3a52-4f0d-9c61-7f2d5e8a4b10")
+    for text in ["", "0B9F7C1E-3A52-4F0D-9C61-7F2D5E8A4B10", "0b9f7c1e-3a52-4f0d-9c61-7f2d5e8a4b1", "0b9f7c1e_3a52_4f0d_9c61_7f2d5e8a4b10", "../../../../../../../../../etc/passwd"] {
+        assert !is_id(text)
+    }
+}
+
+test "signals have their names" {
+    assert signal_name(9) == "SIGKILL" && signal_name(15) == "SIGTERM" && signal_name(31) == "SIGSYS"
+    assert signal_name(0) == "SIG0" && signal_name(40) == "SIG40"
+}
+
+fn recipe(seed: str, revision: str) -> Recipe fails { std.json.Bad } {
+    std.json.decode<Recipe>("{\"version\":1,\"quality\":\"full\",\"toolVersion\":\"v1\",\"seed\":$seed,\"modelRevision\":$revision,\"parameters\":{},\"sources\":[\"a\"],\"tools\":[],\"fresh\":false,\"output\":\"b\"}")?
+}
+
+test "a media request pins its seed and model" {
+    let sha = "\"${"a".repeat(40)}\""
+    for seed in ["0", "42", "\"00123\""] { assert recipe(seed, sha)?.is_complete() && recipe(seed, "null")?.is_complete() }
+    for seed in ["-1", "1.5", "1e300", "\"-1\"", "\"\"", "null", "\"${"1".repeat(41)}\""] { assert !recipe(seed, sha)?.is_complete() }
+    for revision in ["\"latest\"", "\"\"", "1"] { assert !recipe("1", revision)?.is_complete() }
+}

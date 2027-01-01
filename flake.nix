@@ -146,6 +146,7 @@
           "agent-github"
           "agent-mail"
           "agent-memory"
+          "agent-job"
           "agent-timings"
           "agent-vault"
           "agent-fal"

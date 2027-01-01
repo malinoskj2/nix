@@ -179,6 +179,8 @@
             drive-writes = self'.packages.drive-writes.tests.drives;
             target-sweep = self'.packages.target-sweep.tests.sweep;
             target-sweep-unit = self'.packages.target-sweep.tests.unit;
+            agent-job = self'.packages.agent-job.tests.unit;
+            agent-job-jobs = self'.packages.agent-job.tests.jobs;
             agent-timings = self'.packages.agent-timings.tests.unit;
             agent-timings-reports = self'.packages.agent-timings.tests.reports;
             sandbox-video = self'.packages.sandbox-video.tests.unit;

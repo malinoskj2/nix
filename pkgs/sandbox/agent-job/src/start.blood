@@ -1,0 +1,81 @@
+namespace job
+
+/// Creates the log and the job, and hands both to a supervisor in a session of its own.
+fn start(log: str, command: Vec<str>, media: Option<bool>)
+    needs {
+        Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process,
+        std.sys.Random, std.sys.Stdio, std.sys.Unix,
+    }
+    fails { kit.Failed }
+{
+    if command.is_empty() { fail kit.usage("name the command to run: $TOOL start LOG -- COMMAND") }
+    let id = new_id()?
+    let path = folder(id)?
+    let requested = now()
+    let output = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(log), .CreateNew, 0o600) catch {
+        std.sys.IoError { kind: .Exists, .. } => fail kit.failed("$log exists; name a new log"),
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot create $log: ${kind.message()}"),
+    }
+    std.sys.Fs.close(move output) ?? ()
+    let here = std.sys.Fs.resolve(".") catch { e => fail kit.failed("cannot read this directory: ${e.kind.message()}") }
+    let parent = std.sys.Env.var("AGENT_JOB_ID") ?? ""
+    let job = Job {
+        id: id.clone(),
+        project: kit.project_id(here),
+        parent: if is_id(parent) { .Some(parent) } else { .None },
+        media,
+        requested,
+        state: "starting",
+    }
+    prepare(path, job) catch { e => fail kit.failed("cannot create $path: ${e.kind.message()}") }
+    let launch = std.sys.Unix.listen("$path/launch", 1) catch { e => fail kit.failed("cannot create $path/launch: ${e.kind.message()}") }
+    defer close(move launch)
+    let own = std.sys.Process.self_path() catch { e => fail kit.failed("cannot find $TOOL itself: ${e.kind.message()}") }
+    let argv: Vec<str> = [own, "supervise", id.clone(), "--"]
+    argv.append_cloned(command)
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .File { path: log.clone(), append: true },
+        stderr: .MergeStdout,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let supervisor = std.sys.spawn_io(std.sys.argv_command(argv), options) catch {
+        e => fail kit.failed("could not start a supervisor for $id: ${e.kind.message()}"),
+    }
+    let pid = supervisor.pid()
+    let accepted = is_accepted(launch, pid) catch {
+        std.os.Errno { .. } => false,
+        std.sys.IoError { .. } => false,
+    }
+    match move supervisor.detach() {
+        .Ok(_) => {},
+        .Err(std.sys.IoDetachError { child, .. }) => child.abort(),
+    }
+    std.sys.Fs.remove("$path/launch") ?? ()
+    if !accepted { fail unknown("job $id startup outcome unknown; inspect $log") }
+    kit.print("$id\n")?
+}
+
+priv fn prepare(path: str, job: Job) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.create_dir_mode(path, 0o700)?
+    store(path, job)?
+}
+
+/// Whether the supervisor reported in rather than died.
+priv fn is_accepted(launch: std.os.Fd, pid: u32) -> bool
+    needs { Kernel, std.sys.Poll }
+    fails { std.os.Errno, std.sys.IoError }
+{
+    let exit = Kernel.pidfd_open(pid.to_i32(), 0)?
+    defer close_raw(exit)
+    let poller = std.sys.Poll.open()?
+    defer close_poller(mut poller)
+    std.sys.Poll.register_fd(mut poller, launch.borrow(), LISTENER, READABLE)?
+    std.sys.Poll.register(mut poller, exit, EXIT, READABLE)?
+    let events: Vec<std.sys.PollEvent> = []
+    while std.sys.Poll.wait(mut poller, mut events, .None)? == 0 {}
+    for event in events { if event.token == LISTENER { return true } }
+    false
+}

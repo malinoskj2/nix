@@ -1,0 +1,92 @@
+namespace job
+
+/// A job as its `state` file holds it. `agent-timings` reads the same fields.
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Job {
+    pub id: str
+    pub project: str
+    @std.Json(omit_empty)
+    pub parent: Option<str> = .None
+    @std.Json(omit_empty)
+    pub media: Option<bool> = .None
+    pub requested: i64
+    pub state: str
+    @std.Json(omit_empty)
+    pub started: Option<i64> = .None
+    @std.Json(omit_empty)
+    pub ready: Option<i64> = .None
+    @std.Json(omit_empty)
+    pub cancel_requested: Option<i64> = .None
+    @std.Json(omit_empty)
+    pub code: Option<std.json.Value> = .None
+    @std.Json(omit_empty)
+    pub signal: Option<std.json.Value> = .None
+    @std.Json(omit_empty)
+    pub error: Option<str> = .None
+    @std.Json(omit_empty)
+    pub finished: Option<i64> = .None
+    @std.Json(omit_empty)
+    pub phases_ms: Option<std.OrderedMap<str, i64>> = .None
+    @std.Json(omit_empty)
+    pub reusable: Option<bool> = .None
+}
+
+/// A job with the exact text it was read from.
+pub struct Stored { pub job: Job, pub text: str }
+
+fn is_id(text: str) -> bool {
+    if text.len() != 36 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let fits = if i == 8 || i == 13 || i == 18 || i == 23 {
+            c == '-'
+        } else {
+            (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+        }
+        if !fits { return false }
+    }
+    true
+}
+
+fn new_id() -> str needs { std.sys.Random } fails { kit.Failed } {
+    let bytes = std.sys.Random.bytes(16) catch { e => fail kit.failed("cannot make a job ID: ${e.message()}") }
+    bytes[6] = (bytes[6] & 0x0f) | 0x40
+    bytes[8] = (bytes[8] & 0x3f) | 0x80
+    let hex = std.enc.hex_str(bytes)
+    "${hex[0..8]}-${hex[8..12]}-${hex[12..16]}-${hex[16..20]}-${hex[20..32]}"
+}
+
+/// Where a job keeps its state and sockets.
+fn folder(id: str) -> str needs { std.sys.Env } fails { kit.Failed } {
+    if !is_id(id) { fail kit.usage("'$id' is an invalid job ID; use the ID that start printed") }
+    let root = setting("XDG_RUNTIME_DIR") ?? setting("TMPDIR") ?? "/tmp"
+    let path = "$root/agent-job-$id"
+    // A Unix socket's path has room for 107 bytes.
+    if path.len() > 98 { fail kit.failed("$root is too long for a job socket; set XDG_RUNTIME_DIR to a shorter directory") }
+    path
+}
+
+priv fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+fn read_job(id: str) -> Stored needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let path = "${folder(id)?}/state"
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail kit.failed("no job $id in this sandbox; jobs last until it restarts"),
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $path: ${kind.message()}"),
+        std.Malformed => fail kit.failed("$path is not text"),
+    }
+    let job = std.json.decode<Job>(text) catch { _ => fail kit.failed("$path is damaged") }
+    if job.id != id { fail kit.failed("$path belongs to another job") }
+    Stored { job, text }
+}
+
+/// Replaces the state in one step, so a reader sees the old or the new one.
+fn store(path: str, job: Job) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let next = "$path/next"
+    std.sys.Fs.write(next, std.bytes.of_str(std.json.encode(job)))?
+    std.sys.Fs.rename(next, "$path/state")?
+}

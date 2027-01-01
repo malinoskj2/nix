@@ -1,0 +1,73 @@
+namespace job
+
+/// How long a closing supervisor gets to publish the job's end.
+const GRACE_NS: u64 = 2_000_000_000
+const RETRY_MS: i64 = 10
+
+@derive(Copy, Eq)
+pub enum Action { Wait, WaitReady, Status, Cancel }
+
+fn Action.word(action: Action) -> str {
+    match action {
+        .Wait => "wait",
+        .WaitReady => "wait-ready",
+        .Status => "status",
+        .Cancel => "cancel",
+    }
+}
+
+fn Action.is_answered(action: Action, job: Job) -> bool {
+    action == .Status || job.finished.is_some() || (action == .WaitReady && job.ready.is_some())
+}
+
+/// Waits for what `action` asks, prints the job and leaves with the code the job ended with.
+fn watch(id: str, action: Action)
+    needs {
+        std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Random,
+        std.sys.Stdio, std.sys.Unix,
+    }
+    fails { kit.Failed }
+{
+    let requested = now()
+    let path = folder(id)?
+    let found = await_answer(id, path, action) catch { e => fail if action == .Status { e } else { unknown(e.message) } }
+    let reader = new_id()?
+    let end = found.text.trim().len() - 1
+    kit.print("${found.text.trim()[0..end]},\"observed\":${now()},\"action\":\"${action.word()}\",\"reader\":\"$reader\",\"waitRequested\":$requested}\n")?
+    if action != .Status && found.job.finished.is_some() {
+        let code = found.job.code ?? .Null
+        std.sys.Process.exit((code.as_u64() ?? UNKNOWN.to_u64()).to_u8())
+    }
+}
+
+priv fn unknown(message: str) -> kit.Failed { kit.Failed { code: UNKNOWN, ..kit.failed(message) } }
+
+priv fn await_answer(id: str, path: str, action: Action) -> Stored
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let found = read_job(id)?
+    if action.is_answered(found.job) { return found }
+    // The job can end and remove its socket between the read and this, so a failure only means
+    // that the state has to answer.
+    notify(path, action.word()) ?? ()
+    let deadline = std.sys.Clock.now() + GRACE_NS
+    while true {
+        found = read_job(id)?
+        if action.is_answered(found.job) { return found }
+        if std.sys.Clock.now() >= deadline { break }
+        std.sys.Clock.sleep(std.time.millis(RETRY_MS))
+    }
+    fail kit.failed("job $id result unknown; check '$TOOL status $id' before retrying")
+}
+
+/// Sends the supervisor one line and returns when it closes the connection.
+fn notify(path: str, action: str) needs { std.sys.Net, std.sys.Unix } fails { std.sys.IoError } {
+    let socket = std.sys.Unix.connect("$path/events")?
+    defer close(move socket)
+    std.sys.Net.send(socket, std.bytes.of_str("$action\n"))?
+    let ignored = std.bytes.Bytes.new()
+    while std.sys.Net.recv_upto(socket, mut ignored, 64)? > 0 {}
+}
+
+fn close(move socket: std.os.Fd) needs { std.sys.Net } { std.sys.Net.close(move socket) ?? () }

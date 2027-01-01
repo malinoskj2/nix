@@ -1,0 +1,133 @@
+namespace job
+
+const TOOL: str = "agent-job"
+/// What `wait` exits with when a signal ended the job or nobody knows how it ended.
+const UNKNOWN: u8 = 125
+const PHASES: [str; 5] = ["setup", "reuse", "compute", "wait", "retrieve"]
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Run a command detached from this shell and wait for it from anywhere in the sandbox.\n\nstart writes the command's output to a new log and prints the job ID. wait, wait-ready, cancel and status print the job as one JSON object. Use a foreground command: the job ends when that process does.",
+    after_help: "Exit codes:\n  wait and cancel exit with the job's own code, or 125 when a signal ended it or its\n  outcome is unknown: check status before you retry.\n  Otherwise 0 success, 1 failure or no media match, 2 refused command line.\n\nMedia jobs pass the JSON request as AGENT_MEDIA_REQUEST to a trusted generator in the\nworktree. What it prints is the new output file, and its stderr is the log.\n\nExamples:\n  agent-job start .tmp/build.log -- cargo build --release\n  agent-job wait JOB\n  agent-job media .tmp/render.log request.json tools/render",
+)
+pub enum Args {
+    @cli.Command(help: "Start a command and print its job ID")
+    Start {
+        @cli.Command(positional: true, value_name: "LOG", help: "New file for the command's output")
+        log: str
+        @cli.Command(positional: true, trailing_var_arg: true, allow_hyphen_values: true, value_name: "COMMAND", help: "Command and arguments, after --")
+        command: Vec<str>
+    },
+    @cli.Command(help: "Start a generator whose output can be reused")
+    Media {
+        @cli.Command(positional: true, value_name: "LOG", help: "New file for the generator's messages")
+        log: str
+        @cli.Command(positional: true, value_name: "SPEC", help: "JSON request, relative to the worktree")
+        spec: str
+        @cli.Command(positional: true, value_name: "GENERATOR", help: "Program to run, relative to the worktree")
+        generator: str
+    },
+    @cli.Command(help: "Print a media job's output path if nothing it used has changed")
+    Retrieve {
+        @cli.Command(positional: true, value_name: "ID", help: "Job ID")
+        id: str
+        @cli.Command(positional: true, value_name: "SPEC", help: "The JSON request the job was given")
+        spec: str
+        @cli.Command(positional: true, value_name: "GENERATOR", help: "The generator the job ran")
+        generator: str
+        @cli.Command(help: "Never match, for a deliberate new variation")
+        fresh: bool
+    },
+    @cli.Command(help: "Wait until a job ends and exit with its code")
+    Wait {
+        @cli.Command(positional: true, value_name: "ID", help: "Job ID")
+        id: str
+    },
+    @cli.Command(help: "Wait until a job calls ready, or ends")
+    WaitReady {
+        @cli.Command(positional: true, value_name: "ID", help: "Job ID")
+        id: str
+    },
+    @cli.Command(help: "Print a job without waiting")
+    Status {
+        @cli.Command(positional: true, value_name: "ID", help: "Job ID")
+        id: str
+    },
+    @cli.Command(help: "Send the command SIGTERM and wait for it to exit")
+    Cancel {
+        @cli.Command(positional: true, value_name: "ID", help: "Job ID")
+        id: str
+    },
+    @cli.Command(help: "Mark the next agent action after a finished wait")
+    Resumed {
+        @cli.Command(positional: true, value_name: "ID", help: "Job ID")
+        id: str
+        @cli.Command(positional: true, value_name: "READER", help: "The reader the wait printed")
+        reader: str
+    },
+    @cli.Command(help: "From inside a job: report that it is ready")
+    Ready,
+    @cli.Command(help: "From inside a job: start counting time as another phase")
+    Phase {
+        @cli.Command(positional: true, value_name: "PHASE", help: "setup, reuse, compute, wait or retrieve")
+        name: str
+    },
+    @cli.Command(hidden: true)
+    Supervise {
+        @cli.Command(positional: true)
+        id: str
+        @cli.Command(positional: true, trailing_var_arg: true, allow_hyphen_values: true)
+        command: Vec<str>
+    },
+}
+
+pub fn main() -> u8
+    needs {
+        std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process,
+        std.sys.Random, std.sys.Stdio, std.sys.Unix,
+    }
+{
+    provide { Kernel } {
+    kit.run<Args>(TOOL) { args =>
+        match args {
+            .Start { log, command } => try start(log, command, .None),
+            .Media { log, spec, generator } => try start(log, [generator.clone(), spec.clone()], .Some(true)),
+            .Retrieve { id, spec, generator, fresh } => try retrieve(id, spec, generator, fresh),
+            .Wait { id } => try watch(id, .Wait),
+            .WaitReady { id } => try watch(id, .WaitReady),
+            .Status { id } => try watch(id, .Status),
+            .Cancel { id } => try watch(id, .Cancel),
+            .Resumed { id, reader } => try resume(id, reader),
+            .Ready => try mark("ready"),
+            .Phase { name } => try enter(name),
+            .Supervise { id, command } => try supervise(id, command),
+        }
+    }
+    }
+}
+
+fn now() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000 }
+
+fn resume(id: str, reader: str)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if !is_id(reader) { fail kit.usage("'$reader' is not a reader ID; use the reader that wait printed") }
+    if read_job(id)?.job.finished.is_none() { fail kit.failed("job $id is still running; wait for it first") }
+    kit.print("${std.json.encode(Resumed { event: "job_resumed", id: id.clone(), reader: reader.clone(), at: now() })}\n")?
+}
+
+@derive(std.Json)
+priv struct Resumed { event: str, id: str, reader: str, at: i64 }
+
+fn enter(phase: str) needs { std.sys.Env, std.sys.Net, std.sys.Unix } fails { kit.Failed } {
+    if !PHASES.to_vec().contains(phase) { fail kit.usage("'$phase' is not a phase; use ${std.text.join(PHASES.to_vec(), ", ")}") }
+    mark("phase $phase")?
+}
+
+fn mark(action: str) needs { std.sys.Env, std.sys.Net, std.sys.Unix } fails { kit.Failed } {
+    let id = std.sys.Env.var("AGENT_JOB_ID") ?? ""
+    if !is_id(id) { fail kit.failed("this command works only inside a job started with '$TOOL start'") }
+    let path = folder(id)?
+    notify(path, action) catch { e => fail kit.failed("cannot reach job $id: ${e.kind.message()}") }
+}
