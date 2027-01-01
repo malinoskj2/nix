@@ -5,9 +5,9 @@
   callPackage,
   coreutils,
   gh,
+  gh-write-check,
   git,
   git-lfs,
-  gnugrep,
   lib,
   symlinkJoin,
   writeShellApplication,
@@ -86,7 +86,7 @@ gate.overrideAttrs (old: {
       package = gh;
       bin = "gh";
       script = ./gh.sh;
-      replacements.grep = lib.getExe gnugrep;
+      replacements.check = lib.getExe gh-write-check;
     };
   };
 })

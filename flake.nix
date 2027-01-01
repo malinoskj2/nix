@@ -169,6 +169,7 @@
           "game-latency-check"
           "game-stream"
           "gflow-cli"
+          "gh-write-check"
           "git-open-branch"
           "git-repo-guard"
           "safe-git"
