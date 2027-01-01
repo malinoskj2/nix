@@ -29,6 +29,13 @@ HTTP and prints the answer with its cited threads; use the `reddit-answers` skil
 reports to Markdown; use the `h1-reports` skill.
 `last30days` provides YouTube research and optional paid TikTok search;
 an existing host `~/.config/last30days/.env` is mounted read-only for API keys.
+`gflow` and the `gflow` MCP server drive Google Flow through the profile Jesse
+signs in to on the host with `gflow auth login --browser chrome`; if it is signed
+out, ask him to do that rather than signing in here. Generations spend his Flow
+credits. One browser can use the profile at a time across the host and every
+sandbox, and the MCP server waits up to three minutes for it. Run
+`sandbox-display up` first, since some generations open a window. Files land in
+`~/Downloads/gflow-cli`, which the host shares.
 `yt-dlp` downloads videos with FFmpeg and its JavaScript runtime supplied by Nix.
 `media-transcribe` runs local speech recognition only when invoked,
 then exits and releases its model. It has no background service. Follow the

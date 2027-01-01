@@ -40,10 +40,14 @@ in
     command = server "gflow-mcp" { };
     inherit toolTimeout;
     startupTimeout = 30;
-    # What Chrome needs to open a window and to read the cookies it saved at sign-in.
+    # What Chrome needs to open a window, to read the cookies it saved at sign-in and, in an agent
+    # sandbox, to go out through the egress proxy.
     envVars = [
       "DBUS_SESSION_BUS_ADDRESS"
       "DISPLAY"
+      "HTTPS_PROXY"
+      "HTTP_PROXY"
+      "NO_PROXY"
       "WAYLAND_DISPLAY"
       "XAUTHORITY"
       "XDG_DATA_HOME"

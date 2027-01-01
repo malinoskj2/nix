@@ -723,8 +723,8 @@ Treat a bump as a hardware change and test it on the device.
   [the hosts it needs](agent-egress.md#hosts-the-nixos-mcp-server-uses), and
   search its source for new uses of `subprocess`.
 - **gflow-cli.** [`pkgs/gflow-cli/`](../pkgs/gflow-cli) builds one PyPI sdist of
-  the Google Flow command line, `home`'s `gflow` MCP server. Its wrapper turns
-  off usage uploads (`GFLOW_CLI_TELEMETRY`) and the daily PyPI check
+  the Google Flow command line, the `gflow` MCP server on `home` and in its agent
+  sandboxes. Its wrapper turns off usage uploads (`GFLOW_CLI_TELEMETRY`) and the daily PyPI check
   (`GFLOW_CLI_UPDATE_CHECK`), ignores a `.env` in the working directory, and
   drives nixpkgs' Google Chrome. It uses its own browser profile in
   `~/.local/share/gflow-cli`, which `gflow auth login --browser chrome` signs in.
@@ -735,8 +735,13 @@ Treat a bump as a hardware change and test it on the device.
   Rebase [`compact-mcp.patch`](../pkgs/gflow-cli/compact-mcp.patch), which
   shortens the server's instructions and adds `GFLOW_MCP_TOOLS`, the list of
   tools Antigravity and OpenCode get. The capture fails if one of them is renamed.
+  Rebase [`foreign-chrome-lock.patch`](../pkgs/gflow-cli/foreign-chrome-lock.patch)
+  too. The agent sandboxes share that directory with `home`, and a sandbox that
+  exits with Chrome open leaves a `SingletonLock` naming another host, which
+  Chrome refuses to open. The patch removes it once gflow holds the profile's lease.
   Before landing, search the source for new hosts, `subprocess` calls and
-  `GFLOW_CLI_*` settings that send data, and build `'.#gflow-cli.tests.settings'`.
+  `GFLOW_CLI_*` settings that send data, and build `'.#gflow-cli.tests.settings'`
+  and `'.#gflow-cli.tests.lease'`.
 - **r2mcp.** [`pkgs/r2mcp/`](../pkgs/r2mcp) builds one radareorg/radare2-mcp
   tag against nixpkgs' radare2. Move it with radare2's major version, then
   check `tools/list` and an `open_file` and `list_functions` call over stdio.

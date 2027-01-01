@@ -241,6 +241,7 @@
             dory2 = self'.packages.dory2.tests.bridge;
             secrets-eval = import ../hosts/common/optional/secret-store-eval-test.nix { inherit inputs pkgs; };
             gflow-cli = self'.packages.gflow-cli.tests.settings;
+            gflow-cli-lease = self'.packages.gflow-cli.tests.lease;
             soulseek-rs = self'.packages.soulseek-rs.tests.watchdog;
             gdrive-eval = import ../hosts/common/optional/gdrive-eval-test.nix { inherit inputs pkgs; };
             memory-notifications =

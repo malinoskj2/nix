@@ -52,6 +52,7 @@
   gawk,
   gcc,
   getent,
+  gflow-cli,
   git,
   git-lfs,
   git-open-branch,
@@ -233,6 +234,7 @@ let
       lib.mergeAttrsList [
         artcraft.stdio
         (callPackage ../arxiv-mcp-server/settings.nix { }).mcpServers
+        (callPackage ../gflow-cli/settings.nix { }).mcpServers
         (callPackage ../laravel-boost-mcp/settings.nix { }).mcpServers
         (callPackage ../mcp-nixos/settings.nix { }).mcpServers
         (callPackage ../re-toolkit/mcp.nix { codexEnvVars = [ "REA_BROWSER_NO_SANDBOX" ]; }).mcpServers
@@ -842,6 +844,7 @@ let
       blender'
       frame-interpolation
       game-stream
+      gflow-cli
       h1-reports
       host-switch
       last30days

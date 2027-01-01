@@ -1,0 +1,40 @@
+--- a/src/gflow_cli/profile_lease.py
++++ b/src/gflow_cli/profile_lease.py
+@@ -43,6 +43,7 @@
+ import json
+ import os
+ import re
++import socket
+ import sys
+ import threading
+ import time
+@@ -229,6 +230,21 @@
+         fcntl.flock(fd, fcntl.LOCK_UN)
+ 
+ 
++def _remove_foreign_chrome_lock(profile_dir: Path) -> None:
++    """Drop the lock of a Chrome that was killed in another container sharing this profile.
++
++    Chrome can't check a process on another host, so it refuses the profile until the lock is
++    deleted. Only a lease holder starts Chrome here, so under the lease that lock is stale.
++    """
++    try:
++        host = os.readlink(profile_dir / "SingletonLock").rpartition("-")[0]
++    except OSError:
++        return
++    if host and host != socket.gethostname():
++        for name in ("SingletonLock", "SingletonCookie", "SingletonSocket"):
++            (profile_dir / name).unlink(missing_ok=True)
++
++
+ class ProfileLease:
+     """Exclusive lease on a canonical profile directory.
+ 
+@@ -475,6 +491,7 @@
+             os.lseek(fd, 1, os.SEEK_SET)
+             os.write(fd, payload)
+             os.ftruncate(fd, 1 + len(payload))
++            _remove_foreign_chrome_lock(self._canonical)
+         except Exception:
+             os.close(fd)
+             raise

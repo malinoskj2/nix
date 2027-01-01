@@ -1303,6 +1303,28 @@ require('node:module').syncBuiltinESMExports()
         runner = (self.log / "runner").read_text().splitlines()
         self.assertNotIn("--no-gpu", runner)
 
+    def test_gflow_profile_is_shared_and_private_before_any_sign_in(self):
+        gflow = self.home / ".local/share/gflow-cli"
+        self.assertFalse(gflow.exists())
+        _, volumes = self.launched()
+        self.assertEqual(volumes[str(gflow)], (str(gflow), False))
+        self.assertEqual(stat.S_IMODE(gflow.stat().st_mode), 0o700)
+        self.assertTrue((self.sandbox_home / ".local/share/gflow-cli").is_dir())
+
+        (gflow / "gflow.db").write_text("signed in\n")
+        self.launched()
+        self.assertEqual((gflow / "gflow.db").read_text(), "signed in\n")
+
+    def test_a_symlinked_gflow_profile_is_not_mounted(self):
+        gflow = self.home / ".local/share/gflow-cli"
+        gflow.parent.mkdir(parents=True, exist_ok=True)
+        (self.root / "elsewhere").mkdir()
+        gflow.symlink_to(self.root / "elsewhere")
+        result = self.launch()
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertIn(f"not mounting {gflow}", result.stderr)
+        self.assertNotIn(str(gflow), self.volumes()[1])
+
     def test_home_variant_reaches_basalt_only_through_its_bridge_socket(self):
         argv, _ = self.launched()
         bridge = self.root / "run/basalt-a3b-bridge"
@@ -1326,7 +1348,12 @@ require('node:module').syncBuiltinESMExports()
         self.assertFalse(any("/run/dory2" in value for value in argv))
         self.assertNotIn("nvidia.com/gpu=all", argv)
         self.assertFalse(any(value.startswith(("MODEL_ROOT=", "HF_HUB_CACHE=", "CUDA_")) for value in argv))
-        for path in (".local/share/unreal-engine", ".cache/img2char3d", ".local/share/Steam/steamapps/common"):
+        for path in (
+            ".local/share/unreal-engine",
+            ".local/share/gflow-cli",
+            ".cache/img2char3d",
+            ".local/share/Steam/steamapps/common",
+        ):
             self.assertNotIn(str(self.home / path), volumes)
         for path in ("projects", "Downloads", "orca/workspaces", ".orca/bots", ".claude/projects"):
             self.assertIn(str(self.home / path), volumes)

@@ -148,6 +148,7 @@ model_stage_dir=$runtime/local-models
 basalt_bridge_dir=$runtime/basalt-a3b-bridge
 dory_bridge_dir=$runtime/dory2
 gallery_registry=$HOME/.local/state/media-gallery
+gflow_home=$HOME/.local/share/gflow-cli
 dev_bin=${DEV_BIN:-$HOME/.local/dev-bin}
 # On disk: tmpfs is charged to the slice as shmem, which no OOM kill frees.
 tmp_root=$data/tmp
@@ -1446,6 +1447,20 @@ fi
 # Home Manager writes the image tag it installs here, so a session can tell it runs a stale image.
 mount_readonly "$HOME/.config/agent-sandbox" /run/agent-sandbox-host
 mount_readonly "$HOME/.config/last30days/.env"
+if [[ -z $work ]]; then
+  # The Google Flow profile signed in on the host. Writable: gflow's lease, its database and Chrome
+  # all write there. Made now so a later sign-in still reaches this sandbox.
+  if [[ ! -e $gflow_home && ! -L $gflow_home ]]; then
+    mkdir -p "${gflow_home%/*}"
+    mkdir -m 700 "$gflow_home"
+  fi
+  if plain_dir "$gflow_home"; then
+    sandbox_mount_point "$gflow_home"
+    mounts+=(--volume "$gflow_home:$gflow_home")
+  else
+    echo "agent-sandbox: not mounting $gflow_home: not a plain directory" >&2
+  fi
+fi
 mount_readonly "$orca_relay/data" "$orca_data"
 # Chat hands agents the files people attach or paste by their path in Orca's profile.
 for dir in agent-session-attachments native-chat-pastes; do

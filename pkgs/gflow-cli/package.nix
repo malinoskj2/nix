@@ -45,7 +45,11 @@ python3Packages.buildPythonApplication (finalAttrs: {
   };
 
   # Upstream sends 18 KB of instructions with every handshake and can't limit its tools by name.
-  patches = [ ./compact-mcp.patch ];
+  patches = [
+    ./compact-mcp.patch
+    # The agent sandboxes share the profile, and one that exits with Chrome open leaves its lock.
+    ./foreign-chrome-lock.patch
+  ];
 
   build-system = [ python3Packages.hatchling ];
   dependencies = [
@@ -95,6 +99,20 @@ python3Packages.buildPythonApplication (finalAttrs: {
   ];
 
   pythonImportsCheck = [ "gflow_cli.mcp.server" ];
+
+  passthru.tests.lease =
+    runCommand "gflow-cli-lease"
+      {
+        nativeBuildInputs = [
+          (python3Packages.python.withPackages (ps: [ (ps.toPythonModule finalAttrs.finalPackage) ]))
+        ];
+      }
+      ''
+        export HOME=$TMPDIR/home
+        mkdir -p $HOME
+        python3 -B ${./test-lease.py} -v
+        touch $out
+      '';
 
   passthru.tests.settings =
     runCommand "gflow-cli-settings" { nativeBuildInputs = [ finalAttrs.finalPackage ]; }
