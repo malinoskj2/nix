@@ -29,3 +29,41 @@ pub layer Scripted(move answers: Vec<Answer>): std.sys.Process {
     fn ignore_sigpipe() {}
     fn exit(_code: u8) {}
 }
+
+/// One request a test expects, and what the server answers.
+pub struct Exchange {
+    /// The method and address, such as `GET https://example.com/`.
+    pub request: str
+    /// Texts the headers (as `Name: value`) or the body must contain.
+    pub sends: Vec<str> = []
+    pub status: u64 = 200
+    pub headers: Vec<Header> = []
+    pub body: str = ""
+    /// The address after redirects, when it isn't the requested one.
+    pub url: str = ""
+    pub truncated: bool = false
+    pub unanswered: Option<Unanswered> = .None
+}
+
+/// Recorded answers for tests, given in order. Any other request fails and says what it was.
+pub layer Recorded(move exchanges: Vec<Exchange>): Http {
+    let next: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    fn send(request: Request) -> Response fails { Unanswered } {
+        let at = next.fetch_add(1, .SeqCst)
+        let asked = "${request.method} ${request.url}"
+        if at >= exchanges.len() { fail .Broken("unexpected request $asked") }
+        let exchange = exchanges[at]
+        if exchange.request != asked { fail .Broken("expected ${exchange.request}, not $asked") }
+        let sent = request.body.clone() ?? ""
+        for header in request.headers { sent.push("\n${header.name}: ${header.value}") }
+        for text in exchange.sends { if !sent.contains(text) { fail .Broken("$asked did not send $text") } }
+        if exchange.unanswered is .Some(reason) { fail reason.clone() }
+        Response {
+            status: exchange.status,
+            url: if exchange.url == "" { request.url.clone() } else { exchange.url.clone() },
+            headers: exchange.headers.clone(),
+            body: std.bytes.of_str(exchange.body),
+            truncated: exchange.truncated,
+        }
+    }
+}
