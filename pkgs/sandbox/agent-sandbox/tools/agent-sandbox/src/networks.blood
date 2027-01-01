@@ -1,0 +1,88 @@
+namespace launcher
+
+const NETWORK_SUFFIX: str = "-steam"
+
+/// A Steam network as `docker network ls` lists it. Launchers before the label give an empty one.
+struct Network { id: str, name: str, launcher: str }
+
+fn Launch.make_steam_network(mut launch: Launch, instance: str)
+    needs { std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let network = kit.capture([
+        "docker", "network", "create", "--driver", "bridge", "--opt", "com.docker.network.bridge.enable_icc=false",
+        "--label", "agent-sandbox.steam=$instance", "--label", launcher_label(), "$instance$NETWORK_SUFFIX",
+    ], 60)?.trim()
+    launch.made.network = network.clone()
+    launch.option(["--network", network])
+}
+
+/// A launcher killed before its cleanup leaves its network too. They can be hundreds, so they go
+/// in the background, and what is left when this launch ends goes with the next one.
+fn Launch.remove_abandoned_networks(launch: Launch, mut live: Live, instance: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    let command: Vec<str> = ["docker", "network", "rm"]
+    let count: u64 = 0
+    for network in abandoned_networks(launch.places.runtime) ?? [] {
+        // Docker refuses a second network of the same name, so a sandbox with a fixed name waits
+        // for its own.
+        if network.name == "$instance$NETWORK_SUFFIX" && holds(sandbox.argv(command[0..3], [network.id.clone()]), 60) { continue }
+        command.push(network.id.clone())
+        count += 1
+    }
+    if count == 0 { return }
+    warn("removing ${sandbox.count(count, "network")} whose launcher has exited")
+    match try sandbox.background_to(command, .Null, .Null) {
+        .Ok(child) => live.sweep.push(move child),
+        .Err(failure) => warn(failure.message),
+    }
+}
+
+fn abandoned_networks(runtime: str) -> Vec<Network> needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let found: Vec<Network> = []
+    for line in sandbox.lines([
+        "docker", "network", "ls", "--no-trunc", "--filter", "label=agent-sandbox.steam",
+        "--format", "{{.ID}} {{.Name}} {{.Label \"agent-sandbox.launcher\"}}",
+    ])? {
+        let words = std.text.split_whitespace(line)
+        if words.len() < 2 { continue }
+        let network = Network { id: words[0].clone(), name: words[1].clone(), launcher: if words.len() > 2 { words[2].clone() } else { "" } }
+        if network.is_abandoned(runtime) { found.push(network) }
+    }
+    if found.is_empty() { return found }
+    // Docker refuses to remove a network only while a container on it runs, not one still to start.
+    let used: Vec<str> = []
+    for line in sandbox.lines(["docker", "ps", "--all", "--no-trunc", "--format", "{{.Networks}}"])? {
+        append(mut used, line.split(","))
+    }
+    [network.clone() for network in found if !used.contains(network.name) && !used.contains(network.id)]
+}
+
+/// Whether the launcher that made the network has exited. It makes the network before the
+/// container, so a network without one can belong to a launch that is still starting.
+priv fn Network.is_abandoned(network: Network, runtime: str) -> bool needs { std.sys.Fs } {
+    if launcher_pid(network.launcher) is .Some(pid) { return process_identity(pid) != .Some(network.launcher.clone()) }
+    let instance = std.text.strip_suffix(network.name, NETWORK_SUFFIX) ?? ""
+    let pids = pids_in(instance)
+    if pids.is_empty() { return false }
+    pids.push((read("$runtime/agent-sandbox-display/$instance/launcher.pid") ?? "").trim())
+    for pid in pids { if is_launcher(pid) { return false } }
+    true
+}
+
+/// The numbers at the end of an instance's name that can be its launcher's PID: the last one, and
+/// the one before it in agent-sandbox-exec's `-hPID-RANDOM`.
+fn pids_in(instance: str) -> Vec<str> {
+    let parts = instance.split("-")
+    let last = parts[parts.len() - 1]
+    if parts.len() < 2 || !is_number(last) { return [] }
+    let before = std.text.strip_prefix(parts[parts.len() - 2], "h") ?? ""
+    if is_number(before) { [last.clone(), before] } else { [last.clone()] }
+}
+
+priv fn is_launcher(pid: str) -> bool needs { std.sys.Fs } {
+    if !is_number(pid) { return false }
+    let command = std.sys.Fs.read("/proc/$pid/cmdline") catch { std.sys.IoError { .. } => return false }
+    std.text.from_utf8_lossy(command.view_of()).contains("agent-sandbox")
+}

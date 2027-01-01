@@ -12,6 +12,17 @@ fn process_identity(pid: str) -> Option<str> needs { std.sys.Fs } {
     .Some("$pid:${fields[19]}")
 }
 
+/// The label that ties what this launcher makes in Docker to it.
+fn launcher_label() -> str needs { std.sys.Fs, std.sys.Process } {
+    "agent-sandbox.launcher=${process_identity("${std.sys.Process.pid()}") ?? ""}"
+}
+
+/// The PID in such a label's value, if it is one.
+fn launcher_pid(launcher: str) -> Option<str> {
+    let parts = std.text.split_once(launcher, ":") catch { std.NotFound => return .None }
+    if is_number(parts.before) && is_number(parts.after) { .Some(parts.before) } else { .None }
+}
+
 /// Removes a container. dockerd's live-restore keeps containers running while it restarts, but
 /// drops the attached client, so this waits for it to answer again. A terminal or Orca signals the
 /// whole process group, and a signal must not cut the removal short.
@@ -45,9 +56,8 @@ fn remove_abandoned_containers() needs { std.sys.Clock, std.sys.Fs, std.sys.Proc
     ])
     for line in listed.ok() ?? [] {
         let container = std.text.split_once(line, " ") catch { std.NotFound => continue }
-        let launcher = std.text.split_once(container.after, ":") catch { std.NotFound => continue }
-        if !is_number(launcher.before) || !is_number(launcher.after) { continue }
-        if process_identity(launcher.before) == .Some(container.after) { continue }
+        let .Some(pid) = launcher_pid(container.after) else { continue }
+        if process_identity(pid) == .Some(container.after) { continue }
         warn("removing container ${container.before}, whose launcher has exited")
         remove_container(container.before)
     }
@@ -76,8 +86,7 @@ fn Launch.create(mut launch: Launch, published: [str], command: [str]) -> bool
     needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
     fails { kit.Failed }
 {
-    let launcher = process_identity("${std.sys.Process.pid()}") ?? ""
-    let argv = sandbox.argv(["docker", "create", "--label", "agent-sandbox.launcher=$launcher"], launch.options)
+    let argv = sandbox.argv(["docker", "create", "--label", launcher_label()], launch.options)
     for word in published { argv.push(word.clone()) }
     argv.push(launch.image.clone())
     for word in command { argv.push(word.clone()) }

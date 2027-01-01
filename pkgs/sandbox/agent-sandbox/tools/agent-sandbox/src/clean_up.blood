@@ -17,8 +17,9 @@ fn Launch.clean_up(launch: Launch, move live: Live)
         for name in ["runner.sock", "runner.log"] { remove("$runner_folder/$name") }
         std.sys.Fs.remove(runner_folder) ?? ()
     }
-    let Live { signals, locks, runner, dev_bin, relay, forwarders } = move live
+    let Live { signals, locks, runner, dev_bin, relay, forwarders, sweep } = move live
     for child in move runner { sandbox.end(move child) }
+    for child in move sweep { sandbox.end(move child) }
     for child in move forwarders { sandbox.end(move child) }
     for child in move dev_bin { sandbox.end(move child) }
     let sockets = launch.made.dev_bin

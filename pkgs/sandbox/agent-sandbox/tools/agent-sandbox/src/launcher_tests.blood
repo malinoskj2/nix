@@ -125,6 +125,14 @@ test "a process is known by its PID and start time" {
     }
 }
 
+test "a launcher's PID is read from its label, or from the end of an older name" {
+    assert launcher_pid("12:345") == .Some("12")
+    for other in ["", "12", "12:", ":345", "x:345", "12:345x"] { assert launcher_pid(other) == .None }
+    assert pids_in("agent-sandbox-nix-4321") == ["4321"]
+    assert pids_in("agent-sandbox-sandbox-nix-h4321-77") == ["77", "4321"]
+    for fixed in ["", "77", "agent-sandbox-main", "agent-sandbox-nix-h77", "agent-sandbox-"] { assert pids_in(fixed).is_empty() }
+}
+
 test "a folder is within itself but not within its namesakes" {
     assert is_within("/a/b", "/a/b") && is_within("/a/b/c", "/a/b")
     assert !is_within("/a/bc", "/a/b") && !is_within("/a", "/a/b")

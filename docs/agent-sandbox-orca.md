@@ -1051,6 +1051,10 @@ Each container's `agent-sandbox.launcher` label names its launcher process, and
 every launch first removes containers whose launcher has exited: a Codex left
 running would keep its conversation locked, and the chat's next turn would fail
 with "Another Codex window, terminal or chat has this conversation open".
+Steam networks carry the same label, and a launch also removes, in the
+background, the unused ones whose launcher has exited. For a network older than
+the label it goes by the PIDs in the network's name and in the sandbox's
+`launcher.pid`, and leaves a name without a PID alone.
 Container badges remain a terminal integration; Chat does not receive terminal
 escape sequences.
 

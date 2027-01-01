@@ -25,14 +25,23 @@ import unittest
 HERE = Path(__file__).parent
 CLEAN = shlex.split(os.environ["AGENT_SANDBOX_CLEAN"])
 LAUNCHER = shlex.split(os.environ["AGENT_SANDBOX"])
+only_new = unittest.skipIf("agent-sandbox.sh" in os.environ["AGENT_SANDBOX"], "agent-sandbox-old stays as it was")
 
 STUBS = {
     "docker": """#!/bin/sh
 printf '%s\\n' "$1" >>"$STUB_LOG/docker"
 case "$1" in
   network)
+    if [ "$2" = ls ]; then cat "$STUB_LOG/networks" 2>/dev/null; exit 0; fi
     printf '%s\n' "$@" >>"$STUB_LOG/network"
-    if [ "$2" = create ]; then echo steam-test-network; fi ;;
+    case "$2" in
+      create) echo steam-test-network ;;
+      rm)
+        printf '%s\n' "$*" >>"$STUB_LOG/network-rm"
+        echo $$ >"$STUB_LOG/network-rm-pid"
+        if [ -n "${NETWORK_RM_BLOCKS:-}" ]; then exec sleep 300; fi
+        exit "${NETWORK_RM_STATUS:-0}" ;;
+    esac ;;
   create)
     shift
     if [ -n "${STUB_BEFORE_CREATE:-}" ]; then "$STUB_BEFORE_CREATE"; fi
@@ -44,6 +53,12 @@ case "$1" in
     echo cid ;;
   start)
     printf '%s\n' "$*" >>"$STUB_LOG/start"
+    if [ -n "${NETWORKS_REMOVED:-}" ]; then
+      for _ in $(seq 300); do
+        if [ -e "$STUB_LOG/network-rm" ]; then break; fi
+        sleep 0.1
+      done
+    fi
     if [ -n "${DISPLAY_STATE:-}" ]; then
       stat -c '%a %n' "$DISPLAY_STATE" "$DISPLAY_STATE/display" >"$STUB_LOG/display-modes"
       cp "$DISPLAY_STATE/launcher.pid" "$DISPLAY_STATE/instance" "$DISPLAY_STATE/preview-origins" "$STUB_LOG/"
@@ -51,7 +66,10 @@ case "$1" in
     if [ -n "${DOCKER_START_BLOCKS:-}" ]; then exec sleep 60; fi
     exit "${DOCKER_START_STATUS:-0}" ;;
   ps)
-    case "$*" in *label=agent-sandbox.launcher*) cat "$STUB_LOG/containers" 2>/dev/null ;; esac ;;
+    case "$*" in
+      *label=agent-sandbox.launcher*) cat "$STUB_LOG/containers" 2>/dev/null ;;
+      *.Networks*) cat "$STUB_LOG/used-networks" 2>/dev/null ;;
+    esac ;;
   rm)
     printf '%s\n' "$3" >>"$STUB_LOG/rm-attempts"
     if [ -s "$STUB_LOG/dockerd-down" ]; then
@@ -2469,6 +2487,104 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
                 calls = (self.log / "docker").read_text().split()
                 self.assertEqual(calls[: calls.index("create")].count("rm"), 2)
                 self.assertRegex(argv[argv.index("--label") + 1], r"^agent-sandbox\.launcher=[0-9]+:[0-9]+$")
+
+    def exited(self):
+        process = subprocess.Popen(["sleep", "60"])
+        identity = self.process_identity(process.pid)
+        process.kill()
+        process.wait()
+        return identity
+
+    def running(self, *command):
+        process = subprocess.Popen(command)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process.pid
+
+    def removed_networks(self):
+        log = self.log / "network-rm"
+        lines = log.read_text().splitlines() if log.exists() else []
+        return [network for line in lines for network in line.split()[2:] if network != "steam-test-network"]
+
+    @only_new
+    def test_a_launch_removes_only_unused_networks_whose_launcher_has_exited(self):
+        gone = self.exited()
+        dead = gone.split(":")[0]
+        live = self.process_identity(os.getpid())
+        pid, start = live.split(":")
+        old_launcher = self.running(sys.executable, "-c", "import time; time.sleep(600)", "agent-sandbox")
+        other = self.running("sleep", "600")
+        fixed = self.root / "run/agent-sandbox-display/agent-sandbox-game-2"
+        fixed.mkdir(parents=True)
+        (fixed / "launcher.pid").write_text(f"{old_launcher}\n")
+        networks = {
+            "killed": f"agent-sandbox-a-h1-2-steam {gone}",
+            "killed-with-a-fixed-name": f"agent-sandbox-main-steam {gone}",
+            "reused-pid": f"agent-sandbox-b-h1-2-steam {pid}:{int(start) + 1}",
+            "still-starting": f"agent-sandbox-c-h{dead}-{dead}-steam {live}",
+            "used-by-name": f"agent-sandbox-used-h1-2-steam {gone}",
+            "used-by-id": f"agent-sandbox-d-h1-2-steam {gone}",
+            "old": f"agent-sandbox-e-{dead}-steam ",
+            "old-from-exec": f"agent-sandbox-f-h{dead}-{dead}-steam ",
+            "old-reused-pid": f"agent-sandbox-g-{other}-steam ",
+            "old-still-starting": f"agent-sandbox-h-{old_launcher}-steam ",
+            "old-still-starting-from-exec": f"agent-sandbox-i-h{old_launcher}-{dead}-steam ",
+            "old-still-starting-with-a-fixed-name": "agent-sandbox-game-2-steam ",
+            "old-with-a-fixed-name": "agent-sandbox-main-old-steam ",
+        }
+        (self.log / "networks").write_text("".join(f"{key} {value}\n" for key, value in networks.items()))
+        (self.log / "used-networks").write_text("bridge\nbridge,agent-sandbox-used-h1-2-steam\n\nused-by-id\n")
+        isolated = self.root / "orca-participation-networks"
+        isolated.mkdir()
+        for args, cwd in (((), None), (("--participation", "--codex", "exec"), isolated)):
+            with self.subTest(args=args):
+                (self.log / "network-rm").unlink(missing_ok=True)
+                self.launched(*args, cwd=cwd, env={"NETWORKS_REMOVED": "1"})
+                self.assertEqual(
+                    self.removed_networks(),
+                    ["killed", "killed-with-a-fixed-name", "reused-pid", "old", "old-from-exec", "old-reused-pid"],
+                )
+
+    @only_new
+    def test_a_launchs_own_network_names_its_launcher(self):
+        self.launched()
+        words = (self.log / "network").read_text().splitlines()
+        labels = [value for flag, value in zip(words, words[1:]) if flag == "--label"]
+        self.assertRegex(labels[0], r"^agent-sandbox\.steam=agent-sandbox-")
+        self.assertRegex(labels[1], r"^agent-sandbox\.launcher=[0-9]+:[0-9]+$")
+        created = (self.log / "create").read_text().splitlines()
+        self.assertEqual(labels[1], created[created.index("--label") + 1])
+
+    @only_new
+    def test_removing_hundreds_of_networks_neither_delays_nor_fails_a_launch(self):
+        gone = self.exited()
+        names = [f"network-{number}" for number in range(270)]
+        (self.log / "networks").write_text(
+            "".join(f"{name} agent-sandbox-{name}-h1-2-steam {gone}\n" for name in names)
+        )
+        for env in ({"NETWORK_RM_STATUS": "1"}, {"NETWORK_RM_BLOCKS": "1"}):
+            with self.subTest(env=env):
+                (self.log / "network-rm").unlink(missing_ok=True)
+                # The launch's own network goes at the end, so only the sweep may block here.
+                result = self.launch(
+                    "--participation",
+                    "--codex",
+                    "exec",
+                    cwd=self.empty,
+                    env={**env, "NETWORKS_REMOVED": "1", "DOCKER_START_STATUS": "7"},
+                )
+                self.assertEqual(result.returncode, 7, result.stderr)
+                self.assertEqual((self.log / "network-rm").read_text().splitlines(), [f"network rm {' '.join(names)}"])
+                self.assertIn("removing 270 networks", result.stderr)
+                self.assertFalse(Path("/proc", (self.log / "network-rm-pid").read_text().strip()).exists())
+
+    @only_new
+    def test_a_fixed_name_is_free_again_before_its_network_is_made(self):
+        name = "agent-sandbox-main"
+        (self.log / "networks").write_text(f"left-behind {name}-steam {self.exited()}\n")
+        self.launched(env={"AGENT_SANDBOX_NAME": name})
+        words = (self.log / "network").read_text().split()
+        self.assertLess(words.index("left-behind"), words.index("create"))
 
 
 if __name__ == "__main__":

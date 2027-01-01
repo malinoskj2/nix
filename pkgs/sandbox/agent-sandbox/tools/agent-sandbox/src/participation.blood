@@ -45,6 +45,7 @@ fn Launch.participate(mut launch: Launch, mut live: Live, rest: [str]) -> u8
     let words: Vec<str> = []
     launch.register("127.0.0.1", [], mut words)?
     remove_abandoned_containers()
+    launch.remove_abandoned_networks(mut live, instance)
     live.look()?
     if !launch.create(words, launch.program(rest))? { fail kit.failed("could not create the sandbox container") }
     launch.run_container(live)?

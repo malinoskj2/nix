@@ -11,10 +11,11 @@ struct Live {
     dev_bin: Vec<std.sys.IoChild>
     relay: Vec<std.sys.IoChild>
     forwarders: Vec<std.sys.IoChild>
+    sweep: Vec<std.sys.IoChild>
 }
 
 fn Live.open() -> Live needs { std.sys.Fs, std.sys.Signals } fails { kit.Failed } {
-    Live { signals: sandbox.watch_signals()?, locks: [], runner: [], dev_bin: [], relay: [], forwarders: [] }
+    Live { signals: sandbox.watch_signals()?, locks: [], runner: [], dev_bin: [], relay: [], forwarders: [], sweep: [] }
 }
 
 /// Stops the launch if a signal asked for that.

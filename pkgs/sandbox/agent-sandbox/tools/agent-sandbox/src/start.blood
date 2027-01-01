@@ -56,6 +56,7 @@ fn Launch.start(mut launch: Launch, mut live: Live, rest: [str]) -> u8
         }
     }
     remove_abandoned_containers()
+    launch.remove_abandoned_networks(mut live, instance)
     let copies = launch.model_copies()?
     launch.make_points()?
     // The one Codex app-server every sandbox's codex-image shares; a host without the unit has none.
@@ -200,15 +201,6 @@ priv fn Launch.make_runtime_folders(mut launch: Launch, instance: str)
     write("$display/launcher.pid", "${std.sys.Process.pid()}\n")?
     let token = std.sys.Random.bytes(16) catch { std.os.Errno { .. } => fail kit.failed("cannot read random bytes") }
     write("$display/instance", std.text.to_hex(token))?
-}
-
-priv fn Launch.make_steam_network(mut launch: Launch, instance: str) needs { std.sys.Process } fails { kit.Failed } {
-    let network = kit.capture([
-        "docker", "network", "create", "--driver", "bridge", "--opt", "com.docker.network.bridge.enable_icc=false",
-        "--label", "agent-sandbox.steam=$instance", "$instance-steam",
-    ], 60)?.trim()
-    launch.made.network = network.clone()
-    launch.option(["--network", network])
 }
 
 /// Creates the container. Port selection is serialized with it across concurrent launches: a
