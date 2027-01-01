@@ -248,7 +248,7 @@ export class Store {
   }
 
   capReached(): boolean {
-    return this.unitsToday() >= this.config.unitsPerDay;
+    return this.config.unitsPerDay !== null && this.unitsToday() >= this.config.unitsPerDay;
   }
 
   has(sha256: string): boolean {

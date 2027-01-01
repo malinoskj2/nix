@@ -16,11 +16,14 @@ const MAX_LOGIN = 64 * 1024;
 export class ColabError extends Error {
   readonly reason: string | undefined;
   readonly status: number | undefined;
+  // Google answered a request for a machine with no, as opposed to a request that went wrong.
+  readonly denied: boolean;
 
-  constructor(message: string, { reason, status }: { reason?: string | undefined; status?: number | undefined } = {}) {
+  constructor(message: string, { reason, status, denied = false }: { reason?: string | undefined; status?: number | undefined; denied?: boolean } = {}) {
     super(message);
     this.reason = reason;
     this.status = status;
+    this.denied = denied;
   }
 }
 
@@ -48,7 +51,7 @@ function refused(what: string, value: unknown, status?: number): ColabError {
   const details = Array.isArray(error["details"]) ? error["details"].map(object) : [];
   const reason = string(details.find((detail) => typeof detail["reason"] === "string")?.["reason"]) || string(error["status"])
     || (typeof error["code"] === "number" ? `CODE_${error["code"]}` : undefined);
-  return new ColabError(clip(`${what}: ${reason ?? status ?? ""} ${string(error["message"])}`.trim()), { reason, status });
+  return new ColabError(clip(`${what}: ${reason ?? status ?? ""} ${string(error["message"])}`.trim()), { reason, status, denied: status === undefined });
 }
 
 function answer(body: Buffer): JsonObject | undefined {

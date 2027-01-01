@@ -55,7 +55,8 @@ colab-job run --gpu L4 --limit 20 \
   contents are all equal use the same machine one after another. Any difference
   deletes the machine first and starts a clean one.
 - **GPUs.** It tries the job's GPUs in their order and starts over every minute. After 30 minutes
-  without one, that job fails. While the account has a machine open that isn't the
+  without one, that job fails. When the account is out of compute units, the job fails at once with
+  `NO_UNITS`. Nothing ever buys units. While the account has a machine open that isn't the
   broker's, such as one in jesse's browser, the queue waits.
 - **Time limits.** The machine stops a job at its limit and kills everything it started, then
   the next job runs. If it doesn't, the broker deletes the machine five minutes later.
@@ -69,13 +70,13 @@ colab-job run --gpu L4 --limit 20 \
 - **Connection.** Colab ends machines without an active notebook or connection. From setup until
   the machine is deleted, the broker keeps one connection to the notebook cell that runs that program, and opens it again
   when it drops or the broker restarts. The program says what it is doing on each change and every 30 seconds.
-- **Units.** `unitsPerDay` (15) covers a UTC day and counts whole machines, setup and idle time
-  included, at the rate Google reports or else the one in `agentBroker.colab.gpus`. Once it is reached, new
-  jobs are refused and queued ones wait for the next day. A job that is already running
-  may go past it, by at most its own time limit.
+- **Units.** The broker counts the units of each UTC day for whole machines, setup and idle time
+  included, at the rate Google reports or else the one in `agentBroker.colab.gpus`. `colab-job status` shows them.
+  There is no daily limit unless `unitsPerDay` sets one. Once that is reached, new jobs are refused and
+  queued ones wait for the next day. A job that is already running may go past it, by at most its own time limit.
 - **Ledger.** `/var/lib/agent-broker-colab/ledger.jsonl` has a line for each job that got a machine
   and for each machine, with times, units and the caller. A job's units cover its own
-  time, so the machines' lines add up to more. It is for reading; the cap uses the saved state.
+  time, so the machines' lines add up to more. It is for reading; the day's count uses the saved state.
 - **Room.** Results stay 7 days (`resultDays`), or less when they pass 20 GiB together (`maxResultGiB`), oldest first.
   Code, inputs and large files have 10 GiB (`maxFileGiB`), and go 7 days after their last use or earlier when room is needed.
 

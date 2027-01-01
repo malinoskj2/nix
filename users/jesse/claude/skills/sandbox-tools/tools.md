@@ -18,7 +18,7 @@ For repeated Node checks in a trusted checkout, use `NODE_COMPILE_CACHE="$XDG_RU
 
 `codex --cloud` (or `sandbox codex --cloud` on the host) opens the session on Codex Cloud, as upstream's flag does, and also enables `tui_multi_backend`, so the TUI's Cloud backend (Ctrl-X B, then Ctrl-X E) lists ChatGPT Work cloud environments; that feature is off otherwise. For that backend without opening the session on Codex Cloud, run `codex --enable tui_multi_backend`.
 
-`colab-job` runs a job on a rented Colab GPU machine (L4, G4 or A100) through the host's Colab broker, which holds the Google sign-in, the only queue and the daily compute-unit cap, and starts and deletes the machine. `colab-job --help` has the options, and `colab-job status` shows the machine, queue and units. Jobs cost the user compute units, so test the code locally first. If it says that there is no sign-in or no broker, tell the human.
+`colab-job` runs a job on a rented Colab GPU machine (L4, G4 or A100) through the host's Colab broker, which holds the Google sign-in and the only queue, and starts and deletes the machine. `colab-job --help` has the options, and `colab-job status` shows the machine, queue and units. Jobs cost the user compute units, so test the code locally first. If it says that there is no sign-in or no broker, tell the human.
 
 `tiktok-search` collects TikTok video links and metadata through Chromium, with
 local date and popularity filters. It runs only when invoked; use the

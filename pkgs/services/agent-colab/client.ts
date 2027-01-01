@@ -284,7 +284,8 @@ function code(job: JsonObject): number {
 
 function overview(reply: JsonObject): string {
   const [machine, today, problem, balance] = [reply["machine"], object(reply["today"]), object(reply["problem"]), object(reply["balance"])];
-  const lines = [`${String(today["units"])} of ${String(today["cap"])} compute units used today${typeof balance["units"] === "number" ? `, ${balance["units"]} left on the account` : ""}`];
+  const cap = typeof today["cap"] === "number" ? ` of ${today["cap"]}` : "";
+  const lines = [`${String(today["units"])}${cap} compute units used today${typeof balance["units"] === "number" ? `, ${balance["units"]} left on the account` : ""}`];
   if (isObject(machine)) lines.push(`machine ${string(machine["id"])}: ${string(machine["gpu"])}, ${string(machine["state"])} since ${string(machine["opened"])}, ${String(machine["hourly"])} units an hour, ${String(machine["jobs"])} jobs`);
   else lines.push("no machine is running");
   if (reply["signedIn"] !== true) lines.push("NO SIGN-IN: ask Jesse to run colab whoami on the desktop");
