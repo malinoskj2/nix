@@ -51,8 +51,7 @@ in
       };
     };
 
-    # Wipes the shared sandbox home except logins, Steam and the kept caches, at
-    # most weekly and only while no sandbox runs.
+    # Clean at most weekly and only while no sandbox runs.
     systemd.user.services.agent-sandbox-clean = {
       Unit.Description = "Clean the agent sandbox home";
       Service = {

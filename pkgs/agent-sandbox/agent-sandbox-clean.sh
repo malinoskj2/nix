@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 
-# Logins, Steam (its client, logins, Proton prefixes and saves), sccache, the
+# Logins, arXiv watches, Steam (its client, logins, Proton prefixes and saves), sccache, the
 # Unreal, s&box and NVIDIA shader caches and the package managers' download caches survive;
 # everything else in the shared sandbox home goes, unpacked sources and
 # downloaded executables included.
@@ -11,6 +11,7 @@ keep=(
   .gemini/oauth_creds.json
   .gemini/antigravity-cli/antigravity-oauth-token
   .local/share/opencode/auth.json
+  .local/share/arxiv-mcp-server/papers/watched_topics.json
   .zcode/cli/config.json
   .ssh
   .orca-relay

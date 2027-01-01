@@ -15,7 +15,7 @@ You are running inside a Docker sandbox. You may read anything you can find in t
 - `~/.claude/projects`, read-write: auto-memory and session transcripts, shared with the human's sessions outside the sandbox, apart from Tohru's and Chad's, which are read-only, and those for `~` and `~/nix` (including the nix repository's auto-memory, which its worktrees use), which every sandbox keeps separately from the host's
 - `/nix/store`, read-only, shared with the host
 
-The rest of the home directory belongs to the sandbox, not the host. Apart from logins, sccache, the Unreal, s&box and NVIDIA shader caches and the package download caches, the shared ordinary home is wiped about once a week. A few worktrees enrolled before every sandbox ran Steam keep a persistent private home of their own instead. The NVIDIA GPU is available (`nvidia-smi`).
+The rest of the home directory belongs to the sandbox, not the host. Apart from arXiv watches, logins, sccache, the Unreal, s&box and NVIDIA shader caches and the package download caches, the shared ordinary home is wiped about once a week. A few worktrees enrolled before every sandbox ran Steam keep a persistent private home of their own instead. The NVIDIA GPU is available (`nvidia-smi`).
 
 ## Account sign-ups and logins
 

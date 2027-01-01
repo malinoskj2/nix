@@ -1018,6 +1018,7 @@ exit 1
         (old / "upload").write_text("old data\n")
         old.chmod(0o555)
         kept = [
+            ".local/share/arxiv-mcp-server/papers/watched_topics.json",
             ".cargo/registry/cache/index/serde.crate",
             ".cargo/git/db/repo/HEAD",
             ".npm/_cacache/index-v5/entry",
@@ -1027,6 +1028,7 @@ exit 1
             ".cache/nvidia/GLCache/entry.bin",
         ]
         discarded = [
+            ".local/share/arxiv-mcp-server/papers/example.pdf",
             ".cargo/registry/src/index/serde/lib.rs",
             ".cargo/registry/index/entry",
             ".cargo/git/checkouts/repo/lib.rs",

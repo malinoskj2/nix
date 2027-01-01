@@ -127,7 +127,7 @@ container's writable layer, its `/tmp` and any Docker volumes are discarded
 when it stops.
 
 The persistent home doesn't keep everything. `agent-sandbox-clean` deletes it
-all except the agent and Steam logins, `.ssh`, `.orca-relay`, Steam's own
+all except arXiv watches, the agent and Steam logins, `.ssh`, `.orca-relay`, Steam's own
 directory, sccache, the Unreal, s&box (`~/.cache/sbox`) and NVIDIA (`~/.cache/nvidia`)
 shader caches and the package managers' download
 caches (Cargo's `registry/cache` and `git/db`, npm's `_cacache` and pnpm's
