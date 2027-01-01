@@ -32,8 +32,10 @@ only when untracked files would block removal. Processes are checked during
 --dry-run, before moving the checkout and again in quarantine.
 The process scan skips and counts unreadable processes with other
 UIDs. For the caller's UID, permission errors block closeout unless the
-process clearly predates the worktree or is an isolated passt/pasta network
-helper with no checkout file options. --skip-idle-check is accepted for
+process clearly predates the worktree, is an isolated passt/pasta network
+helper with no checkout file options, or is one of the three processes a
+login starts: the caller's systemd user manager, its (sd-pam) helper and
+ssh-agent in ssh-agent.service. --skip-idle-check is accepted for
 compatibility and no longer bypasses the safety checks.
 --allow-uninspectable skips unreadable entries for the caller's UID even
 when a process may still hold checkout files. Unreadable same-user
