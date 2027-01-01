@@ -181,6 +181,12 @@ The secrets are locked whenever the unwrapped host key isn't in memory:
 - **From an SSH session or a console that's already logged in**,
   `secret unlock` asks for the password and does the same.
 
+`secrets-install` does the deploying. If it ever leaves secrets undeployed that the
+file holds, `journalctl -u sops-install-secrets` says why, and
+`secrets.installer = "bash";` in the host's configuration puts back the Bash version
+it replaced. Starting the previous generation from the boot menu also does, without
+needing a secret.
+
 When you change jesse's password with `passwd`, a hook rewraps the key with
 the new password, as long as the secrets are unlocked at the time and the new
 password is confirmed in `/etc/shadow`; a change the shadow file refused

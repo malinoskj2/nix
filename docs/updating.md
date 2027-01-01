@@ -252,9 +252,12 @@ with `nix flake update`. [Secrets](secrets.md) depend on its
 `system.build.sops-nix-manifest` and the manifest's JSON fields:
 `hosts/common/optional/secret-store.nix` gives the unit an `ExecCondition`, so
 a missing file or key withdraws everything instead of failing the switch, and
-replaces its `ExecStart` with a wrapper that deploys only the secrets present
-in the file. After an update, build `checks.x86_64-linux.secrets-eval` to verify
-that invalid secret declarations fail evaluation.
+replaces its `ExecStart` with `secrets-install`
+(`pkgs/services/secrets-install`), which deploys only the secrets present in the
+file. After an update, build `checks.x86_64-linux.secrets-eval` to verify that
+invalid secret declarations fail evaluation, and
+`checks.x86_64-linux.secrets-install-parity`, which runs `secrets-install` and its
+Bash predecessor on the same stores.
 
 ## Inputs pinned to a commit
 

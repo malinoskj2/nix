@@ -258,6 +258,10 @@
             basalt-a3b-media = self'.packages.basalt-a3b.tests.media;
             dory2 = self'.packages.dory2.tests.bridge;
             secrets-eval = import ../hosts/common/optional/secret-store-eval-test.nix { inherit inputs pkgs; };
+            secrets-install = self'.packages.secrets-install.tests.unit;
+            secrets-install-parity = import ../hosts/common/optional/secret-store-install-test.nix {
+              inherit pkgs;
+            };
             gflow-cli = self'.packages.gflow-cli.tests.settings;
             gflow-cli-lease = self'.packages.gflow-cli.tests.lease;
             soulseek-rs = self'.packages.soulseek-rs.tests.watchdog;

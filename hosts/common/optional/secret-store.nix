@@ -88,121 +88,13 @@ let
     )
   );
 
-  withdrawLib = ''
-    manifest=${manifest}
-    file=${lib.escapeShellArg cfg.file}
-
-    # Deletes the named secrets from every sops-nix generation and stops their consumers.
-    withdraw() {
-      local names name unit
-      names=$(printf '%s\n' "$@" | jq -R . | jq -cs .)
-      while read -r unit; do
-        # --no-block: consumers are ordered after this unit, whose job is still running.
-        systemctl stop --no-block "$unit" || true
-      done < <(jq -r --argjson names "$names" \
-        '[.secrets[] | select(.name as $n | $names | index($n)) | .restartUnits[]] | unique[]' "$manifest")
-      for name in "$@"; do
-        rm -f -- /run/secrets.d/*/"$name"
-      done
-    }
-
-    withdraw_app_env() {
-      rm -rf -- /run/secrets.d/*/app-env
-    }
-
-    # Empties the agent mirror, but keeps the directory each sandbox mounts.
-    withdraw_agents() {
-      ${lib.optionalString (cfg.agents.owner != null) ''
-        if [[ -d ${agentsDir} && ! -L ${agentsDir} ]]; then
-          find ${agentsDir} -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +
-        fi
-      ''}
-      :
-    }
-
-    store_names() {
-      jq -r --arg file "$file" '.secrets[] | select(.sopsFile == $file) | .name' "$manifest"
-    }
-  '';
-
-  # A missing key or file withdraws every secret and skips deployment, instead of failing the switch.
-  storeReady = pkgs.writeShellApplication {
-    name = "secrets-ready";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.findutils
-      pkgs.jq
-      config.systemd.package
-    ];
-    text = ''
-      ${withdrawLib}
-      key=${lib.escapeShellArg cfg.keyFile}
-      problem=
-      [[ -s $key ]] || problem="no decryption key at $key"
-      [[ -s $file ]] || problem="no encrypted file at $file"
-      if [[ -n $problem ]]; then
-        echo "secrets: $problem; every secret is withdrawn and its consumers stopped" >&2
-        mapfile -t names < <(store_names)
-        withdraw "''${names[@]}"
-        withdraw_app_env
-        withdraw_agents
-        exit 1
-      fi
-    '';
-  };
-
-  # sops keeps key names in plaintext, so this finds the declared secrets missing
-  # from the file without decrypting it, and deploys the rest.
-  install = pkgs.writeShellApplication {
-    name = "secrets-install";
-    runtimeInputs = [
-      pkgs.coreutils
-      pkgs.findutils
-      pkgs.jq
-      pkgs.sops
-      pkgs.yq-go
-      config.systemd.package
-    ];
-    text = ''
-      ${withdrawLib}
-      owner=${lib.escapeShellArg (if cfg.appEnv.owner == null then "" else cfg.appEnv.owner)}
-      present=$(yq -o json 'keys' "$file")
-      entries='[]'
-      if [[ -n $owner ]] && jq -e 'index("app-env")' <<<"$present" >/dev/null; then
-        # The registry only lists app profiles, so this decrypts no value.
-        registry=$(SOPS_AGE_KEY_FILE=${lib.escapeShellArg cfg.keyFile} sops decrypt --extract '["app-env"]' "$file") ||
-          { echo "secrets: couldn't decrypt the app env registry; no app env variables are deployed" >&2; registry='[]'; }
-        classified=$(jq -c -L ${pkgs.secret.jqLib} --argjson registry "$registry" --slurpfile manifest "$manifest" \
-          'include "app-env"; [app_env(.; $registry; [$manifest[0].secrets[] | .key, .name])]' <<<"$present")
-        jq -r '.[] | select(.skip) | "secrets: \(.name) is not deployed as an app env variable: \(.skip)"' <<<"$classified" >&2
-        entries=$(jq -c --arg file "$file" --arg owner "$owner" '[.[] | select(.skip | not)
-          | ("app-env/\(.app)/\(.profile)/\(.var)") as $name
-          | {name: $name, key: .name, path: "/run/secrets/\($name)", owner: $owner, uid: 0, group: "root", gid: 0,
-             mode: "0400", format: "yaml", sopsFile: $file, sopsFileHash: "", restartUnits: [], reloadUnits: [],
-             neededForUsers: false}]' <<<"$classified")
-      fi
-      mapfile -t missing < <(jq -r --arg file "$file" --argjson present "$present" \
-        '.secrets[] | select(.sopsFile == $file and (.key as $k | $present | index($k) | not)) | .name' "$manifest")
-      if ((''${#missing[@]})); then
-        echo "secrets: $file lacks ''${missing[*]}; only they stay undeployed, and their consumers stopped" >&2
-        withdraw "''${missing[@]}"
-      fi
-      dir=$(mktemp -d /run/secrets-manifest.XXXXXX)
-      trap 'rm -rf "$dir"' EXIT
-      jq --arg file "$file" --argjson present "$present" --argjson entries "$entries" \
-        '.secrets |= map(select(.sopsFile != $file or (.key as $k | $present | index($k)))) + $entries' \
-        "$manifest" >"$dir/manifest.json"
-      ${config.sops.package}/bin/sops-install-secrets "$dir/manifest.json"
-      current=$(readlink -f /run/secrets)
-      # Earlier generations would keep variables removed since.
-      for generation in /run/secrets.d/*; do
-        [[ $generation == "$current" ]] || rm -rf -- "$generation/app-env"
-      done
-      # sops-install-secrets makes parent directories root:keys 0751, which the owner can't list.
-      if [[ -d $current/app-env ]]; then
-        find "$current/app-env" -mindepth 2 -maxdepth 2 -type d -exec chown "$owner:root" {} + -exec chmod 0500 {} +
-      fi
-    '';
+  installers = import ./secret-store-install.nix {
+    inherit lib manifest pkgs;
+    inherit (cfg) file keyFile;
+    appEnvOwner = cfg.appEnv.owner;
+    agentsDir = if cfg.agents.owner == null then null else agentsDir;
+    sopsInstallSecrets = "${config.sops.package}/bin/sops-install-secrets";
+    systemd = config.systemd.package;
   };
 
   hostSecretType = lib.types.submodule (
@@ -256,6 +148,14 @@ in
       default = if cfg.unlock.enable then "/run/secrets-key/key.txt" else "/var/lib/sops-nix/key.txt";
       defaultText = lib.literalMD "on a ramfs while unlocked, or `/var/lib/sops-nix/key.txt` without `unlock`";
       description = "The host's root-only age identity.";
+    };
+    installer = lib.mkOption {
+      type = lib.types.enum [
+        "blood"
+        "bash"
+      ];
+      default = "blood";
+      description = "Program that deploys the secrets. `bash` is the way back to the previous one.";
     };
     unlock = {
       enable = lib.mkEnableOption "keeping the host key wrapped with a user's login password, unwrapped at login";
@@ -429,8 +329,8 @@ in
       systemd.services.sops-install-secrets = {
         path = [ config.systemd.package ];
         serviceConfig = {
-          ExecCondition = lib.getExe storeReady;
-          ExecStart = lib.mkForce [ (lib.getExe install) ];
+          ExecCondition = installers.${cfg.installer}.ready;
+          ExecStart = lib.mkForce [ installers.${cfg.installer}.install ];
         };
         # secret apply restarts it on demand.
         unitConfig.StartLimitIntervalSec = 0;

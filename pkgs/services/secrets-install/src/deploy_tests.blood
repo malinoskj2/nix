@@ -1,0 +1,59 @@
+namespace deploy
+
+const FILE: str = "/var/lib/secrets/secrets.yaml"
+const MANIFEST: str = r#"{"keep":1,"secrets":[
+    {"name":"a","key":"a","sopsFile":"/var/lib/secrets/secrets.yaml","restartUnits":["x.service","y.service"],"uid":0},
+    {"name":"b","key":"b-key","sopsFile":"/var/lib/secrets/secrets.yaml","restartUnits":["x.service"],"uid":1},
+    {"name":"c","key":"c","sopsFile":"/elsewhere","restartUnits":[],"uid":2}
+],"logging":{"on":true}}"#
+
+priv fn config(owner: Option<str>) -> Config {
+    Config {
+        manifest: "/manifest", file: FILE.clone(), key_file: "/key", installer: "install", app_env_lib: "/lib",
+        app_env_owner: owner.clone(), agents_dir: .Some("/run/secrets-agents"),
+    }
+}
+
+test "only secrets in the file are deployed, and the rest of the manifest is kept" {
+    let variables = [Variable { name: "app-dev-key", skip: .None, app: .Some("app"), profile: .Some("dev"), var: .Some("KEY") }]
+    let whole = std.json.Value.parse(deployable(config(.Some("jesse")), MANIFEST, ["b-key"], variables)?)?
+    assert whole.get("keep")?.as_u64() == .Some(1)
+    assert whole.get("logging")?.encode() == "{\"on\":true}"
+    let secrets = whole.get("secrets")?
+    assert secrets.len() == 3
+    assert secrets.at(0)?.get("uid")?.as_u64() == .Some(1)
+    assert secrets.at(1)?.get("name")?.as_str() == .Some("c")
+    let variable = secrets.at(2)?
+    assert variable.get("path")?.as_str() == .Some("/run/secrets/app-env/app/dev/KEY")
+    assert variable.get("owner")?.as_str() == .Some("jesse")
+    assert variable.get("mode")?.as_str() == .Some("0400")
+}
+
+test "a missing key withdraws every secret of the file and empties the mirror" {
+    provide {
+        std.sys.MemFs,
+        std.sys.Stdio.Capture,
+        kit.Scripted([
+            .{ command: "systemctl stop --no-block x.service", code: 5, stderr: "not loaded" },
+            .{ command: "systemctl stop --no-block y.service" },
+            .{ command: "rm -f -- /run/secrets.d/1/a /run/secrets.d/1/b" },
+            .{ command: "rm -rf -- /run/secrets.d/1/app-env" },
+            .{ command: "rm -rf -- /run/secrets-agents/token" },
+        ]),
+    } {
+        for folder in ["/run/secrets.d/1", "/run/secrets-agents", "/var/lib/secrets"] { std.sys.Fs.make_dir_all(folder)? }
+        std.sys.write_text(FILE, "x")?
+        std.sys.write_text("/run/secrets-agents/token", "x")?
+        let refused = try check(config(.None), decoded<Manifest>("m", MANIFEST)?)
+        assert refused is .Err(problem) && problem.message.starts_with("no decryption key at /key; every secret is withdrawn")
+        std.sys.write_text("/key", "k")?
+        check(config(.None), decoded<Manifest>("m", MANIFEST)?)?
+    }
+}
+
+test "the generation in use keeps its app env variables" {
+    provide { std.sys.MemFs, kit.Scripted([.{ command: "rm -rf -- /run/secrets.d/1/app-env" }]) } {
+        for folder in ["/run/secrets.d/1", "/run/secrets.d/2"] { std.sys.Fs.make_dir_all(folder)? }
+        withdraw_app_env(.Some("/run/secrets.d/2"))?
+    }
+}

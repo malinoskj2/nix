@@ -148,6 +148,7 @@
           "agent-fal"
           "agent-colab"
           "secret"
+          "secrets-install"
           "ai-usage"
           "amd-co"
           "antigravity-cli"

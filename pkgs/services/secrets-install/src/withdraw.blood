@@ -1,0 +1,65 @@
+namespace deploy
+
+const GENERATIONS: str = "/run/secrets.d"
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Secret { name: str, key: str, sops_file: str, restart_units: Vec<str> = [] }
+
+@derive(std.Json)
+pub struct Manifest { secrets: Vec<Secret> }
+
+fn Manifest.in_file(manifest: Manifest, file: str) -> Vec<Secret> {
+    [s.clone() for s in manifest.secrets if s.sops_file == file]
+}
+
+/// Deletes the secrets from every sops-nix generation and stops their consumers.
+fn withdraw(secrets: [Secret]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let stopped: Vec<str> = []
+    for secret in secrets {
+        for unit in secret.restart_units {
+            if stopped.contains(unit) { continue }
+            stopped.push(unit.clone())
+            // Consumers are ordered after this unit, whose job is still running.
+            if (try kit.capture(["systemctl", "stop", "--no-block", unit.clone()], 60)) is .Err(problem) {
+                std.sys.Stdio.eprintln("secrets-install: ${problem.message}")
+            }
+        }
+    }
+    let files: Vec<str> = []
+    for generation in generations()? { for secret in secrets { files.push("$generation/${secret.name}") } }
+    remove("-f", files)?
+}
+
+/// Deletes the app env variables of every generation but `kept`.
+fn withdraw_app_env(kept: Option<str>) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let folders: Vec<str> = []
+    for generation in generations()? { if kept != .Some(generation.clone()) { folders.push("$generation/app-env") } }
+    remove("-rf", folders)?
+}
+
+/// Empties the agent mirror, but keeps the directory each sandbox mounts.
+fn empty_mirror(dir: str) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let found = std.sys.Fs.lstat(dir) ?? return
+    if found.kind != .Dir { return }
+    remove("-rf", ["$dir/$name" for name in names_in(dir)?])?
+}
+
+fn generations() -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {
+    if !(std.sys.Fs.exists(GENERATIONS) ?? true) { return [] }
+    ["$GENERATIONS/$name" for name in names_in(GENERATIONS)? if !name.starts_with(".")]
+}
+
+priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {
+    let entries = std.sys.Fs.list(dir) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot list $dir: ${kind.message()}"),
+    }
+    [entry.name.clone() for entry in entries]
+}
+
+priv fn remove(how: str, paths: [str]) needs { std.sys.Process } fails { kit.Failed } {
+    if paths.is_empty() { return }
+    let argv: Vec<str> = ["rm", how.clone(), "--"]
+    for path in paths { argv.push(path.clone()) }
+    let _ = kit.capture(argv, 120)?
+}
