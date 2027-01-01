@@ -1,0 +1,23 @@
+namespace stop.tests
+
+test "a sandbox that is also a runner stack counts once" {
+    let list = "docker ps -a --no-trunc --filter"
+    let format = "--format {{.ID}} {{.Names}}"
+    provide { kit.Scripted([
+        .{ command: "$list name=^agent-sandbox- $format", stdout: "a1 agent-sandbox-one\nb2 agent-sandbox-two\n" },
+        .{ command: "$list label=agent-sandbox.runner.owner $format", stdout: "b2 agent-sandbox-two\nc3 stack-web-1\n" },
+    ]) } {
+        assert [c.name.clone() for c in stop.containers()?] == ["agent-sandbox-one", "agent-sandbox-two", "stack-web-1"]
+    }
+}
+
+test "a unit that won't stop is named" {
+    provide { kit.Scripted([
+        .{ command: "systemctl --user list-units --all --plain --no-legend agent-sandbox@*", stdout: "agent-sandbox@a.service loaded active running A sandbox\n" },
+        .{ command: "systemctl --user stop agent-sandbox@a.service", code: 1, stderr: "Job failed.\n" },
+        .{ command: "systemctl --user stop agent-sandbox-codex-server.service", code: 5, stderr: "not loaded\n" },
+    ]) } {
+        let stopped = try stop.stop_units()
+        assert stopped is .Err(failure) && failure.message == "nothing was removed: cannot stop agent-sandbox@a.service (Job failed.)"
+    }
+}

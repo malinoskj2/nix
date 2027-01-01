@@ -134,11 +134,23 @@ caches (Cargo's `registry/cache` and `git/db`, npm's `_cacache` and pnpm's
 metadata without `dlx`), and empties the sandboxes' `/tmp` root. Each download
 cache then loses entries older than 30 days and, past 10 GiB, its oldest
 entries; a Cargo Git database goes whole. Listed Steam worktrees keep their own
-caches, and pnpm store, in their private homes. It refuses while a sandbox is running, apart from the shared Codex
-server, which it stops. The `agent-sandbox-clean` user timer runs it hourly
-once a week has passed since the last clean, so it lands at the first idle
-hour. `agent-sandbox-kill --clean` stops every sandbox and cleans straight
-away.
+caches, and pnpm store, in their private homes. It refuses while a sandbox is running or
+starting, apart from the shared Codex server, which it stops. A sandbox launched during a
+clean waits for it to finish. The `agent-sandbox-clean` user timer runs
+`agent-sandbox-clean --if-older-than 7` hourly, so it lands at the first idle hour once a
+week has passed since the last clean. By hand, `agent-sandbox-clean --dry-run` lists what
+would go and `agent-sandbox-clean --now` deletes it.
+
+`agent-sandbox-kill` stops and removes every sandbox, including the stacks they started:
+
+| Command | What happens to the shared home |
+| --- | --- |
+| `agent-sandbox-kill --all` | It stays as it is |
+| `agent-sandbox-kill --clean` | It is cleaned straight away, as above |
+| `agent-sandbox-kill --purge --yes` | It is deleted, with every login, Steam save, SSH key and Steam workspace |
+
+Add `--dry-run` to any of them to see what would be stopped and deleted. Without an
+option, `agent-sandbox-kill` and `agent-sandbox-clean` change nothing and exit 2.
 
 Orca's pane, worktree, terminal, launch-token, and hook
 environment travels with the agent process. Further arguments go to the

@@ -1,0 +1,101 @@
+namespace stop
+
+const CODEX_SERVER: str = "agent-sandbox-codex-server.service"
+const OWNED: str = "label=agent-sandbox.runner.owner"
+const BRIDGES: str = "label=agent-sandbox.steam"
+const NOT_LOADED: u8 = 5
+const GONE_TRIES: u64 = 60
+
+@derive(Eq, Show)
+pub struct Container {
+    id: str
+    name: str
+}
+
+/// A Docker network or volume that outlived its sandbox.
+pub struct Leftover {
+    kind: str
+    id: str
+    name: str
+}
+
+fn units() -> Vec<str> needs { std.sys.Process } fails { kit.Failed } {
+    let listed = sandbox.lines(["systemctl", "--user", "list-units", "--all", "--plain", "--no-legend", "agent-sandbox@*"])?
+    [std.text.split_whitespace(line)[0].clone() for line in listed]
+}
+
+/// Units stop before containers: agent-sandbox-ssh starts a stopped unit on demand and the Codex
+/// server restarts itself, so either would bring a container straight back.
+fn stop_units() needs { std.sys.Process } fails { kit.Failed } {
+    let names = units()?
+    names.push(CODEX_SERVER.clone())
+    let stuck: Vec<str> = []
+    for unit in names {
+        let output = kit.outcome(["systemctl", "--user", "stop", unit.clone()], 300)?
+        let code = sandbox.status(output.status)
+        if code != 0 && code != NOT_LOADED { stuck.push("$unit (${output.stderr.trim()})") }
+    }
+    if !stuck.is_empty() { fail kit.failed("nothing was removed: cannot stop ${std.text.join(stuck, ", ")}") }
+}
+
+/// Sandboxes, and the stacks that sandbox-runner started for them.
+fn containers() -> Vec<Container> needs { std.sys.Process } fails { kit.Failed } {
+    let found = listed("name=^agent-sandbox-")?
+    for container in listed(OWNED)? { if !found.contains(container) { found.push(container.clone()) } }
+    found
+}
+
+priv fn listed(filter: str) -> Vec<Container> needs { std.sys.Process } fails { kit.Failed } {
+    let found: Vec<Container> = []
+    for line in sandbox.lines(["docker", "ps", "-a", "--no-trunc", "--filter", filter.clone(), "--format", "{{.ID}} {{.Names}}"])? {
+        let words = std.text.split_whitespace(line)
+        found.push(Container { id: words[0].clone(), name: words[words.len() - 1].clone() })
+    }
+    found
+}
+
+/// Kills and removes every container and answers how many there were. Docker refuses one that its
+/// own launcher is already removing, so what counts is whether it is still there afterwards.
+fn remove_containers() -> u64 needs { std.sys.Clock, std.sys.Process } fails { kit.Failed } {
+    let sandboxes = listed("name=^agent-sandbox-")?
+    let first = drop(["docker", "rm", "-f"], sandboxes)
+    let stacks = listed(OWNED)?
+    let second = drop(["docker", "rm", "-f", "--volumes"], stacks)
+    let targets = sandboxes.clone()
+    for container in stacks { if !targets.contains(container) { targets.push(container.clone()) } }
+    for attempt in 0..GONE_TRIES {
+        let present = containers()?
+        let left = [c.name.clone() for c in targets if present.contains(c)]
+        if left.is_empty() { break }
+        if attempt + 1 == GONE_TRIES {
+            fail kit.failed("still there: ${std.text.join(left, ", ")}: ${first ?? second ?? "docker gave no reason"}; no files were deleted")
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 500_000_000 })
+    }
+    targets.len()
+}
+
+priv fn drop(words: Vec<str>, containers: Vec<Container>) -> Option<str> needs { std.sys.Process } {
+    if containers.is_empty() { return .None }
+    sandbox.problem(sandbox.argv(words, [c.id.clone() for c in containers]))
+}
+
+/// Networks and volumes of sandbox-runner's stacks, and the bridge each sandbox had, which a
+/// launcher that died hard leaves behind.
+fn leftovers() -> Vec<Leftover> needs { std.sys.Process } fails { kit.Failed } {
+    let found: Vec<Leftover> = []
+    for (kind, id, filter) in [("network", "{{.ID}}", OWNED), ("volume", "{{.Name}}", OWNED), ("network", "{{.ID}}", BRIDGES)] {
+        for line in sandbox.lines(["docker", kind.clone(), "ls", "--filter", filter.clone(), "--format", "$id {{.Name}}"])? {
+            let words = std.text.split_whitespace(line)
+            found.push(Leftover { kind: kind.clone(), id: words[0].clone(), name: words[1].clone() })
+        }
+    }
+    found
+}
+
+fn clear_docker() needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    for left in leftovers()? { let _ = sandbox.problem(["docker", left.kind.clone(), "rm", left.id.clone()]) }
+    for left in leftovers()? {
+        std.sys.Stdio.eprintln("$TOOL: could not remove ${left.kind} ${left.name}; remove it with 'docker ${left.kind} rm ${left.name}'")
+    }
+}

@@ -119,15 +119,15 @@
             agent-sandbox-no-secret-mounts =
               pkgs.runCommand "agent-sandbox-no-secret-mounts" { nativeBuildInputs = [ pkgs.ripgrep ]; }
                 ''
-                  if rg --pcre2 --line-number --glob '*.{sh,py,nix}' \
+                  if rg --pcre2 --line-number --glob '*.{sh,py,nix,blood}' \
                     -e '/run/secrets(?!-agents\b)' \
                     -e '/run/agent-broker-' \
                     -e '/var/lib/(secrets|sops-nix|agent-colab-login)' \
                     -e '/mnt/gdrive' \
                     -e 'oo7-pam\.sock|\.local/share/keyrings' \
-                    -e '(src=|--volume "?|-v "?|mount_readonly "?)(/run/user/[^/: "]+|\$(runtime|XDG_RUNTIME_DIR))(/bus)?[:,"[:space:]]' \
+                    -e '(src=|--volume "?|-v "?|mount_readonly "?)(/run/user/[^/: "]+|\$(runtime|XDG_RUNTIME_DIR)|\$\{[a-z_.]*runtime\})(/bus)?[:,"[:space:]]' \
                     -e 'basalt-a3b/key' \
-                    -e '\$runtime/basalt-a3b(/|[:,"[:space:]]|$)' \
+                    -e '(\$runtime|\$\{[a-z_.]*runtime\})/basalt-a3b(/|[:,"[:space:]]|$)' \
                     -e '/var/cache/gdrive' \
                     -e '(src=|--volume "?|-v "?|mount_readonly "?)/(run|var|var/lib)?[:,"[:space:]]' \
                     ${../pkgs/sandbox/agent-sandbox}; then
@@ -491,6 +491,8 @@
             basalt-pack-identity = self'.packages.basalt.tests.packIdentity;
             agent-sandbox-node = self'.packages.agent-sandbox.nodeTests;
             agent-sandbox-exec = self'.packages.agent-sandbox.execTests;
+            agent-sandbox-kill = self'.packages.agent-sandbox.killTests;
+            agent-sandbox-tools = self'.packages.agent-sandbox.toolTests;
             agent-sandbox-codex = self'.packages.agent-sandbox.codexTests;
             agent-sandbox-launcher-opencode = self'.packages.agent-sandbox.launcherOpencodeTests;
             agent-sandbox-launcher = self'.packages.agent-sandbox.launcherTests;

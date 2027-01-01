@@ -1,0 +1,36 @@
+namespace sandbox
+
+/// The host folders the sandbox tools share.
+pub struct Places {
+    pub home: str
+    pub config: str
+    pub data: str
+    pub runtime: str
+}
+
+pub fn places() -> Places needs { std.sys.Env } fails { kit.Failed } {
+    let home = absolute("HOME", std.sys.Env.var("HOME") ?? "")?
+    let config = absolute("XDG_CONFIG_HOME", setting("XDG_CONFIG_HOME") ?? "$home/.config")?
+    let share = absolute("XDG_DATA_HOME", setting("XDG_DATA_HOME") ?? "$home/.local/share")?
+    let runtime = absolute("XDG_RUNTIME_DIR", setting("XDG_RUNTIME_DIR") ?? "/run/user/${uid()}")?
+    Places { home, config, data: "$share/agent-sandbox", runtime }
+}
+
+/// The home that sandboxes outside a Steam workspace share.
+pub fn Places.home_folder(places: Places) -> str { "${places.data}/home" }
+
+/// These paths are deleted from, so a relative or root one is refused.
+priv fn absolute(name: str, path: str) -> str fails { kit.Failed } {
+    if !path.starts_with("/") || std.path.normalize(path) == "/" {
+        fail kit.failed("$name must be an absolute path other than /, not '$path'")
+    }
+    path.clone()
+}
+
+/// An environment variable, with an empty one counting as unset.
+pub fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+pub fn uid() -> u32 { std.os.current_euid() ?? 0 }

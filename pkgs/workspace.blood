@@ -1,1 +1,1 @@
-Workspace { members: ["cli/*", "services/*", "services/agent-github/*", "sandbox/*", "vendor/*"] }
+Workspace { members: ["cli/*", "services/*", "services/agent-github/*", "sandbox/*", "sandbox/agent-sandbox/tools/*", "vendor/*"] }

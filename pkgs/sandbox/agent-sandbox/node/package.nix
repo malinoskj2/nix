@@ -42,7 +42,7 @@ buildNpmPackage (finalAttrs: {
       export SANDBOX_SHELL_SOURCE=${
         lib.fileset.toSource {
           root = ../.;
-          fileset = lib.fileset.fileFilter (file: file.hasExt "sh") ../.;
+          fileset = lib.fileset.fileFilter (file: file.hasExt "sh" || file.name == "host.blood") ../.;
         }
       }
       npm test

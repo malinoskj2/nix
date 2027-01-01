@@ -1,0 +1,94 @@
+namespace stop
+
+const TOOL: str = "agent-sandbox-kill"
+
+@derive(Copy, cli.Command)
+@cli.Command(
+    about: "Stop and remove every agent sandbox, with what its launcher left running on the host.\n\nRunning agents are cut off. The shared home stays, so the next launch picks up with the same logins, unless you add --clean or --purge.",
+    after_help: "Exit codes:\n  0 everything is gone, 1 something could not be removed, 2 refused command line, 75 --clean found a sandbox that had just started\n\nExamples:\n  agent-sandbox-kill --dry-run\n  agent-sandbox-kill --all\n  agent-sandbox-kill --purge --yes",
+)
+pub struct Args {
+    @cli.Command(help: "Remove the sandboxes and keep their shared home")
+    all: bool
+    @cli.Command(help: "Remove the sandboxes, then run 'agent-sandbox-clean --now': logins, SSH keys, Steam and download caches stay, everything else in the shared home goes")
+    clean: bool
+    @cli.Command(help: "Remove the sandboxes, then delete everything they saved: agent logins, Steam data and saves, SSH keys and every Steam workspace's home. Needs --yes")
+    purge: bool
+    @cli.Command(help: "Show what would be removed and change nothing")
+    dry_run: bool
+    @cli.Command(help: "Confirm --purge, which can't be undone")
+    yes: bool
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    kit.run<Args>(TOOL) { args => try stop(args) }
+}
+
+fn stop(args: Args)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if args.clean && args.purge { fail kit.usage("--clean keeps logins and --purge deletes them; use one of them") }
+    if args.yes && !args.purge { fail kit.usage("--yes only confirms --purge") }
+    if !args.all && !args.clean && !args.purge && !args.dry_run {
+        fail kit.usage("say what to remove with --all, --clean or --purge, or look first with --dry-run")
+    }
+    let places = sandbox.places()?
+    if args.purge && !args.yes && !args.dry_run {
+        fail kit.usage("--purge deletes ${places.data} with every agent login, Steam save and SSH key in it; add --yes to confirm or --dry-run to look first")
+    }
+    if args.dry_run {
+        preview(places, args.purge)?
+        if args.clean { clean("--dry-run")? }
+        return
+    }
+    stop_units()?
+    let removed = remove_containers()?
+    clear_docker()?
+    end_helpers(places)?
+    delete_session_files(places)?
+    kit.print("$TOOL: removed ${sandbox.count(removed, "container")}\n")?
+    if args.clean { clean("--now")? }
+    if args.purge { purge(places)? }
+}
+
+priv fn clean(how: str) needs { std.sys.Process } fails { kit.Failed } {
+    let code = sandbox.status(sandbox.attached(["agent-sandbox-clean", how.clone()])?)
+    if code != 0 {
+        fail kit.Failed { kind: "failed", message: "the sandboxes are gone, but agent-sandbox-clean exited with status $code", code }
+    }
+}
+
+priv fn preview(places: sandbox.Places, purge: bool)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let found: Vec<str> = []
+    for unit in units()? { found.push("stop unit $unit") }
+    found.push("stop unit $CODEX_SERVER")
+    for container in containers()? { found.push("remove container ${container.name}") }
+    for left in leftovers()? { found.push("remove ${left.kind} ${left.name}") }
+    for helper in helpers(places)? { found.push("end process $helper") }
+    for folder in session_files(places)? { found.push("delete $folder") }
+    if purge && (std.sys.Fs.exists(places.data) ?? false) {
+        for entry in entries(places.data)? { found.push("delete $entry") }
+    }
+    for line in found { kit.print("would $line\n")? }
+}
+
+priv fn purge(places: sandbox.Places)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let .Some(lock) = sandbox.block_launches(places, 60)? else {
+        fail kit.failed("nothing was purged: a sandbox launcher is still running; run this again when it has ended")
+    }
+    defer lock.release()
+    let back = containers()?
+    if !back.is_empty() { fail kit.failed("nothing was purged: ${back[0].name} started meanwhile; run this again") }
+    match sandbox.remove([sandbox.path(places.data)]) {
+        .Gone => kit.print("$TOOL: purged ${places.data}\n")?,
+        .RootOwned => fail kit.failed("root-owned files remain under ${places.data}; delete them as root"),
+        .Failed(why) => fail kit.failed("${places.data} is only partly purged: $why"),
+    }
+}

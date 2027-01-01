@@ -1,0 +1,96 @@
+namespace clean
+
+const TOOL: str = "agent-sandbox-clean"
+const BUSY: u8 = 75
+const DAY_NS: i64 = 86_400_000_000_000
+
+@derive(Copy, cli.Command)
+@cli.Command(
+    about: "Clear the home that all agent sandboxes share, while none of them runs.\n\nAgent logins, SSH keys, arXiv watches, Steam with its saves, sccache, the Unreal, s&box and NVIDIA shader caches and the package managers' downloads stay. Downloads unused for 30 days go, and the oldest beyond 10 GiB in each cache. Steam workspaces' own homes are left alone.",
+    after_help: "Exit codes:\n  0 cleaned or not due yet, 1 failure, 2 refused command line, 75 a sandbox is running\n\nExamples:\n  agent-sandbox-clean --dry-run\n  agent-sandbox-clean --now\n  agent-sandbox-clean --if-older-than 7",
+)
+pub struct Args {
+    @cli.Command(help: "Clean, however recent the last clean was")
+    now: bool
+    @cli.Command(value_name: "DAYS", help: "Clean only if the last clean was at least this many days ago")
+    if_older_than: Option<u64>
+    @cli.Command(help: "List what would be deleted and change nothing")
+    dry_run: bool
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    kit.run<Args>(TOOL) { args => try clean(args) }
+}
+
+fn clean(args: Args)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if args.now && args.if_older_than.is_some() { fail kit.usage("--now cleans whatever the age --if-older-than asks for; use one of them") }
+    if !args.now && args.if_older_than.is_none() && !args.dry_run {
+        fail kit.usage("say when to clean with --now or --if-older-than DAYS, or look first with --dry-run")
+    }
+    let places = sandbox.places()?
+    let stamp = "${places.data}/last-clean"
+    if args.if_older_than is .Some(days) && !is_due(stamp, days)? {
+        if args.dry_run { std.sys.Stdio.eprintln("$TOOL: the last clean was less than $days days ago, so nothing would be deleted") }
+        return
+    }
+    if args.dry_run {
+        if running()? is .Some(name) { std.sys.Stdio.eprintln("$TOOL: $name is running, so cleaning would be refused now") }
+        for path in plan(places)? { kit.print("${std.text.from_utf8_lossy(path.view_of())}\n")? }
+        return
+    }
+    refuse_if_running()?
+    let .Some(lock) = sandbox.block_launches(places, 30)? else {
+        fail busy("a sandbox launcher is starting or stopping; try again when it is done")
+    }
+    defer lock.release()
+    refuse_if_running()?
+    if sandbox.problem(["systemctl", "--user", "stop", "agent-sandbox-codex-server.service"]) is .Some(why) {
+        fail kit.failed("cannot stop the shared Codex server, which works in the home: $why")
+    }
+    let before = size(places.home_folder())
+    delete(places, plan(places)?)?
+    let after = size(places.home_folder())
+    try {
+        std.sys.Fs.make_dir_all(places.data)?
+        std.sys.Fs.write_atomic(stamp, "")?
+    } catch {
+        std.sys.IoError { kind, path } => fail kit.failed("cleaned, but cannot record it in $path: ${kind.message()}"),
+    }
+    kit.print("$TOOL: freed ${human(before - after)?}, ${human(after)?} kept\n")?
+}
+
+priv fn is_due(stamp: str, days: u64) -> bool needs { std.sys.Clock, std.sys.Fs } fails { kit.Failed } {
+    let last = std.sys.Fs.stat(stamp) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return true,
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $stamp: ${kind.message()}"),
+    }
+    let age = std.sys.Clock.wall().ns - last.modified.ns
+    age < 0 || (age / DAY_NS).to_u64() >= days
+}
+
+priv fn busy(message: str) -> kit.Failed { kit.Failed { kind: "failed", message: message.clone(), code: BUSY } }
+
+/// The shared Codex server doesn't count: the next launch starts it again.
+priv fn running() -> Option<str> needs { std.sys.Process } fails { kit.Failed } {
+    for name in sandbox.lines(["docker", "ps", "--format", "{{.Names}}", "--filter", "name=^agent-sandbox-"])? {
+        if name != "agent-sandbox-codex-server" { return .Some(name.clone()) }
+    }
+    .None
+}
+
+priv fn refuse_if_running() needs { std.sys.Process } fails { kit.Failed } {
+    if running()? is .Some(name) { fail busy("$name is running; stop the sandboxes with 'agent-sandbox-kill --all' first") }
+}
+
+priv fn size(folder: str) -> i64 needs { std.sys.Process } {
+    let output = kit.outcome(["du", "-sb", "--", folder.clone()], 600) catch { kit.Failed { .. } => return 0 }
+    let words = std.text.split_whitespace(output.stdout)
+    if words.is_empty() { 0 } else { std.text.parse_i64(words[0]) ?? 0 }
+}
+
+priv fn human(bytes: i64) -> str needs { std.sys.Process } fails { kit.Failed } {
+    kit.capture(["numfmt", "--to=iec", "--", "$bytes"], 10)?.trim()
+}

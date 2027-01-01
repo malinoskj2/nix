@@ -1,0 +1,9 @@
+Package {
+    name: "agent-sandbox-clean"
+    entry: "clean.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    deps: [
+        Dep { name: "kit", caps: [.Env, .Process, .Stdio] },
+        Dep { name: "sandbox", caps: [.Clock, .Env, .Fs, .Process, .Stdio] },
+    ]
+}

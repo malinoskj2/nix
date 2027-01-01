@@ -1,0 +1,30 @@
+namespace sandbox.tests
+
+priv fn places_of(data: str) -> Result<sandbox.Places, kit.Failed> {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("HOME", "/home/ana")
+        std.sys.Env.Test.set("XDG_DATA_HOME", data)
+        std.sys.Env.Test.set("XDG_RUNTIME_DIR", "/run/user/7")
+        try sandbox.places()
+    }
+}
+
+test "an empty folder setting counts as unset and a relative one is refused" {
+    let places = places_of("")
+    assert places is .Ok(found) && found.data == "/home/ana/.local/share/agent-sandbox" && found.config == "/home/ana/.config"
+    assert places_of("/srv/x") is .Ok(found) && found.home_folder() == "/srv/x/agent-sandbox/home"
+    assert places_of("share") is .Err(_)
+    assert places_of("/../") is .Err(_)
+}
+
+test "remove empties read-only folders and never follows a link" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs } {
+        let root = kit.capture(["mktemp", "-d"], 10)?.trim()
+        let setup = "cd $root && mkdir -p outside gone/locked && touch outside/keep gone/locked/file && ln -s ../outside gone/link && chmod 500 gone/locked gone"
+        let _ = kit.capture(["sh", "-c", setup], 10)?
+        assert sandbox.remove([sandbox.path("$root/gone"), sandbox.path("$root/missing")]) == .Gone
+        assert !std.sys.Fs.exists("$root/gone")?
+        assert std.sys.Fs.exists("$root/outside/keep")?
+        std.sys.Fs.remove_tree(root)?
+    }
+}

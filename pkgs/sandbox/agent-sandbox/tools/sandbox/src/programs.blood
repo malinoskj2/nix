@@ -1,0 +1,60 @@
+namespace sandbox
+
+const STEP_SECONDS: u64 = 600
+
+/// Runs `argv` and answers the non-empty lines it printed.
+pub fn lines(argv: Vec<str>) -> Vec<str> needs { std.sys.Process } fails { kit.Failed } {
+    let found: Vec<str> = []
+    for line in kit.capture(argv, STEP_SECONDS)?.lines() {
+        if !line.trim().is_empty() { found.push(line.trim()) }
+    }
+    found
+}
+
+/// Runs `argv` for its effect and answers why it failed, if it did.
+pub fn problem(argv: Vec<str>) -> Option<str> needs { std.sys.Process } {
+    match try kit.capture(argv, STEP_SECONDS) {
+        .Ok(_) => .None,
+        .Err(failure) => .Some(failure.message.clone()),
+    }
+}
+
+/// Runs `argv` on this program's own standard streams.
+pub fn attached(argv: Vec<str>) -> std.sys.Exit needs { std.sys.Process } fails { kit.Failed } {
+    let options = std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    try {
+        let child = std.sys.spawn_io(std.sys.argv_command(argv), options)?
+        std.sys.IoChild.wait(move child)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ${argv[0]}: ${kind.message()}"),
+    }
+}
+
+/// The status a shell would answer for `exit`.
+pub fn status(exit: std.sys.Exit) -> u8 {
+    match exit {
+        .Code(code) => code,
+        .Signal(number) => 128 + number,
+        .Unknown => 1,
+    }
+}
+
+/// `words` followed by `more`, as one command line.
+pub fn argv(words: [str], more: [str]) -> Vec<str> {
+    let all: Vec<str> = []
+    for word in words { all.push(word.clone()) }
+    for word in more { all.push(word.clone()) }
+    all
+}
+
+/// "1 container" or "3 containers".
+pub fn count(number: u64, noun: str) -> str {
+    if number == 1 { "1 $noun" } else { "$number ${noun}s" }
+}

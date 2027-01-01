@@ -20,6 +20,7 @@
   bc,
   betterleaks-push-gate,
   blood,
+  blood-kit,
   btop,
   buildEnv,
   cacert,
@@ -226,6 +227,22 @@ let
   # Where an FHS distribution keeps the loader prebuilt binaries name.
   fhsLoader = if isx86_64 then "lib64/${dynamicLinker}" else "lib/${dynamicLinker}";
   nodeTools = callPackage ./node/package.nix { };
+  sandboxLibrary = blood-kit.buildLibrary {
+    pname = "sandbox";
+    directory = ./tools/sandbox;
+    description = "What the Blood tools of the agent sandbox share";
+  };
+  bloodTool =
+    args:
+    blood-kit.buildTool (
+      {
+        directory = ./tools + "/${args.pname}";
+        libraries = [ sandboxLibrary ];
+      }
+      // args
+    );
+  # Tests put stand-ins on PATH, which the installed wrapper would hide.
+  unwrapped = tool: "${tool}/bin/.${tool.meta.mainProgram}-wrapped";
   unrealMcp = import ./unreal-mcp.nix;
   mcpClients = import ../../mcp/agent-mcp-clients.nix { inherit lib; };
   mcpServers =
@@ -1180,15 +1197,14 @@ let
     text = builtins.readFile ./agent-sandbox-ssh.sh;
   };
 
-  clean = writeShellApplication {
-    name = "agent-sandbox-clean";
+  clean = bloodTool {
+    pname = "agent-sandbox-clean";
+    description = "Clear the home that all agent sandboxes share";
     runtimeInputs = [
       coreutils
       findutils
-      gnugrep
       systemd
     ];
-    text = builtins.readFile ./agent-sandbox-clean.sh;
   };
 
   syncCredentials = writeShellApplication {
@@ -1205,15 +1221,16 @@ let
     exec ${lib.getExe nodejs} -- ${nodeTools}/lib/agent-sandbox/dist/claude-login-renew.js "$@"
   '';
 
-  killAll = writeShellApplication {
-    name = "agent-sandbox-kill";
+  killAll = bloodTool {
+    pname = "agent-sandbox-kill";
+    description = "Stop and remove every agent sandbox";
     runtimeInputs = [
       clean
       coreutils
+      findutils
       procps
       systemd
     ];
-    text = builtins.readFile ./agent-sandbox-kill.sh;
   };
 
   botHome = writeShellApplication {
@@ -1274,6 +1291,7 @@ symlinkJoin {
         (
           packageManagerEnv
           // {
+            AGENT_SANDBOX_CLEAN = unwrapped clean;
             nativeBuildInputs = [
               bashInteractive
               git
@@ -1291,7 +1309,6 @@ symlinkJoin {
         ''
           cp ${./agent-sandbox.sh} agent-sandbox.sh
           cp ${./claude-credentials.sh} claude-credentials.sh
-          cp ${./agent-sandbox-clean.sh} agent-sandbox-clean.sh
           cp ${./agent-sandbox-sync-credentials.sh} agent-sandbox-sync-credentials.sh
           cp ${./mount-point.mjs} mount-point.mjs
           cp ${./steam-workspace.sh} steam-workspace.sh
@@ -1385,6 +1402,7 @@ symlinkJoin {
     execTests =
       runCommand "agent-sandbox-exec-tests"
         {
+          AGENT_SANDBOX_CLEAN = unwrapped clean;
           nativeBuildInputs = [
             bashInteractive
             git
@@ -1395,7 +1413,6 @@ symlinkJoin {
         }
         ''
           cp ${./agent-sandbox-bot-home.sh} agent-sandbox-bot-home.sh
-          cp ${./agent-sandbox-clean.sh} agent-sandbox-clean.sh
           cp ${./agent-sandbox-exec.sh} agent-sandbox-exec.sh
           cp ${./agent-sandbox-resume.sh} agent-sandbox-resume.sh
           cp ${./mount-point.mjs} mount-point.mjs
@@ -1407,6 +1424,25 @@ symlinkJoin {
           python3 -B test-prepare-orca-hooks.py -v
           touch $out
         '';
+    killTests =
+      runCommand "agent-sandbox-kill-tests"
+        {
+          AGENT_SANDBOX_CLEAN = unwrapped clean;
+          AGENT_SANDBOX_KILL = unwrapped killAll;
+          nativeBuildInputs = [
+            procps
+            python3
+          ];
+        }
+        ''
+          python3 -B ${./test-agent-sandbox-kill.py} -v
+          touch $out
+        '';
+    toolTests = linkFarm "agent-sandbox-tool-tests" (
+      lib.mapAttrs (_: tool: tool.tests.unit) {
+        inherit clean killAll;
+      }
+    );
     launcherOpencodeTests =
       runCommand "agent-sandbox-launcher-opencode-tests"
         {

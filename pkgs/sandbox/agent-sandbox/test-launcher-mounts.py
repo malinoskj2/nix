@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 from pathlib import Path
@@ -22,6 +23,7 @@ import time
 import unittest
 
 HERE = Path(__file__).parent
+CLEAN = shlex.split(os.environ["AGENT_SANDBOX_CLEAN"])
 LAUNCHER = HERE / "agent-sandbox.sh"
 
 STUBS = {
@@ -130,6 +132,7 @@ class LauncherMounts(unittest.TestCase):
             "HOME": str(self.home),
             "TMPDIR": str(self.root),
             "STUB_LOG": str(self.log),
+            "XDG_RUNTIME_DIR": str(self.root / "run"),
             "AGENT_SANDBOX_TAG": "hash-test",
             "AGENT_SANDBOX_IMAGE": "true",
             "AGENT_SANDBOX_RUNNER": str(bin_dir / "runner"),
@@ -1053,7 +1056,7 @@ exit 1
         (locked / "upload").write_text("old\n")
         locked.parent.chmod(0o555)
         cleaned = subprocess.run(
-            ["bash", "-euo", "pipefail", str(HERE / "agent-sandbox-clean.sh")],
+            [*CLEAN, "--now"],
             env=self.env,
             capture_output=True,
             text=True,
@@ -1094,7 +1097,7 @@ exit 1
 
     def clean(self):
         return subprocess.run(
-            ["bash", "-euo", "pipefail", str(HERE / "agent-sandbox-clean.sh")],
+            [*CLEAN, "--now"],
             env=self.env,
             capture_output=True,
             text=True,
