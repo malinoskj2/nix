@@ -212,11 +212,12 @@ fn Launch.mount(mut launch: Launch, volume: str) {
 
 fn Launch.variable(mut launch: Launch, name: str, value: str) { launch.option(["--env", "$name=$value"]) }
 
-/// Hands a variable of this program on, even when it is set but empty.
+/// Hands a variable of this program on, even when it is set but empty. Docker reads the value from
+/// its own environment: some are logins, and a command line can be seen and recorded on the host.
 fn Launch.pass_on(mut launch: Launch, name: str) needs { std.sys.Env } fails { kit.Failed } {
     let .Some(value) = std.sys.Env.var_bytes(name) else { return }
-    let text = std.text.from_utf8_slice(value.view_of()) catch { std.Malformed { .. } => fail kit.usage("$name is not valid UTF-8") }
-    launch.variable(name, text)
+    std.bytes.validate_utf8(value.view_of()) catch { std.Malformed { .. } => fail kit.usage("$name is not valid UTF-8") }
+    launch.option(["--env", name.clone()])
 }
 
 /// Mounts a host file or folder read-only, if it is there.

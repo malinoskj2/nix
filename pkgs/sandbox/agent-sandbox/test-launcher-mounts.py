@@ -46,6 +46,7 @@ case "$1" in
     shift
     if [ -n "${STUB_BEFORE_CREATE:-}" ]; then "$STUB_BEFORE_CREATE"; fi
     printf '%s\\n' "$@" >"$STUB_LOG/create"
+    env -0 >"$STUB_LOG/create-environment"
     if grep -q '^LOCAL_MODELS_SANDBOX_SCRATCH=' "$STUB_LOG/create"; then
       cp "$STUB_LOG/create" "$STUB_LOG/with-scratch"
       if [ "${FAIL_SSD_CREATE:-}" = 1 ]; then exit 1; fi
@@ -2585,6 +2586,87 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
         self.launched(env={"AGENT_SANDBOX_NAME": name})
         words = (self.log / "network").read_text().split()
         self.assertLess(words.index("left-behind"), words.index("create"))
+
+    LOGINS = {
+        "ANTHROPIC_API_KEY": "anthropic-key",
+        "ANTHROPIC_AUTH_TOKEN": "anthropic-token",
+        "ANTHROPIC_BASE_URL": "https://anthropic-address.example/key=a b",
+        "ANTHROPIC_CUSTOM_HEADERS": "X-One: header-one\nX-Two: header-two",
+        "CLAUDE_CODE_OAUTH_TOKEN": "oauth-token",
+        "AWS_BEARER_TOKEN_BEDROCK": "bedrock-token",
+    }
+    ORCA_TOKENS = {
+        "ORCA_AGENT_HOOK_TOKEN": "hook-token",
+        "ORCA_AGENT_LAUNCH_TOKEN": "launch-token",
+        "ORCA_AGENT_SESSION_SPAWN_TOKEN": "spawn-token",
+    }
+
+    def container_environment(self):
+        """What the container gets, with names looked up in Docker's own environment as Docker does."""
+        docker = dict(
+            entry.split("=", 1) for entry in (self.log / "create-environment").read_text().split("\0") if entry
+        )
+        argv = (self.log / "create").read_text().splitlines()
+        given = [value for flag, value in zip(argv, argv[1:]) if flag == "--env"]
+        pairs = [value.split("=", 1) if "=" in value else (value, docker.get(value)) for value in given]
+        return {name: value for name, value in pairs if value is not None}
+
+    @only_new
+    def test_logins_and_tokens_reach_the_container_but_no_command_line(self):
+        login = self.home / ".claude/.credentials.json"
+        self.write_credentials(login, "file", int(time.time() * 1000) + 3_600_000, time.time())
+        isolated = self.root / "orca-participation-tokens"
+        isolated.mkdir()
+        everything = {**self.LOGINS, **self.ORCA_TOKENS}
+        cases = (
+            (("--claude",), None, everything),
+            (("--codex",), None, self.ORCA_TOKENS),
+            (("--participation", "--claude", "-p"), isolated, self.LOGINS),
+        )
+        for args, cwd, expected in cases:
+            with self.subTest(args=args):
+                trace = self.root / "trace"
+                result = subprocess.run(
+                    [
+                        shutil.which("strace"),
+                        "-f",
+                        "-qq",
+                        "-e",
+                        "trace=execve,execveat",
+                        "-s",
+                        "1000000",
+                        "-o",
+                        trace,
+                        *LAUNCHER,
+                        *args,
+                    ],
+                    cwd=cwd or self.worktree,
+                    env={**self.env, **everything},
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                given = self.container_environment()
+                self.assertEqual({name: given[name] for name in everything if name in given}, expected)
+                calls = trace.read_text()
+                self.assertIn('"docker", "create", "--label"', calls)
+                for value in everything.values():
+                    for part in value.split("\n"):
+                        self.assertNotIn(part, calls)
+                for token in re.findall(r'"(?:access|refresh)Token": ?"([^"]+)"', login.read_text()):
+                    self.assertNotIn(token, calls)
+
+    @only_new
+    def test_an_empty_login_stays_empty_and_an_unset_one_unset(self):
+        self.launched("--claude", env={"ANTHROPIC_API_KEY": "", "ORCA_AGENT_HOOK_TOKEN": ""})
+        given = self.container_environment()
+        self.assertEqual(
+            {name: given.get(name) for name in ("ANTHROPIC_API_KEY", "ORCA_AGENT_HOOK_TOKEN")},
+            {"ANTHROPIC_API_KEY": "", "ORCA_AGENT_HOOK_TOKEN": ""},
+        )
+        for name in ("ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ORCA_AGENT_LAUNCH_TOKEN"):
+            self.assertNotIn(name, given)
 
 
 if __name__ == "__main__":

@@ -167,6 +167,7 @@
   sqlite,
   source2viewer-cli,
   stdenv,
+  strace,
   ssh-to-age,
   sway,
   swaybg,
@@ -1341,6 +1342,7 @@ symlinkJoin {
               procps
               python3
               socat
+              strace
               util-linux
             ];
           }
