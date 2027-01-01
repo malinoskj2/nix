@@ -1,0 +1,81 @@
+namespace sandbox
+
+const TERM: i32 = 15
+
+/// Runs `argv` in the foreground on this program's streams and answers how it ended. A signal
+/// that arrives meanwhile stays pending in the caller's watcher, as in a shell that runs its
+/// trap once the foreground command is done.
+pub fn foreground(argv: Vec<str>, folder: str) -> std.sys.Exit needs { std.sys.Process } fails { kit.Failed } {
+    let command = std.sys.argv_command(argv)
+    command.cwd = folder.clone()
+    let options = std.sys.SpawnOptions {
+        stdin: .Inherit,
+        stdout: .Inherit,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    try {
+        let child = std.sys.spawn_io(command, options)?
+        std.sys.IoChild.wait(move child)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ${argv[0]}: ${kind.message()}"),
+    }
+}
+
+/// Starts `argv` beside this program, writing to `log`. It ignores the terminal's Ctrl+C, so it
+/// outlives the foreground command that the key is meant for.
+pub fn background(argv: Vec<str>, log: str) -> std.sys.IoChild needs { std.sys.Process } fails { kit.Failed } {
+    let command = std.sys.argv_command(["/bin/sh", "-c", "trap '' INT QUIT; exec \"$$@\"", "sh"])
+    for word in argv { command.args.push(word.clone()) }
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .File { path: log.clone(), append: false },
+        stderr: .MergeStdout,
+        own_group: false,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    std.sys.spawn_io(command, options) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ${argv[0]}: ${kind.message()}"),
+    }
+}
+
+/// Asks `child` to end, and kills it if it hasn't after ten seconds.
+pub fn end(move child: std.sys.IoChild) needs { std.sys.Process } {
+    std.sys.Process.kill(child.pid().to_u64(), TERM) ?? ()
+    let ended = child.wait_within(10_000_000_000) catch { std.sys.IoError { .. } => .None }
+    if ended.is_some() { let _ = child.close_exit() ?? .Unknown } else { child.abort() }
+}
+
+/// Watches for the signals that end a launch, except any that were ignored when this program
+/// started, as `nohup` leaves SIGHUP.
+pub fn watch_signals() -> std.sys.SignalWatcher needs { std.sys.Fs, std.sys.Signals } fails { kit.Failed } {
+    let ignored = ignored_signals()
+    let wanted: Vec<std.sys.Signal> = []
+    let numbers: Vec<(std.sys.Signal, u64)> = [(.Hup, 1), (.Int, 2), (.Term, 15)]
+    for (signal, number) in numbers {
+        if (ignored >> (number - 1)) & 1 == 0 { wanted.push(signal) }
+    }
+    std.sys.Signals.open(wanted) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot watch for signals: ${kind.message()}"),
+    }
+}
+
+priv fn ignored_signals() -> u64 needs { std.sys.Fs } {
+    let status = std.sys.Fs.read_text("/proc/self/status") catch {
+        std.sys.IoError { .. } => return 0,
+        std.Malformed => return 0,
+    }
+    for line in status.lines() {
+        if !line.starts_with("SigIgn:") { continue }
+        let at: u64 = 0
+        let digits = path(line["SigIgn:".len()..line.len()].trim())
+        return std.bytes.parse_u64(digits.view_of(), 16, mut at) ?? 0
+    }
+    0
+}
+
+/// The exit status a shell's trap gives for the signal.
+pub fn signal_status(signal: std.sys.Signal) -> u8 { if signal is .Int { 130 } else { 143 } }

@@ -1,0 +1,106 @@
+namespace launch
+
+/// Which sandbox a launch gets.
+struct Spot {
+    alias: str
+    /// Keeps the sandbox's preview ports the same across restarts.
+    identity: str
+    folder: str
+    moved: bool
+    workspace: Option<str>
+    participation: bool
+}
+
+struct Bot { name: str, home: str }
+
+fn bot_home() -> Option<Bot> needs { std.sys.Process } fails { kit.Failed } {
+    let output = kit.outcome(["agent-sandbox-bot-home"], 30)?
+    match sandbox.status(output.status) {
+        0 => {
+            let lines = output.stdout.lines()
+            if lines.len() < 2 { fail kit.failed("agent-sandbox-bot-home gave no folder") }
+            .Some(Bot { name: lines[0].clone(), home: lines[1].clone() })
+        },
+        2 => fail kit.usage(std.text.strip_prefix(output.stderr.trim(), "agent-sandbox: ") ?? output.stderr.trim()),
+        _ => .None,
+    }
+}
+
+fn place(agent: str, bot: Option<Bot>, places: sandbox.Places) -> Spot
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    // Even a repository inside a bot home starts from the path the launcher mounts.
+    let moved = bot.is_some()
+    let folder = if bot is .Some(home) { home.home.clone() } else { "" }
+    let workspace: Option<str> = if moved { .None } else { sandbox.steam_workspace(places, sandbox.here()?) }
+    let spot = Spot { alias: "", identity: "", folder, moved, workspace, participation: false }
+
+    if sandbox.setting("ORCA_BOT_PARTICIPATION") == .Some("1") {
+        if agent == "opencode" { fail kit.usage("ORCA_BOT_PARTICIPATION supports only claude, codex and antigravity") }
+        // Group chat votes run in an empty temporary folder outside Git.
+        spot.alias = "sandbox-$agent-participation"
+        spot.identity = spot.alias.clone()
+        spot.participation = true
+    } else if safe_git("--top-of", ".", spot.folder)? is .Some(top) {
+        // A linked worktree takes the main repository's name. Its own .git file says which that
+        // is, so this only labels the container.
+        let main = safe_git("--main-of", top, spot.folder)? ?? top
+        spot.alias = "sandbox-${std.path.file_name_in(.Posix, main) ?? main}"
+        spot.identity = top
+    } else if bot is .Some(home) {
+        // This wins over the chat account path, which every Codex chat sets.
+        spot.alias = "sandbox-bot-${home.name}"
+        spot.identity = "bot:${home.name}"
+    } else if is_chat(agent) {
+        spot.alias = "sandbox-$agent-chat"
+        spot.identity = spot.alias.clone()
+    } else {
+        fail kit.usage("run this command inside a Git repository")
+    }
+    if !sandbox.is_alias(spot.alias) { fail kit.usage("invalid sandbox alias: ${spot.alias}") }
+    if !spot.participation && spot.workspace is .Some(listed) { spot.identity = listed.clone() }
+    spot
+}
+
+/// Orca's model and account probes run from the account folder, outside Git. They still need the
+/// sandbox and the selected account, never a host fallback. OpenCode has no account folder: its
+/// chats and model listings, which Orca marks as ACP clients, start in the chat's folder.
+priv fn is_chat(agent: str) -> bool needs { std.sys.Env } {
+    match agent {
+        "codex" => sandbox.setting("CODEX_HOME").is_some(),
+        "claude" => sandbox.setting("CLAUDE_CONFIG_DIR").is_some(),
+        "opencode" => sandbox.setting("OPENCODE_CLIENT") == .Some("acp"),
+        _ => false,
+    }
+}
+
+/// The checkout and its git files are sandbox-writable: git would read their config, which can
+/// move the top elsewhere, and block on a FIFO. safe-git finds the top without reading anything.
+priv fn safe_git(question: str, path: str, folder: str) -> Option<str> needs { std.sys.Process } fails { kit.Failed } {
+    let command = std.sys.argv_command(["safe-git", question.clone(), path.clone()])
+    command.cwd = folder.clone()
+    command.stdout = .Capture
+    let output = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run safe-git: ${kind.message()}"),
+    }
+    if !(output.status is .Code(0)) { return .None }
+    .Some(std.text.strip_suffix(output.stdout, "\n") ?? output.stdout)
+}
+
+fn private_home(places: sandbox.Places, spot: Spot) -> str
+    needs { std.sys.Env, std.sys.Process }
+    fails { kit.Failed }
+{
+    let .Some(workspace) = spot.workspace else { return places.home_folder() }
+    let state = places.workspace_state(workspace)
+    sandbox.prepare_workspace_home(state)?
+    "$state/home"
+}
+
+/// The digits that tell two launches of one sandbox apart: `-hPID-RANDOM`.
+fn launch_suffix() -> str needs { std.sys.Process, std.sys.Random } {
+    let bytes = std.sys.Random.bytes(2) catch { std.os.Errno { .. } => std.Vec.zeroed_u8(2) }
+    let random = (bytes[0].to_u64() * 256 + bytes[1].to_u64()) % 32768
+    "-h${std.sys.Process.pid()}-$random"
+}

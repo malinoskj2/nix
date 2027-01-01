@@ -1,0 +1,120 @@
+namespace launch
+
+const TOOL: str = "agent-sandbox-exec"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Run a coding agent in a sandbox of its own, named after this Git repository.\n\nAn Orca bot's home and an Orca chat outside Git get sandboxes of their own too. The sandbox ends with the agent.",
+    after_help: "Exit codes:\n  The agent's own, or 2 for a refused command line or folder\n\nExamples:\n  agent-sandbox-exec claude\n  agent-sandbox-exec codex resume --last\n  agent-sandbox-exec --display antigravity",
+)
+pub struct Args {
+    @cli.Command(help: "Bring up sway and the nested Hyprland at startup")
+    display: bool
+    @cli.Command(positional: true, help: "claude, codex, antigravity (or agy) or opencode")
+    agent: str
+    @cli.Command(positional: true, value_name: "AGENT ARGUMENTS", help: "Passed to the agent unchanged")
+    arguments: Vec<str>
+}
+
+pub fn main() -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
+{
+    let (own, rest) = sandbox.split_command_line(std.os.args())
+    kit.run_args_for_code<Args>(TOOL, own) { args => try launch(args, rest) }
+}
+
+fn launch(args: Args, rest: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    sandbox.refuse_malformed_arguments()?
+    // Orca names Antigravity's harness after the product; its command is agy.
+    let agent = if args.agent == "agy" { "antigravity" } else { args.agent.clone() }
+    let agents: Vec<str> = ["claude", "codex", "antigravity", "opencode"]
+    if !agents.contains(agent) {
+        fail kit.usage("unsupported agent: $agent; use claude, codex, antigravity or opencode")
+    }
+    let places = sandbox.places()?
+    let bot = bot_home()?
+    let spot = place(agent, bot, places)?
+    let instance = sandbox.instance_name(spot.alias, launch_suffix())
+    std.sys.Stdio.eprintln("$TOOL: starting instance $instance")
+
+    let options: Vec<str> = []
+    if args.display { options.push("--display") }
+    if spot.workspace is .Some(workspace) {
+        options.push("--steam-workspace")
+        options.push(workspace.clone())
+    }
+    if spot.participation { options.push("--participation") }
+    options.push("--$agent")
+
+    let signals = sandbox.watch_signals()?
+    defer std.sys.Signals.close(move signals) ?? ()
+    let ended = try run(places, spot, instance, sandbox.argv(options, rest), signals)
+    if sandbox.setting("ORCA_PANE_KEY").is_some() && sandbox.setting("ORCA_STRUCTURED_SESSION").is_none() {
+        let clear = sandbox.path("\u{1b}]777;orca-container;clear\u{1b}\\")
+        std.sys.Stdio.write_err_bytes(clear.view_of()) ?? ()
+    }
+    ended?
+}
+
+/// Runs the launcher, with Orca's hook bridge beside it, and answers its exit status.
+priv fn run(
+    places: sandbox.Places,
+    spot: Spot,
+    instance: str,
+    arguments: Vec<str>,
+    signals: std.sys.SignalWatcher,
+) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let variables: Vec<str> = ["AGENT_SANDBOX_NAME=$instance", "AGENT_SANDBOX_IDENTITY=${spot.identity}"]
+    if spot.moved { variables.push("PWD=${spot.folder}") }
+    let launcher = sandbox.setting("AGENT_SANDBOX_LAUNCHER") ?? "agent-sandbox"
+    if spot.participation { return start(variables, launcher, arguments, spot.folder, signals)? }
+
+    let home = private_home(places, spot)?
+    let prepare = sandbox.setting("AGENT_SANDBOX_PREPARE_ORCA_HOOKS") ?? "agent-sandbox-prepare-orca-hooks"
+    let prepared = sandbox.status(sandbox.foreground([prepare, places.home.clone(), home.clone()], spot.folder)?)
+    if prepared != 0 { fail kit.Failed { kind: "failed", message: "could not copy Orca's hooks into the sandbox home", code: prepared } }
+    if interrupted(signals) is .Some(status) { return status }
+    if !wants_bridge() { return start(variables, launcher, arguments, spot.folder, signals)? }
+
+    let (folder, proxy) = open_bridge(places, home)?
+    let ended = try {
+        match wait_for_bridge(mut proxy, folder, signals)? {
+            .Some(status) => status,
+            .None => {
+                variables.push("ORCA_AGENT_HOOK_SOCKET=$folder/hook.sock")
+                start(variables, launcher, arguments, spot.folder, signals)?
+            },
+        }
+    }
+    sandbox.end(move proxy)
+    close_bridge(folder)
+    ended?
+}
+
+priv fn start(
+    variables: Vec<str>,
+    launcher: str,
+    arguments: Vec<str>,
+    folder: str,
+    signals: std.sys.SignalWatcher,
+) -> u8
+    needs { std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let command = sandbox.argv(sandbox.argv(["env"], variables), sandbox.argv([launcher.clone()], arguments))
+    let status = sandbox.status(sandbox.foreground(command, folder)?)
+    interrupted(signals) ?? status
+}
+
+fn interrupted(signals: std.sys.SignalWatcher) -> Option<u8> needs { std.sys.Signals } {
+    match std.sys.Signals.try_recv(signals) ?? .None {
+        .Some(signal) => .Some(sandbox.signal_status(signal)),
+        .None => .None,
+    }
+}

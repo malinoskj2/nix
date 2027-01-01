@@ -1,0 +1,28 @@
+namespace sandbox.tests
+
+test "a long alias keeps its start and a digest, and fits the egress gate's socket" {
+    assert sandbox.instance_name("sandbox-app", "-h12-34") == "agent-sandbox-sandbox-app-h12-34"
+    let long = "sandbox-a-very-long-repository-name-for-a-worktree-one"
+    let name = sandbox.instance_name(long, "-h4194304-32767")
+    assert name == "agent-sandbox-sandbox-a-very-lon-${sandbox.digest(long)[0..8]}-h4194304-32767"
+    assert sandbox.instance_name("sandbox-a-very-l-bcdefghijklmnopqrstuvwxyz", "-h4194304-32767").starts_with("agent-sandbox-sandbox-a-very-l-")
+    assert sandbox.instance_name("sandbox-a-very-l._cdefghijklmnopqrstuvwxyz", "-h4194304-32767").starts_with("agent-sandbox-sandbox-a-very-l-")
+}
+
+test "the digest is the one sha256sum prints" {
+    assert sandbox.digest("abc") == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+}
+
+test "an alias is one plain word" {
+    for good in ["a", "sandbox-bot-elma", "A.b_c-9"] { assert sandbox.is_alias(good) }
+    for bad in ["", "-a", ".a", "a b", "a/b", "é", "a\n"] { assert !sandbox.is_alias(bad) }
+}
+
+test "only the words before another program's are a tool's own" {
+    let (own, rest) = sandbox.split_command_line(["--display", "codex", "exec", "--json"])
+    assert own == ["--display", "codex"]
+    assert rest == ["exec", "--json"]
+    let (all, none) = sandbox.split_command_line(["--nope", "--json"])
+    assert all == ["--nope", "--json"]
+    assert none.is_empty()
+}

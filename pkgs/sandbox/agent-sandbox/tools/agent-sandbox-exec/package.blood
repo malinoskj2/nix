@@ -1,0 +1,9 @@
+Package {
+    name: "agent-sandbox-exec"
+    entry: "launch.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
+    deps: [
+        Dep { name: "kit", caps: [.Env, .Process, .Stdio] },
+        Dep { name: "sandbox", caps: [.Clock, .Env, .Fs, .Process, .Stdio] },
+    ]
+}

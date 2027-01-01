@@ -1239,8 +1239,9 @@ let
     text = builtins.readFile ./agent-sandbox-bot-home.sh;
   };
 
-  execAgent = writeShellApplication {
-    name = "agent-sandbox-exec";
+  execAgent = bloodTool {
+    pname = "agent-sandbox-exec";
+    description = "Run an agent in a sandbox named for its Orca workspace";
     runtimeInputs = [
       botHome
       coreutils
@@ -1252,9 +1253,7 @@ let
       AGENT_SANDBOX_PREPARE_ORCA_HOOKS = lib.getExe prepareOrcaHooks;
       AGENT_SANDBOX_LAUNCHER = lib.getExe launcher;
       AGENT_SANDBOX_MOUNT_POINT = "${./mount-point.mjs}";
-      AGENT_SANDBOX_STEAM_WORKSPACE_LIB = "${./steam-workspace.sh}";
     };
-    text = builtins.readFile ./agent-sandbox-exec.sh;
   };
 
   resumeAgent = writeShellApplication {
@@ -1403,6 +1402,7 @@ symlinkJoin {
       runCommand "agent-sandbox-exec-tests"
         {
           AGENT_SANDBOX_CLEAN = unwrapped clean;
+          AGENT_SANDBOX_EXEC = unwrapped execAgent;
           nativeBuildInputs = [
             bashInteractive
             git
@@ -1413,7 +1413,6 @@ symlinkJoin {
         }
         ''
           cp ${./agent-sandbox-bot-home.sh} agent-sandbox-bot-home.sh
-          cp ${./agent-sandbox-exec.sh} agent-sandbox-exec.sh
           cp ${./agent-sandbox-resume.sh} agent-sandbox-resume.sh
           cp ${./mount-point.mjs} mount-point.mjs
           cp ${./steam-workspace.sh} steam-workspace.sh
@@ -1440,7 +1439,7 @@ symlinkJoin {
         '';
     toolTests = linkFarm "agent-sandbox-tool-tests" (
       lib.mapAttrs (_: tool: tool.tests.unit) {
-        inherit clean killAll;
+        inherit clean execAgent killAll;
       }
     );
     launcherOpencodeTests =

@@ -1,0 +1,66 @@
+namespace launch
+
+const READY_TRIES: u64 = 100
+
+fn wants_bridge() -> bool needs { std.sys.Env } {
+    for name in ["ORCA_PANE_KEY", "ORCA_AGENT_HOOK_PORT", "ORCA_AGENT_HOOK_TOKEN"] {
+        if sandbox.setting(name).is_none() { return false }
+    }
+    true
+}
+
+/// Starts the relay between this launch and Orca's hook server and answers its folder. Orca
+/// listens only on the desktop's loopback; the container sees a Unix socket under its mounted
+/// runtime folder, which its curl shim uses for Orca's hook URLs alone.
+fn open_bridge(places: sandbox.Places, home: str) -> (str, std.sys.IoChild)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let root = "${places.runtime}/agent-sandbox-orca"
+    std.sys.Fs.make_dir_all(root) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot make $root: ${kind.message()}"),
+    }
+    if sandbox.problem(["chmod", "700", "--", root.clone()]) is .Some(why) { fail kit.failed(why) }
+    let folder = kit.capture(["mktemp", "-d", "$root/session.XXXXXXXX"], 10)?.trim()
+    // An explicit account is mounted at its own path. Without CODEX_HOME, Codex writes into the
+    // sandbox's private home, which Orca can't see there.
+    let inside_codex = sandbox.setting("CODEX_HOME") ?? "${places.home}/.codex"
+    let host_codex = sandbox.setting("CODEX_HOME") ?? "$home/.codex"
+    // Orca reads agy's transcripts to tell its root conversation, the one it resumes, from
+    // subagents.
+    let command: Vec<str> = [
+        sandbox.setting("AGENT_SANDBOX_HOOK_PROXY") ?? "", "$folder/hook.sock",
+        sandbox.setting("ORCA_AGENT_HOOK_ENDPOINT") ?? "", sandbox.setting("ORCA_AGENT_HOOK_PORT") ?? "",
+        inside_codex, host_codex,
+        "${places.home}/.gemini", "$home/.gemini",
+    ]
+    let proxy = sandbox.background(command, "$folder/proxy.log") catch {
+        failure => {
+            close_bridge(folder)
+            fail failure
+        },
+    }
+    (folder, move proxy)
+}
+
+/// Waits until the relay listens. Answers a status when a signal ended the wait.
+fn wait_for_bridge(mut proxy: std.sys.IoChild, folder: str, signals: std.sys.SignalWatcher) -> Option<u8>
+    needs { std.sys.Fs, std.sys.Signals }
+    fails { kit.Failed }
+{
+    for _ in 0..READY_TRIES {
+        if std.sys.Fs.exists("$folder/hook.sock") ?? false { return .None }
+        if interrupted(signals) is .Some(status) { return .Some(status) }
+        let ended = proxy.wait_within(20_000_000) catch { std.sys.IoError { .. } => .Some(.Unknown) }
+        if ended.is_some() {
+            let said = try { std.sys.Fs.read_text("$folder/proxy.log")?.trim() } catch {
+                std.sys.IoError { .. } => "it left no log",
+                std.Malformed => "its log is not text",
+            }
+            fail kit.failed("Orca hook bridge failed: $said")
+        }
+    }
+    fail kit.failed("timed out starting Orca hook bridge")
+}
+
+fn close_bridge(folder: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(folder) ?? () }
