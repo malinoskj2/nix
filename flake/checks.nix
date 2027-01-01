@@ -177,6 +177,7 @@
             nix-health = self'.packages.nix-health.tests.sweep;
             game-stream = self'.packages.game-stream.tests.unit;
             betterleaks-allowlist = self'.packages.betterleaks-push-gate.tests.allowlist;
+            betterleaks-push-gate = self'.packages.betterleaks-push-gate.tests.unit;
             rust-deny-template =
               pkgs.runCommand "rust-deny-template"
                 {

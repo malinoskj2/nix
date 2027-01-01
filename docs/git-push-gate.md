@@ -23,7 +23,7 @@ stdin. `core.hooksPath` doesn't turn the scan off. The agent sandbox mounts `~/.
 `/nix/store`, so the same hook applies there.
 
 For each ref the push updates, the hook
-([`pkgs/cli/betterleaks-push-gate/pre-push.sh`](../pkgs/cli/betterleaks-push-gate/pre-push.sh))
+([`pkgs/cli/betterleaks-push-gate/src`](../pkgs/cli/betterleaks-push-gate/src))
 scans:
 
 - an update: the commits between the remote's old commit and the new one;

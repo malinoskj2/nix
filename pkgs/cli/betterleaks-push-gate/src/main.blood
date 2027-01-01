@@ -1,0 +1,58 @@
+namespace gate
+
+const TOOL: str = "betterleaks-pre-push"
+const MAX_REFS_BYTES: u64 = 67_108_864
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Git pre-push hook that scans the pushed commits with Betterleaks and refuses the push when it finds a secret or can't scan.\n\nGit gives it the remote's name and URL, and one `local-ref local-oid remote-ref remote-oid` line per ref on standard input. After a clean scan it uploads Git LFS objects.",
+    after_help: "Environment:\n  BETTERLEAKS_PUSH_BYPASS=REASON  skip the scan and log the reason in the repository\n\nExit codes:\n  0 clean, 1 refused, 2 refused command line, or git-lfs's own code\n\nExample:\n  git push origin main",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "REMOTE", help: "The remote's name, or its URL when it has none")
+    remote: Option<str>
+    @cli.Command(positional: true, value_name: "URL", help: "Where the push goes")
+    url: Option<str>
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    // Git always gives two words, so help among them is a remote's name and not a request.
+    let gated = false
+    let code = kit.run<Args>(TOOL) { args =>
+        gated = true
+        try gate(args)
+    }
+    if code == 0 && !gated && std.os.args().len() > 1 {
+        refuse("a remote named like a help option wasn't scanned")
+        return 2
+    }
+    code
+}
+
+fn gate(args: Args) needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    // orca-host-git runs the gate on the host against sandbox-writable repositories and never runs
+    // their hooks.
+    let on_host = is_set("ORCA_HOST_GIT_PRE_PUSH_COUNT")
+    if !on_host { disarm_lfs_hook()? }
+    let refs = std.sys.Stdio.read_all_bytes(MAX_REFS_BYTES) catch {
+        std.sys.IoError { kind, .. } => fail refusal("cannot read the refs Git is pushing: ${kind.message()}"),
+    }
+    let updates = parse_updates(std.text.from_utf8_lossy(refs.view_of()))?
+    let remote = args.remote ?? ""
+    let url = args.url ?? ""
+    if !updates.is_empty() {
+        let reason = std.sys.Env.var("BETTERLEAKS_PUSH_BYPASS") ?? ""
+        if reason.is_empty() { scan(remote, updates)? } else { log_bypass(reason, remote, url, updates)? }
+    }
+    if !refs.is_empty() { upload_lfs(on_host, [remote.clone(), url.clone()], refs)? }
+}
+
+fn is_set(name: str) -> bool needs { std.sys.Env } {
+    match std.sys.Env.var_bytes(name) { .Some(value) => !value.is_empty(), .None => false }
+}
+
+fn refusal(reason: str) -> kit.Failed { kit.failed("$reason; push refused") }
+
+fn say(text: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("$TOOL: $text") }
+
+priv fn refuse(reason: str) needs { std.sys.Stdio } { say("$reason; push refused") }

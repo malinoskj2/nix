@@ -63,8 +63,17 @@ scan "AWS-style key after an allowed identifier" "$allowed" "$trailing_aws" refu
 scan "AWS-style key at the allowed path" "$allowed" "$awskey" refused
 scan "AWS-style key elsewhere" "$elsewhere" "$awskey" refused
 
+for words in '--help --help' '-h url' 'origin -h'; do
+  # shellcheck disable=SC2086
+  if betterleaks-pre-push $words </dev/null >log 2>&1; then
+    printf 'FAIL the gate passed without scanning for: %s\n' "$words" >&2
+    exit 1
+  fi
+done
+printf 'ok a remote named like a help option is refused\n'
+
 gate_bin=$(command -v betterleaks-pre-push)
-gate_no_lfs_bin=$(command -v betterleaks-pre-push-no-lfs)
+gate_no_lfs_bin=$GATE_NO_LFS
 git_lfs_bin=$(command -v git-lfs)
 
 lfs_config=$PWD/lfs-gitconfig
@@ -105,7 +114,7 @@ git init -q lfs-repo
   grep -q '^oid sha256:' <<<"$pointer"
 
   git push -u origin main >../lfs-push.log 2>&1
-  grep -q 'betterleaks pre-push: 1 commit(s) clean' ../lfs-push.log
+  grep -q 'betterleaks-pre-push: 1 commit(s) clean' ../lfs-push.log
   [[ -n $(find ../lfs-remote.git/lfs/objects -type f) ]]
 )
 git clone -q "file://$PWD/lfs-remote.git" lfs-clone
@@ -200,7 +209,7 @@ lfs_pre_push_runs() { grep -c 'run_command: git-lfs pre-push' "$1" || true; }
   grep -q 'Written by betterleaks-push-gate' .git/hooks/pre-push
 
   GIT_TRACE=1 git push -u origin main >../lock-push.log 2>&1
-  grep -q 'betterleaks pre-push: 3 commit(s) clean' ../lock-push.log
+  grep -q 'betterleaks-pre-push: 3 commit(s) clean' ../lock-push.log
   [[ $(lfs_pre_push_runs ../lock-push.log) == 1 ]]
   [[ $(find ../lock-remote.git/lfs/objects -type f | wc -l) == 2 ]]
 
