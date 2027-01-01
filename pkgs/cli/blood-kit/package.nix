@@ -86,6 +86,8 @@ let
       runtimeEnv ? { },
       libraries ? [ ],
       passesArguments ? false,
+      # More checks for passthru.tests, given the built tool.
+      tests ? _: { },
     }:
     let
       wrapping =
@@ -123,21 +125,23 @@ let
             ''}
             runHook postInstall
           '';
-          passthru.tests.unit = stdenvNoCC.mkDerivation (
-            workspace pname (membersOf libraries // { ${pname} = withTests directory; })
-            // {
-              name = "${pname}-tests";
-              nativeBuildInputs = [
-                blood
-                jq
-              ];
-              buildPhase = ''
-                ${testPhase}
-                ${lib.optionalString (!passesArguments) "bash ${./standard.sh} ${lib.getExe tool}"}
-              '';
-              installPhase = ''touch "$out"'';
-            }
-          );
+          passthru.tests = tests tool // {
+            unit = stdenvNoCC.mkDerivation (
+              workspace pname (membersOf libraries // { ${pname} = withTests directory; })
+              // {
+                name = "${pname}-tests";
+                nativeBuildInputs = [
+                  blood
+                  jq
+                ];
+                buildPhase = ''
+                  ${testPhase}
+                  ${lib.optionalString (!passesArguments) "bash ${./standard.sh} ${lib.getExe tool}"}
+                '';
+                installPhase = ''touch "$out"'';
+              }
+            );
+          };
           meta = {
             inherit description;
             inherit (blood.meta) platforms;
