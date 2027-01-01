@@ -67,6 +67,7 @@ in [`pkgs/cli/blood-kit`](../pkgs/cli/blood-kit), adds what the standard needs:
 | `kit.capture(argv, seconds)` | Run a program and take its output, with a time limit |
 | `kit.outcome(argv, seconds)` | The same when its exit code is an answer |
 | `kit.orca(args)` | Run an Orca command and take its result. Add `orca-json` to `runtimeInputs` |
+| `kit.orca_reply(args, seconds)` | The same when Orca's refusal is an answer, with a time limit |
 | `kit.Scripted(answers)` | Replace those programs in tests |
 
 Only the top-level help shows `after_help`, so put an example for each subcommand

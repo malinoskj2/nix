@@ -157,6 +157,8 @@ test "orca answers the result or Orca's own error" {
         let refused = try kit.orca(["worktree", "show"])
         assert refused is .Err(e) && e.message == "orca worktree show: selector_not_found"
         let silent = try kit.orca(["status"])
+        let reply = kit.orca_reply(["worktree", "show"], 60)?
+        assert !reply.ok && reply.error is .Some(error) && error.code == "x"
         assert silent is .Err(e) && e.message == "orca status gave no JSON answer: it exited with status 1: runtime is not running"
     }
 }
