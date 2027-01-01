@@ -1,0 +1,51 @@
+--- a/src/gflow_cli/mcp/instructions.py
++++ b/src/gflow_cli/mcp/instructions.py
+@@ -8,9 +8,6 @@
+ 
+ from __future__ import annotations
+ 
+-from gflow_cli import docs_catalog
+-from gflow_cli.errors import ConfigurationError
+-
+ _MCP_PREFACE = (
+     "Use registered MCP tools (not shell `gflow` commands). Always confirm with the user "
+     "before starting a credit-spending generation or raising `max_credits`. Read `gflow://docs` "
+@@ -78,8 +75,4 @@
+     """Return MCP initialization ``instructions`` matching the active spend policy."""
+     if no_spend:
+         return _NO_SPEND_INSTRUCTIONS
+-    try:
+-        body = docs_catalog.read(docs_catalog.resolve("overview")).strip()
+-    except ConfigurationError:
+-        body = _FALLBACK_OVERVIEW
+-    return _MCP_PREFACE + body
++    return _MCP_PREFACE + _FALLBACK_OVERVIEW
+--- a/src/gflow_cli/mcp/server.py
++++ b/src/gflow_cli/mcp/server.py
+@@ -294,6 +294,18 @@
+         log.info("mcp.no_spend_active", removed=removed)
+ 
+ 
++def _keep_listed_tools() -> None:
++    """Offer only the tools named in GFLOW_MCP_TOOLS, for clients that load every definition."""
++    listed = set(os.environ.get("GFLOW_MCP_TOOLS", "").split())
++    if not listed:
++        return
++    offered = {tool.name for tool in server._tool_manager.list_tools()}
++    if unknown := listed - offered:
++        raise ValueError(f"GFLOW_MCP_TOOLS names unknown tools: {', '.join(sorted(unknown))}")
++    for name in offered - listed:
++        server.remove_tool(name)
++
++
+ def _register_surfaces() -> None:
+     """Import tools/prompts/resources so their decorators register them.
+ 
+@@ -345,6 +357,7 @@
+         _video_seam_tools,
+     )
+     _apply_no_spend_policy()
++    _keep_listed_tools()
+ 
+ 
+ # ---------------------------------------------------------------------------

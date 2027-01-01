@@ -165,6 +165,7 @@
           "frame-interpolation"
           "game-latency-check"
           "game-stream"
+          "gflow-cli"
           "git-open-branch"
           "git-repo-guard"
           "safe-git"

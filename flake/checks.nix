@@ -240,6 +240,7 @@
             basalt-a3b-media = self'.packages.basalt-a3b.tests.media;
             dory2 = self'.packages.dory2.tests.bridge;
             secrets-eval = import ../hosts/common/optional/secret-store-eval-test.nix { inherit inputs pkgs; };
+            gflow-cli = self'.packages.gflow-cli.tests.settings;
             soulseek-rs = self'.packages.soulseek-rs.tests.watchdog;
             gdrive-eval = import ../hosts/common/optional/gdrive-eval-test.nix { inherit inputs pkgs; };
             memory-notifications =

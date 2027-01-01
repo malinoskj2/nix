@@ -722,6 +722,21 @@ Treat a bump as a hardware change and test it on the device.
   addresses in its `mcp_nixos/config.py` with
   [the hosts it needs](agent-egress.md#hosts-the-nixos-mcp-server-uses), and
   search its source for new uses of `subprocess`.
+- **gflow-cli.** [`pkgs/gflow-cli/`](../pkgs/gflow-cli) builds one PyPI sdist of
+  the Google Flow command line, `home`'s `gflow` MCP server. Its wrapper turns
+  off usage uploads (`GFLOW_CLI_TELEMETRY`) and the daily PyPI check
+  (`GFLOW_CLI_UPDATE_CHECK`), ignores a `.env` in the working directory, and
+  drives nixpkgs' Google Chrome. It uses its own browser profile in
+  `~/.local/share/gflow-cli`, which `gflow auth login --browser chrome` signs in.
+  gflow accepts only one Playwright minor, so the package takes that wheel from
+  PyPI with nixpkgs' Node. To move it, change `version` and the hash, then take
+  the Playwright version and wheel URL from the sdist's `uv.lock` and compare its
+  `dependencies`. Leave out the `patchright` extra, a patched browser driver.
+  Rebase [`compact-mcp.patch`](../pkgs/gflow-cli/compact-mcp.patch), which
+  shortens the server's instructions and adds `GFLOW_MCP_TOOLS`, the list of
+  tools Antigravity and OpenCode get. The capture fails if one of them is renamed.
+  Before landing, search the source for new hosts, `subprocess` calls and
+  `GFLOW_CLI_*` settings that send data, and build `'.#gflow-cli.tests.settings'`.
 - **r2mcp.** [`pkgs/r2mcp/`](../pkgs/r2mcp) builds one radareorg/radare2-mcp
   tag against nixpkgs' radare2. Move it with radare2's major version, then
   check `tools/list` and an `open_file` and `list_functions` call over stdio.

@@ -12,6 +12,7 @@
     ../features/discord-context.nix
     ../features/dory2.nix
     ../features/dev.nix
+    ../features/gflow.nix
     ../features/native.nix
     ../features/personal.nix
     ../features/rust
