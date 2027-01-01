@@ -1,0 +1,157 @@
+namespace ghbot
+
+/// How long the broker may stay silent: it answers once, after everything it asks GitHub.
+const PATIENCE: u64 = 300
+
+/// Whether a request that got no answer may have changed something.
+@derive(Copy)
+enum Effect { Reads, Writes }
+
+fn request(op: str) -> std.json.ObjectBuilder {
+    let asked = std.json.object()
+    asked.push("op", broker.text(op))
+    asked
+}
+
+fn about(op: str, repo: str) -> std.json.ObjectBuilder {
+    let asked = request(op)
+    asked.push("repo", broker.text(repo))
+    asked
+}
+
+fn push_given(mut asked: std.json.ObjectBuilder, key: str, given: Option<str>) {
+    if given is .Some(value) { asked.push(key, broker.text(value)) }
+}
+
+fn ask(asked: std.json.Value, effect: Effect) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    ask_within(asked, effect, PATIENCE)?
+}
+
+fn ask_within(asked: std.json.Value, effect: Effect, seconds: u64) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let path = socket(.Gh)?
+    let reply = broker.ask(path, asked.encode(), broker.Asking { seconds }) catch {
+        lost => fail kit.failed("the GitHub broker ${if lost.trouble is .Closed { "closed the connection without a reply" } else { lost.reason() }}. ${next_step(lost, effect)}"),
+    }
+    if broker.refusal(reply) is .Some(reason) { fail kit.failed(reason) }
+    reply
+}
+
+priv fn next_step(lost: broker.Lost, effect: Effect) -> str {
+    if effect is .Writes && lost.may_have_acted() {
+        "It may have been done: check with '$TOOL read' before repeating it"
+    } else {
+        "Tell Jesse if it stays that way"
+    }
+}
+
+/// Sends a write, and prints the parts of the answer at `keys` or all of it as JSON.
+fn write(move asked: std.json.ObjectBuilder, keys: [str], json: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let reply = ask(asked.finish(), .Writes)?
+    if json { print_value(reply)? } else { print_parts(reply, keys)? }
+}
+
+@derive(Copy)
+enum Socket { Gh, Push }
+
+/// The socket of this bot: the sandbox's own, or on the host that of the bot home this runs in.
+/// The broker takes the socket as the caller's identity.
+fn socket(which: Socket) -> str needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let name = match which { .Gh => "gh.sock", .Push => "push.sock" }
+    if broker.setting("AGENT_GITHUB_SOCKET") is .Some(given) {
+        let folder: Option<str> = try std.path.parent(given)
+        let path = if which is .Gh { given } else { std.path.join(folder ?? ".", name) }
+        if broker.exists(path) { return path }
+        fail kit.failed(match which {
+            .Gh => "this sandbox has no GitHub identity: only bots get one (launched from ~/.orca/bots/<name>); workers report to Tohru",
+            .Push => "this bot doesn't push; Tohru pushes branches",
+        })
+    }
+    let .Some(bot) = broker.bot_here() else {
+        fail kit.failed("no GitHub identity for this session: only bots have one, found from a bot home (~/.orca/bots/<name>); workers report to Tohru")
+    }
+    let path = "${broker.setting("AGENT_GITHUB_ROOT") ?? "/run/agent-broker/github"}/agent/$bot/$name"
+    if broker.exists(path) { return path }
+    fail kit.failed(match which {
+        .Gh => "no GitHub socket for $bot at $path; is agent-broker-github running and $bot in agentBroker.github.bots?",
+        .Push => "$bot doesn't push; Tohru pushes branches",
+    })
+}
+
+/// The text in the file that `option` names, or in standard input for `-`.
+fn text_from(path: str, option: str) -> str needs { std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    let bytes = try {
+        if path == "-" { std.sys.Stdio.read_all_bytes(MAX_TEXT)? } else {
+            let read = std.bytes.Bytes.new()
+            std.sys.Fs.read_into(path, mut read)?
+            read
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $option ${if path == "-" { "from standard input" } else { path }}: ${kind.message()}"),
+    }
+    let decoded: Option<str> = try bytes.to_str()
+    let .Some(text) = decoded else { fail kit.failed("$option must be valid UTF-8") }
+    text
+}
+
+const MAX_TEXT: u64 = 4_194_304
+
+fn thread_number(option: str, number: u64) -> std.json.Value fails { kit.Failed } {
+    if number == 0 || number > 9_999_999_999 { fail kit.usage("$option must be a positive number, not $number") }
+    std.json.Value.from_u64(number)
+}
+
+fn item_number(given: str) -> str fails { kit.Failed } {
+    let digits = std.text.strip_prefix(given, "#") ?? given.clone()
+    let number: Option<u64> = try std.num.parse_u64(digits)
+    if number is .Some(n) && n > 0 && digits.len() <= 10 && broker.is_digit(digits.byte(0)) && digits.byte(0) != '0' { return digits }
+    fail kit.usage("--item must be an Orca item number, not '$given'")
+}
+
+fn line_note(given: str) -> std.json.Value fails { kit.Failed } {
+    let parts = given.split(":")
+    if parts.len() >= 3 && !parts[0].is_empty() {
+        let line: Option<u64> = try std.num.parse_u64(parts[1])
+        let body = given[parts[0].len() + parts[1].len() + 2..given.len()].clone()
+        if line is .Some(number) && !body.is_empty() {
+            let note = std.json.object()
+            note.push("path", broker.text(parts[0]))
+            note.push("line", std.json.Value.from_u64(number))
+            note.push("body", broker.text(body))
+            return note.finish()
+        }
+    }
+    fail kit.usage("--note must be PATH:LINE:TEXT, not '$given'")
+}
+
+fn text_of(value: std.json.Value, key: str) -> str { broker.text_at(value, key) ?? "" }
+
+/// The value at `key` as text, for a number or a truth value too.
+fn plain(value: std.json.Value, key: str) -> str {
+    match broker.value_at(value, key) {
+        .Null => "",
+        .Str { value: text } => text.clone(),
+        other => other.encode(),
+    }
+}
+
+fn print_value(value: std.json.Value) needs { std.sys.Stdio } fails { kit.Failed } {
+    kit.print("${std.json.encode_pretty(value)}\n")?
+}
+
+fn print_parts(reply: std.json.Value, keys: [str]) needs { std.sys.Stdio } fails { kit.Failed } {
+    let parts: Vec<str> = []
+    for key in keys {
+        let value = plain(reply, key)
+        if !value.is_empty() { parts.push("$key: $value") }
+    }
+    kit.print("${std.text.join(parts, "  ")}\n")?
+}

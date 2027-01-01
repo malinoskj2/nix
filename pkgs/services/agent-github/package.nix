@@ -1,6 +1,8 @@
 {
   betterleaks,
   betterleaks-push-gate,
+  blood-kit,
+  broker-client,
   esbuild,
   fetchurl,
   gh,
@@ -48,7 +50,7 @@ let
 
   programs = runCommand "agent-github-programs" { nativeBuildInputs = [ esbuild ]; } ''
     cd ${programsSource}
-    ${bundle} broker.ts client.ts setup.ts --outdir="$out"
+    ${bundle} broker.ts setup.ts --outdir="$out"
   '';
 
   pushPrograms =
@@ -114,17 +116,16 @@ let
     '';
   };
 
-  client = writeShellApplication {
-    name = "ghbot";
+  client = blood-kit.buildTool {
+    pname = "ghbot";
+    directory = ./ghbot;
+    description = "Act on GitHub as an agent's own GitHub App through the host's GitHub broker";
+    libraries = [ broker-client ];
     runtimeInputs = [
+      gh
       git
       pushClient
     ];
-    text = ''
-      ${unsetNode}
-      export GHBOT_GH=''${GHBOT_GH:-${lib.getExe gh}}
-      exec ${lib.getExe nodejs-slim} ${programs}/client.mjs "$@"
-    '';
   };
 
   setup = writeShellApplication {
@@ -144,6 +145,7 @@ symlinkJoin {
   ];
   passthru = {
     inherit client setup;
+    tests.unit = client.tests.unit;
     tests.github =
       runCommand "agent-github-tests"
         {

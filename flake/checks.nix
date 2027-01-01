@@ -153,6 +153,7 @@
               }).tests.unit;
             agent-egress = self'.packages.agent-egress.tests.egress;
             agent-github = self'.packages.agent-github.tests.github;
+            agent-github-client = self'.packages.agent-github.tests.unit;
             agent-github-push = self'.packages.agent-github.tests.push;
             agent-mail = self'.packages.agent-mail.tests.mail;
             agent-vault = self'.packages.agent-vault.tests.services;

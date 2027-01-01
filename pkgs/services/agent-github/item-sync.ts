@@ -28,13 +28,6 @@ function field(value: unknown): string {
   return Array.from(string(value)).slice(0, MAX_FIELD).join("");
 }
 
-export function snapshotOf(item: JsonObject): Snapshot {
-  const number = int(item["number"]);
-  const itemStatus = status(item["status"]);
-  if (number === undefined || number <= 0 || itemStatus === undefined) throw new Refused("Orca's item has no number or a status this ghbot doesn't know");
-  return { number, title: field(item["title"]), description: field(item["description"]), doneMeans: field(item["doneMeans"]), status: itemStatus };
-}
-
 // The broker reads a snapshot from the client as untrusted input and keeps only well-formed fields.
 export function parseSnapshot(value: unknown): Snapshot {
   if (!isObject(value)) throw new Refused("snapshot is missing");

@@ -26,7 +26,7 @@ import { int, object, objects, Refused, string } from "./protocol.ts";
 import type { JsonObject } from "./protocol.ts";
 import { servePush } from "./push-server.ts";
 import { serve } from "./socket-server.ts";
-import { digest, snapshotOf } from "./item-sync.ts";
+import { digest, parseSnapshot } from "./item-sync.ts";
 import type { Snapshot } from "./item-sync.ts";
 import { State } from "./state.ts";
 import { actor, addressed, classify, contentOf, isFork, judge, ownerAuthorized } from "./trust.ts";
@@ -306,11 +306,10 @@ void test("read tokens are read-only, scoped to one repository and revocable onl
 });
 
 async function client(w: World, bot: string, args: string[], extra: Record<string, string> = {}) {
-  const command = process.env["AGENT_GITHUB_TEST_CLIENT"];
-  const program = command ?? process.execPath;
-  const argv = command === undefined ? [join(HERE, "client.ts"), ...args] : args;
+  const program = process.env["AGENT_GITHUB_TEST_CLIENT"];
+  assert.ok(program, "AGENT_GITHUB_TEST_CLIENT must name the built ghbot");
   const env: Record<string, string> = { PATH: process.env["PATH"] ?? "", AGENT_GITHUB_SOCKET: join(w.root, "agent", bot, "gh.sock"), ...extra };
-  const child = spawn(program, argv, { env, stdio: ["pipe", "pipe", "pipe"], cwd: w.dir });
+  const child = spawn(program, args, { env, stdio: ["pipe", "pipe", "pipe"], cwd: w.dir });
   let stdout = "";
   let stderr = "";
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
@@ -709,6 +708,13 @@ void test("ghbot inbox --pending gates the hourly automation", async (t) => {
   t.after(w.close);
   const empty = await client(w, "tohru", ["inbox", "--pending"]);
   assert.equal(empty.code, 1);
+  const unreachable = { AGENT_GITHUB_SOCKET: join(w.dir, "missing.sock") };
+  for (const precheck of [["inbox", "--sync", "--pending"], ["issue", "sync", "--all", "--check"]]) {
+    const broken = await client(w, "tohru", precheck, unreachable);
+    assert.equal(broken.code, 0, "a broken broker starts the run that reports it");
+    assert.match(broken.stderr, /no GitHub identity/);
+  }
+  assert.equal((await client(w, "tohru", ["inbox", "--pendin"])).code, 2);
   w.fake.addThread(REPO, { number: 40, author: OWNER, title: "New", body: "text with ~~~ fences" });
   const pending = await client(w, "tohru", ["inbox", "--sync", "--pending"]);
   assert.equal(pending.code, 0, pending.stderr);
@@ -1517,7 +1523,7 @@ function move(item: FakeItem, to: string, note?: string, actor: "owner" | "bot" 
 
 function snap(item: FakeItem): Snapshot {
   const { events: _events, ...rest } = item;
-  return snapshotOf(rest);
+  return parseSnapshot(rest);
 }
 
 async function sync(w: World, item: FakeItem, repo = REPO, bot = "tohru"): Promise<JsonObject> {
@@ -1697,7 +1703,7 @@ void test("reconciliation stops on a missing launcher and retries only a transie
   const args = ["issue", "sync", "--all"];
   const missing = await client(w, "tohru", args, env);
   assert.equal(missing.code, 1);
-  assert.match(missing.stderr, /ENOENT/);
+  assert.match(missing.stderr, /can't run/);
   assert.match(missing.stderr, /skipping 3 remaining/);
   const check = await client(w, "tohru", [...args, "--check"], env);
   assert.equal(check.code, 0);

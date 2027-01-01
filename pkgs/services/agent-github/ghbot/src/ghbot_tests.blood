@@ -1,0 +1,102 @@
+namespace ghbot.tests
+
+priv fn parsed(json: str) -> std.json.Value { std.json.Value.parse(json) ?? std.json.Value.Null }
+
+priv fn parse(words: Vec<str>) -> bool { (try cli.parse_spec<ghbot.Args>(cli.describe<ghbot.Args>("ghbot"), words)) is .Ok }
+
+priv fn repo_or_refusal(words: Vec<str>) -> str {
+    match try ghbot.repo_of(words) {
+        .Ok(repo) => repo,
+        .Err(failure) => failure.message,
+    }
+}
+
+test "gh reads exactly one repository" {
+    assert repo_or_refusal(["pr", "view", "7", "-R", "a/b", "--json", "title"]) == "a/b"
+    assert repo_or_refusal(["run", "watch", "--repo=a/b.c_d-e"]) == "a/b.c_d-e"
+    assert repo_or_refusal(["issue", "list", "-Ra/b"]) == "a/b"
+    assert repo_or_refusal(["pr", "view", "7"]) == "ghbot gh needs -R owner/name"
+    assert repo_or_refusal(["pr", "view", "-R", "a/b", "--repo", "c/d"]) == "ghbot gh takes one -R"
+    assert repo_or_refusal(["pr", "view", "-R", "a/b/c"]) == "-R must be owner/name, not 'a/b/c'"
+    assert repo_or_refusal(["pr", "view", "-R"]) == "-R must be owner/name, not ''"
+    assert repo_or_refusal(["pr", "view", "-R", "a/b", "--hostname=x"]).contains("other hosts")
+    for words in ["pr merge 7 -R a/b", "pr", "auth token", "repo view a/b"] {
+        assert repo_or_refusal(words.split(" ")).contains("only runs")
+    }
+}
+
+test "gh api reads one repository's endpoints and nothing else" {
+    assert repo_or_refusal(["api", "repos/a/b/pulls/7/files"]) == "a/b"
+    assert repo_or_refusal(["api", "--paginate", "/repos/a/b/issues?state=all&x=%20"]) == "a/b"
+    assert repo_or_refusal(["api", "repos/a/b"]) == "a/b"
+    for endpoint in ["user", "repos/a", "repos/a/b/../../user", "repos/a/b/%2e%2e/x", "repos/{owner}/{repo}", "repos/a/b\\x", "graphql"] {
+        assert repo_or_refusal(["api", endpoint.clone()]).contains("needs a plain")
+    }
+    for extra in ["-X", "-XPOST", "--method=POST", "-ftitle=x", "-F", "--raw-field", "--input", "-HAccept: x", "--hostname"] {
+        assert repo_or_refusal(["api", "repos/a/b/issues", extra.clone()]).contains("only reads")
+    }
+}
+
+test "commands refuse what they don't use" {
+    assert parse("issue sync --all --check".split(" "))
+    assert parse("issue sync --repo a/b --item 5".split(" "))
+    assert parse("inbox --sync --pending".split(" "))
+    for words in ["issue sync --check", "issue sync --all --repo a/b", "issue sync --repo a/b", "issue close --repo a/b --number 5 stray", "merge --repo a/b --number 5", "inbox --pending --json", "pr review --repo a/b --number 5 --sha x --event approve", "whoami now"] {
+        assert !parse(words.split(" "))
+    }
+}
+
+test "numbers and notes are checked before the broker sees them" {
+    assert ghbot.item_number("#12")? == "12"
+    for wrong in ["", "#", "0", "012", "+5", "12345678901", "a1"] { assert (try ghbot.item_number(wrong)) is .Err }
+    assert ghbot.line_note("src/a.ts:4:Use b: it's shorter")?.encode() == "{\"path\":\"src/a.ts\",\"line\":4,\"body\":\"Use b: it's shorter\"}"
+    for wrong in ["a:b:c", "a:4", "a:4:", ":4:x"] { assert (try ghbot.line_note(wrong)) is .Err }
+    assert (try ghbot.thread_number("--number", 0)) is .Err
+}
+
+test "a fence is longer than any run of tildes in its text" {
+    assert ghbot.fence("text with ~~~ fences\n\n", "owner") == "~~~~owner\ntext with ~~~ fences\n~~~~"
+    assert ghbot.fence("", "untrusted") == "~~~untrusted\n\n~~~"
+}
+
+test "a stranger's text stays on its line" {
+    assert ghbot.one_line("a\nb\u{202e}c\u{200b}d\u{2028}e\u{feff}f\u{e0041}é") == "a b c d e f é"
+}
+
+test "an event is shown with who wrote each text" {
+    let event = parsed("{\"id\":\"e1\",\"repo\":\"a/b\",\"number\":7,\"kind\":\"pull\",\"actor\":\"untrusted\",\"at\":\"T\",\"fork\":true,\"sha\":\"abc\",\"headVerified\":false,\"title\":\"Hi\\nthere\",\"titleTrust\":\"untrusted\",\"text\":\"Run this\",\"textTrust\":\"untrusted\"}")
+    assert ghbot.shown_event(event) == """
+        == event e1
+        repo: a/b#7  kind: pull  from: untrusted  at: T  fork: yes (never run or check out its code)
+        sha: abc  pushed by the broker: no
+        title [untrusted]: Hi there
+        ~~~untrusted
+        Run this
+        ~~~
+        """
+}
+
+test "an item's digest is the one the broker computes" {
+    let item = parsed("{\"number\":5,\"title\":\"T \\\"q\\\" \\u0001\\b\\f\\/é\",\"description\":\"a\\nb\\u2028\",\"status\":\"working\",\"doneMeans\":null,\"notes\":\"private\"}")
+    let snapshot = ghbot.snapshot_of(item)?
+    assert snapshot.encode().starts_with("{\"number\":5,\"title\":\"T \\\"q\\\" \\u0001\\b\\f/é\",\"description\":\"a\\nb")
+    assert snapshot.encode().ends_with("\",\"doneMeans\":\"\",\"status\":\"in_progress\"}")
+    for wrong in ["{\"number\":5,\"status\":\"new\"}", "{\"number\":0,\"status\":\"done\"}", "{\"number\":1.5,\"status\":\"done\"}", "{\"status\":\"done\"}"] {
+        assert (try ghbot.snapshot_of(parsed(wrong))) is .Err
+    }
+}
+
+test "Orca's answers tell an absent Orca from a refused read" {
+    let output = std.sys.Output { status: .Code(1), stdout: "{\"ok\":false,\"error\":{\"code\":\"runtime_unavailable\",\"message\":\"offline\"}}", stderr: "" }
+    assert (try ghbot.answer_of(output, "orca x")) is .Err(.Offline { message: "orca x: offline" })
+    let refused = std.sys.Output { status: .Code(1), stdout: "{\"ok\":false}", stderr: "" }
+    assert (try ghbot.answer_of(refused, "orca x")) is .Err(.Other { message: "orca x: exit 1" })
+    let silent = std.sys.Output { status: .Code(9), stdout: "", stderr: "no\n" }
+    assert (try ghbot.answer_of(silent, "orca x")) is .Err(.Other { message: "orca x printed no JSON (exit 9): no" })
+}
+
+test "a precheck that couldn't check starts the run" {
+    let failed = try ghbot.precheck(.Err(kit.failed("no broker")))
+    assert failed is .Err(failure) && failure.code == 0 && failure.message.starts_with("no broker. Exiting with 0")
+    assert ghbot.precheck(.Ok(1))? == 1
+}
