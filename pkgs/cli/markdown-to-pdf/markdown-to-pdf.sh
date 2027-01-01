@@ -1,14 +1,62 @@
 #!/usr/bin/env bash
 
-die() {
-  echo "$1" >&2
-  exit 1
+usage() {
+  cat <<'USAGE'
+Usage: markdown-to-pdf [--force] INPUT.md [OUTPUT.pdf]
+
+Typesets a Markdown file, with its Mermaid diagrams, as a PDF and prints the PDF's path.
+Without OUTPUT.pdf it is written beside the input, under the same name.
+
+Options:
+  --force     Replace OUTPUT.pdf if it exists
+  -h, --help  Show this help
+
+Example: markdown-to-pdf --force notes/design.md design.pdf
+USAGE
 }
 
-[[ $# -ge 1 && $# -le 2 ]] || die "Usage: markdown-to-pdf INPUT.md [OUTPUT.pdf]"
-input=$1
-[[ -f $input ]] || die "markdown-to-pdf: no such file: $input"
-output=${2:-${input%.*}.pdf}
+die() {
+  echo "markdown-to-pdf: $1" >&2
+  exit "${2:-1}"
+}
+
+refuse() {
+  die "$1; see markdown-to-pdf --help" 2
+}
+
+force=
+files=()
+while (($#)); do
+  case $1 in
+    -h | --help)
+      usage
+      exit
+      ;;
+    --force) force=1 ;;
+    --)
+      shift
+      files+=("$@")
+      break
+      ;;
+    -*) refuse "unknown option $1" ;;
+    *) files+=("$1") ;;
+  esac
+  shift
+done
+((${#files[@]})) || refuse "INPUT.md is missing"
+((${#files[@]} <= 2)) || refuse "too many files: ${files[*]:2}"
+
+input=${files[0]}
+[[ -f $input ]] || die "no such file: $input"
+name=${input##*/}
+folder=${input%"$name"}
+[[ $name != ?*.* ]] || name=${name%.*}
+output=${files[1]:-$folder$name.pdf}
+[[ ! $output -ef $input ]] || die "the output would replace $input; name another file"
+[[ -n $force || ! -e $output ]] || die "$output exists; pass --force to replace it"
+# pandoc would read a leading dash as an option.
+[[ $input != -* ]] || input=./$input
+[[ $output != -* ]] || output=./$output
 
 workdir=$(mktemp -d)
 trap 'rm -rf "$workdir"' EXIT
@@ -43,7 +91,7 @@ while IFS= read -r line || [[ -n $line ]]; do
   fi
 done <"$input"
 
-[[ -z $diagram ]] || die "markdown-to-pdf: unclosed Mermaid block in $input"
+[[ -z $diagram ]] || die "unclosed Mermaid block in $input"
 
 pandoc "$rendered" \
   --resource-path="$workdir:$(dirname "$input")" \
