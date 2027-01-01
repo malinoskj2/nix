@@ -512,6 +512,16 @@ Treat a bump as a hardware change and test it on the device.
   up. Orca reads agy's hook payloads and transcripts, so check that an agy
   session in a sandbox shows working and done in Orca's sidebar and resumes
   in a sandbox after Orca restarts.
+- **Blood.** [`pkgs/blood/`](../pkgs/blood) installs the official x86_64 Linux
+  release that `source.json` names, with its precompiled `std`, and points it at
+  Clang with LLD. Releases come almost daily and break code, so move it only when
+  a project needs to: `pkgs/blood/update.sh [VERSION]` takes the digest from the
+  release's `SHA256SUMS.txt`, then builds the package and
+  `checks.x86_64-linux.blood`, which builds, tests and runs a program offline in
+  the Nix sandbox. Blood's own packages lock to the compiler's version, so run
+  `blood pkg update` in projects that use them. The wrapper sets
+  `BLOOD_TOOLCHAIN_AUTO=0`, so a project that pins another version gets an error
+  rather than a download.
 - **Betterleaks.** [`pkgs/betterleaks-push-gate/`](../pkgs/betterleaks-push-gate)
   takes the release's `betterleaks`. The global pre-push scan
   ([git-push-gate.md](git-push-gate.md)) is a config-based hook, which needs

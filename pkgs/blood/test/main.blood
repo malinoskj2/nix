@@ -1,0 +1,13 @@
+namespace greeter
+
+pub fn greet(name: str) -> str {
+    "hello from $name\n"
+}
+
+pub fn main() needs { std.sys.Stdio } fails { std.sys.IoError } {
+    std.sys.Stdio.write_out(greet("blood"))?
+}
+
+test "greets by name" {
+    assert greet("nix") == "hello from nix\n"
+}

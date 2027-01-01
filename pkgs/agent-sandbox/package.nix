@@ -15,6 +15,7 @@
   bat,
   bc,
   betterleaks-push-gate,
+  blood,
   btop,
   buildEnv,
   cacert,
@@ -843,6 +844,7 @@ let
     ++ lib.optionals full [
       antigravity-cli
       blender'
+      blood
       frame-interpolation
       game-stream
       gflow-cli
