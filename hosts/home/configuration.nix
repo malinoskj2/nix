@@ -358,7 +358,19 @@ in
   environment.systemPackages = with pkgs; [
     bot-sandbox-refresh
     main-checkout-report
-    nix-health
+    (nix-health.override {
+      disks =
+        let
+          models = config.home-manager.users.jesse.services.local-models;
+        in
+        [
+          "/"
+          "/home"
+          "/mnt/scratch"
+          models.root
+          models.stores.install
+        ];
+    })
     nix-land
     orca-restart
     repo-land

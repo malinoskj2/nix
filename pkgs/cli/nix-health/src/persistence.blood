@@ -1,0 +1,95 @@
+namespace health
+
+/// Files that run for the user but didn't come from the Nix store: units, autostart entries and
+/// programs hidden among Nix's own data.
+fn unmanaged(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let data = "$home/.local/share/nix"
+    let found: Vec<str> = []
+    for dir in ["$home/.config/systemd/user", "$home/.local/share/systemd/user", "$home/.config/autostart", data.clone()] {
+        scan(dir, dir == data, mut found)
+    }
+    found
+}
+
+priv fn scan(path: str, nix_data: bool, mut found: Vec<str>) needs { std.sys.Fs } {
+    let kind = match try std.sys.Fs.lstat(path) {
+        .Ok(stat) => stat.kind,
+        .Err(error) => {
+            if !(error.kind is .NotFound) { found.push("cannot scan ${quoted(path)}: ${error.kind.message()}") }
+            return
+        },
+    }
+    if kind == .Dir {
+        let listing = std.sys.Fs.list_lossless(path) catch { error => {
+            found.push("cannot scan ${quoted(path)}: ${error.kind.message()}")
+            return
+        } }
+        if !listing.invalid.is_empty() { found.push("${listing.invalid.len()} name(s) that aren't UTF-8 in ${quoted(path)}") }
+        let names = [entry.name.clone() for entry in listing.entries]
+        names.sort()
+        for name in names { scan("$path/$name", nix_data, mut found) }
+        return
+    }
+    if kind != .File && kind != .Symlink || is_in_store(path) { return }
+    if nix_data && !is_suspicious(path, kind, mut found) { return }
+    found.push(quoted(path))
+}
+
+priv fn is_in_store(path: str) -> bool needs { std.sys.Fs } {
+    let exists = target_of(path)
+    exists.is_some() && (std.sys.Fs.resolve(path) ?? "").starts_with("/nix/store/")
+}
+
+/// Whether a file in Nix's own data folder is a program, by its mode, its name or its contents.
+priv fn is_suspicious(path: str, kind: std.sys.FileKind, mut found: Vec<str>) -> bool needs { std.sys.Fs } {
+    let target = target_of(path)
+    if target is .Some(stat) && stat.mode & 0o111 != 0 { return true }
+    let parts = path.split("/")
+    let name = parts[parts.len() - 1]
+    if name == "nix-update" || name.starts_with("ligolo") { return true }
+    if kind != .File { return false }
+    match try is_elf(path) {
+        .Ok(elf) => elf,
+        .Err(error) => {
+            found.push("cannot read ${quoted(path)}: ${error.kind.message()}")
+            false
+        },
+    }
+}
+
+/// A raced symlink or FIFO must not redirect or stall the scan.
+priv fn is_elf(path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    let magic = std.bytes.Bytes.new()
+    let read = try {
+        if std.sys.Fs.stat_fd(file)?.kind == .File { let _ = std.sys.Fs.read_at(file, 0, 4, mut magic)? }
+    }
+    std.sys.Fs.close_quiet(move file)
+    read?
+    magic == std.bytes.of_str("\x7fELF")
+}
+
+/// `text` as one word for a shell, so a newline in a name can't pass for a line of the report.
+fn quoted(text: str) -> str {
+    let plain = true
+    let escaped = ""
+    for byte in std.bytes.of_str(text) {
+        let safe = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9')
+            || one_of(byte, "/._-+:@%,=")
+        if !safe { plain = false }
+        if byte == '\n' { escaped.push("\\n") } else if byte == '\t' { escaped.push("\\t") } else if byte == '\'' || byte == '\\' {
+            escaped.push("\\")
+            std.text.push_char(mut escaped, std.text.Char(byte.to_u32()))
+        } else if byte < 32 || byte > 126 {
+            escaped.push("\\${byte / 64}${byte / 8 % 8}${byte % 8}")
+        } else {
+            std.text.push_char(mut escaped, std.text.Char(byte.to_u32()))
+        }
+    }
+    if plain { text.clone() } else { "$$'$escaped'" }
+}
+
+priv fn one_of(byte: u8, set: str) -> bool {
+    for other in std.bytes.of_str(set) { if other == byte { return true } }
+    false
+}

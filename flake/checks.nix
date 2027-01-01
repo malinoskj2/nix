@@ -176,6 +176,7 @@
             target-sweep = self'.packages.target-sweep.tests.sweep;
             target-sweep-unit = self'.packages.target-sweep.tests.unit;
             nix-health = self'.packages.nix-health.tests.sweep;
+            nix-health-unit = self'.packages.nix-health.tests.unit;
             game-stream = self'.packages.game-stream.tests.unit;
             betterleaks-allowlist = self'.packages.betterleaks-push-gate.tests.allowlist;
             rust-deny-template =

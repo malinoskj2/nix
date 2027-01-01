@@ -1,0 +1,202 @@
+namespace health
+
+/// Pages of a hundred workers to read before giving up on a listing that never ends.
+const MAX_PAGES: u64 = 100
+
+@derive(std.Json)
+pub struct Named { id: str = "" }
+
+@derive(std.Json)
+priv struct Host { kind: str = "" }
+
+@derive(std.Json)
+priv struct Stage { activity: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Liveness { verdict: str = "" }
+
+@derive(std.Json)
+priv struct Attention { categories: Vec<str> = [] }
+
+@derive(std.Json)
+priv struct Projection {
+    workspace: Option<Named> = .None
+    host: Option<Host> = .None
+    stage: Option<Stage> = .None
+    liveness: Liveness
+    attention: Option<Attention> = .None
+    outcome: Option<str> = .None
+}
+
+/// One dispatch of `orca orchestration worker-list --full`.
+@derive(std.Json)
+pub struct Worker {
+    dispatchId: str
+    taskId: Option<str> = .None
+    runId: Option<str> = .None
+    terminalState: Option<str> = .None
+    projection: Projection
+}
+
+@derive(std.Json)
+priv struct Page { nextCursor: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Workers { workers: Vec<Worker>, page: Option<Page> = .None }
+
+@derive(std.Json)
+priv struct Task { id: str, created_at: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Tasks { tasks: Vec<Task> }
+
+fn stuck_workers(hours: u64) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let found: Vec<str> = []
+    let workers: Map<str, Worker> = Map.new()
+    for state in ["active", "reclaimable", "retained", "release_pending", "release_unknown"] {
+        if (try list_workers(state, mut workers)) is .Err(failure) { found.push("cannot list $state workers: ${first_line(failure.message)}") }
+    }
+    let ids = [id.clone() for id in workers.keys()]
+    ids.sort()
+    for id in ids {
+        let .Some(worker) = workers.lookup(id) else { continue }
+        let .Some(problem) = worker.problem() else { continue }
+        let gone = worker.is_exited_here() && is_gone(worker.place())
+        let said = if gone { "workspace gone, safe to release" } else { problem }
+        found.push("$id ${worker.taskId ?? "null"} in ${worker.place()}: $said")
+    }
+    let ages: Map<str, Vec<Task>> = Map.new()
+    for id in ids {
+        let .Some(worker) = workers.lookup(id) else { continue }
+        if !worker.is_working() { continue }
+        let run = worker.runId ?? ""
+        if !ages.contains_str(run) {
+            let listed = match try answer<Tasks>(["orchestration", "task-list", "--run", run.clone(), "--full"]) {
+                .Ok(reply) => reply.tasks.clone(),
+                .Err(failure) => {
+                    found.push("cannot read the tasks of $run: ${first_line(failure.message)}")
+                    []
+                },
+            }
+            let _ = ages.insert(run.clone(), listed)
+        }
+        let task = worker.taskId ?? ""
+        for listed in ages.lookup(run) ?? [] {
+            if listed.id != task { continue }
+            match age_hours(listed.created_at ?? "") {
+                .Some(age) => if age > hours { found.push("$task in ${worker.place()}: still in progress after $age h") },
+                .None => found.push("$task in ${worker.place()}: cannot tell when it started"),
+            }
+        }
+    }
+    found
+}
+
+priv fn list_workers(state: str, mut workers: Map<str, Worker>) needs { std.sys.Process } fails { kit.Failed } {
+    let cursor: Option<str> = .None
+    for _ in 0..MAX_PAGES {
+        let args: Vec<str> = ["orchestration", "worker-list", "--terminal-state", state.clone(), "--limit", "100", "--full"]
+        if cursor is .Some(at) { args.append_cloned(["--cursor", at.clone()]) }
+        let reply = answer<Workers>(args)?
+        for worker in reply.workers { let _ = workers.insert(worker.dispatchId.clone(), worker.clone()) }
+        cursor = reply.page.map { move page => page.nextCursor } ?? .None
+        if (cursor ?? "").is_empty() { return }
+    }
+    fail kit.failed("more than ${MAX_PAGES * 100}")
+}
+
+/// Why the worker needs someone to look at it.
+fn Worker.problem(worker: Worker) -> Option<str> {
+    let p = worker.projection
+    let activity = p.stage.clone().map { move stage => stage.activity } ?? .None
+    if p.outcome == .Some("in_progress") && p.liveness.verdict != "live" {
+        return .Some("stopped (${p.liveness.verdict}) without worker_done")
+    }
+    let categories = p.attention.clone().map { move attention => attention.categories } ?? []
+    if p.outcome == .Some("failed") && categories.contains("interruption") {
+        return .Some("interrupted without worker_done, terminal ${worker.terminalState ?? "null"}")
+    }
+    if p.outcome == .Some("in_progress") && activity != .Some("working") {
+        return .Some("live but ${activity ?? "idle"} without worker_done")
+    }
+    .None
+}
+
+fn Worker.is_working(worker: Worker) -> bool { worker.projection.outcome == .Some("in_progress") && worker.problem().is_none() }
+
+priv fn Worker.is_exited_here(worker: Worker) -> bool {
+    let host = worker.projection.host.clone().map { move host => host.kind } ?? ""
+    host == "local" && worker.projection.liveness.verdict == "exited"
+}
+
+/// The worker's workspace, without the project ID that precedes its path.
+fn Worker.place(worker: Worker) -> str {
+    let id = worker.projection.workspace.clone().map { move workspace => workspace.id } ?? ""
+    let at = id.find("::") ?? id.len()
+    if at == 0 || at == id.len() || id[0..at].contains(":") { id } else { id[at + 2..id.len()].clone() }
+}
+
+/// Whether nothing is at `path` in a folder that can be read.
+priv fn is_gone(path: str) -> bool needs { std.sys.Fs } {
+    if !path.starts_with("/") { return false }
+    let parent = target_of(std.path.parent(path) ?? "/")
+    parent is .Some(stat) && stat.kind == .Dir && !(std.sys.Fs.exists(path) ?? true)
+}
+
+/// Whole hours since `created`, which Orca writes as `YYYY-MM-DD HH:MM:SS` in UTC.
+fn age_hours(created: str) -> Option<u64> needs { std.sys.Clock } {
+    let started: Option<std.time.Timestamp> = try std.time.parse_rfc3339("${created.replace(" ", "T")}Z")
+    let .Some(at) = started else { return .None }
+    let seconds = (std.time.wall_ns() - at.ns) / 1_000_000_000
+    if seconds < 0 { .Some(0) } else { .Some((seconds / 3600).to_u64()) }
+}
+
+@derive(std.Json)
+pub struct Workspace {
+    repo: str
+    displayName: str
+    isMainWorktree: bool = false
+    isArchived: bool = false
+    isPinned: bool = false
+    botHome: std.json.Value = .Null
+    lastActivityAt: Option<i64> = .None
+    createdAt: Option<i64> = .None
+}
+
+@derive(std.Json)
+priv struct Workspaces { worktrees: Vec<Workspace>, truncated: bool = false }
+
+fn stale_workspaces(limits: Limits) -> Vec<str> needs { std.sys.Clock, std.sys.Process } {
+    let shown = match try answer<Workspaces>(["worktree", "ps", "--limit", "1000"]) {
+        .Ok(reply) => reply,
+        .Err(failure) => return ["cannot list workspaces: ${first_line(failure.message)}"],
+    }
+    let found: Vec<str> = []
+    if shown.truncated { found.push("cannot check every workspace: Orca lists more than 1000") }
+    let cutoff = std.time.wall_ns() / 1_000_000 - (limits.stale_days * 86_400_000).to_i64()
+    for workspace in shown.worktrees {
+        let last = workspace.last_activity()
+        if last >= cutoff || !workspace.can_go_stale(limits.long_lived) { continue }
+        let day = try {
+            let local = std.time.local(.{ ns: last * 1_000_000 })?
+            std.time.format_civil(local, "%Y-%m-%d")
+        } catch { error => "an unknown day (${error.kind.message()})" }
+        found.push("${workspace.repo}/${workspace.displayName}: no activity since $day")
+    }
+    found
+}
+
+priv fn Workspace.last_activity(workspace: Workspace) -> i64 { workspace.lastActivityAt ?? workspace.createdAt ?? 0 }
+
+fn Workspace.can_go_stale(workspace: Workspace, long_lived: Vec<str>) -> bool {
+    let bot = !(workspace.botHome is .Null) && workspace.botHome.as_bool() != .Some(false)
+    !workspace.isMainWorktree && !workspace.isArchived && !workspace.isPinned && !bot && !long_lived.contains(workspace.displayName)
+}
+
+/// The result of an Orca command, or what Orca said about it.
+priv fn answer<T: std.Json>(args: Vec<str>) -> T needs { std.sys.Process } fails { kit.Failed } {
+    let reply = kit.orca_reply(args, 120)?
+    if reply.error is .Some(error) { fail kit.failed(error.message) }
+    if !reply.ok { fail kit.failed("Orca refused without a reason") }
+    std.json.decode<T>(reply.result.encode()) catch { _ => fail kit.failed("Orca's answer has another shape than expected") }
+}
