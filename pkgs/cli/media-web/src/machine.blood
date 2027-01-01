@@ -1,0 +1,119 @@
+namespace web
+
+const WIDTH: u64 = 64
+
+@derive(Copy, Eq)
+pub enum Place { Here, There }
+
+pub struct Ran { pub code: i32, pub stdout: Vec<u8> }
+
+/// Runs commands at the same time on this computer or on the inspected host, and answers them in
+/// order. A program that isn't installed exits 127, as in a shell.
+pub service Machines {
+    fn run(place: Place, commands: Vec<Vec<str>>) -> Vec<Ran> fails { kit.Failed }
+}
+
+pub layer Reached(move host: str): Machines needs { std.sys.Process } {
+    fn run(place: Place, commands: Vec<Vec<str>>) -> Vec<Ran> fails { kit.Failed } {
+        if commands.is_empty() { return [] }
+        match place {
+            .Here => run_here(commands)?,
+            .There => run_there(host, commands)?,
+        }
+    }
+}
+
+fn ssh(rest: Vec<str>) -> Vec<str> {
+    let argv = ["ssh", "-T", "-o", "RequestTTY=no", "-o", "LogLevel=ERROR"]
+    argv.append_cloned(rest)
+    argv
+}
+
+priv fn run_here(commands: Vec<Vec<str>>) -> Vec<Ran> needs { std.sys.Process } fails { kit.Failed } {
+    let raw: Vec<std.sys.RawCommand> = []
+    for argv in commands { raw.push(std.sys.RawCommand.new([std.text.into_bytes(word.clone()) for word in argv])) }
+    let outputs = std.sys.run_bytes_batch(raw, WIDTH) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ${commands[0][0]}: ${kind.message()}"),
+    }
+    let answers: Vec<Ran> = []
+    for i in 0..outputs.len() {
+        if outputs[i].spawn is .Some(error) {
+            fail kit.failed("cannot run ${commands[i][0]}: ${error.kind.message()}")
+        }
+        answers.push(Ran { code: exit_code(outputs[i].status), stdout: outputs[i].stdout.clone() })
+    }
+    answers
+}
+
+priv fn run_there(host: str, commands: Vec<Vec<str>>) -> Vec<Ran> needs { std.sys.Process } fails { kit.Failed } {
+    let options = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let text = try {
+        let child = std.sys.spawn_io(std.sys.argv_command(ssh([host.clone(), "sh -s"])), options)?
+        // An ssh that stopped reading reports why itself, and its missing answers fail below.
+        child.write_all(script(commands)) ?? ()
+        child.close_stdin()
+        child.close()?.stdout
+    } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ssh: ${kind.message()}"),
+    }
+    let answers = read_answers(text)
+    if answers.len() != commands.len() { fail kit.failed("ssh to $host failed; check that 'ssh $host' works") }
+    answers
+}
+
+const SCRIPT_START: str = r#"d=$(mktemp -d) || exit 1
+trap 'rm -rf "$d"' EXIT
+trap 'exit 1' HUP INT TERM
+r() { n=$1; shift; "$@" </dev/null >"$d/$n" 2>/dev/null; echo "$?" >"$d/$n.status"; }
+"#
+
+const SCRIPT_END: str = r#"wait
+i=0
+while [ -e "$d/$i.status" ]; do
+  printf '%s %s\n' "$(cat "$d/$i.status")" "$(base64 <"$d/$i" | tr -d '\n')"
+  i=$((i + 1))
+done
+"#
+
+/// A shell script that runs every command at once and prints `status base64-output` for each.
+fn script(commands: Vec<Vec<str>>) -> str {
+    let text = SCRIPT_START.clone()
+    for i in 0..commands.len() {
+        text.push("r $i ${std.text.join([quoted(word) for word in commands[i]], " ")} &\n")
+    }
+    text.push(SCRIPT_END)
+    text
+}
+
+priv fn quoted(word: str) -> str { "'${word.replace("'", "'\\''")}'" }
+
+fn read_answers(text: str) -> Vec<Ran> {
+    let answers: Vec<Ran> = []
+    for line in text.lines() {
+        let answer: Option<Ran> = try {
+            let parts = std.text.split_once(line, " ")?
+            let stdout = std.enc.base64_decode_vec(parts.after, .Standard)?
+            Ran { code: std.text.parse_i64(parts.before)?.to_i32(), stdout }
+        }
+        let .Some(ran) = answer else { return [] }
+        answers.push(Ran { code: ran.code, stdout: ran.stdout.clone() })
+    }
+    answers
+}
+
+fn number(text: str) -> Option<u64> { try std.text.parse_u64(text) }
+
+fn exit_code(status: std.sys.Exit) -> i32 {
+    match status {
+        .Code(code) => code.to_i32(),
+        .Signal(number) => 128 + number.to_i32(),
+        .Unknown => -1,
+    }
+}

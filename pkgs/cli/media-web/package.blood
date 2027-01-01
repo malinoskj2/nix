@@ -1,0 +1,6 @@
+Package {
+    name: "media-web"
+    entry: "web.main"
+    caps: [.Env, .Fs, .Net, .Process, .Stdio]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+}

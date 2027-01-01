@@ -1,0 +1,184 @@
+namespace web
+
+const MARK: u8 = 31
+const TITLE_BYTES: u64 = 120
+const TITLE_SEARCH_BYTES: u64 = 262_144
+const CONNECT_FAILED: i32 = 7
+const CURL_TIMED_OUT: i32 = 28
+
+pub struct Target { pub address: str, pub port: u64 }
+
+pub struct Page { pub url: str, pub status: u64, pub content_type: str, pub title: str, pub hash: str }
+
+pub enum Outcome { Answered { page: Page }, Unreachable, Nothing }
+
+pub struct PortAnswer { pub port: u64, pub outcome: Outcome }
+
+pub struct Reply {
+    pub exit: i32
+    pub status: u64
+    pub connected: bool
+    pub content_type: str
+    pub body: Vec<u8>
+}
+
+/// Asks each port over HTTP and, when that isn't what it speaks, over HTTPS.
+fn probe_ports(place: Place, targets: Vec<Target>, search: Search) -> Vec<PortAnswer>
+    needs { Machines, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let answers: Vec<PortAnswer> = []
+    let waiting = targets.clone()
+    for scheme in ["http", "https"] {
+        let urls = ["$scheme://${in_url(t.address)}:${t.port}/" for t in waiting]
+        let ran = Machines.run(place, [curl(url, "", search.timeout) for url in urls])?
+        let next: Vec<Target> = []
+        for i in 0..waiting.len() {
+            let reply = read_reply(ran[i])
+            report_probe(search, urls[i], reply)
+            if reply.status == 0 {
+                if !reply.connected && (reply.exit == CONNECT_FAILED || reply.exit == CURL_TIMED_OUT) {
+                    answers.push(PortAnswer { port: waiting[i].port, outcome: .Unreachable })
+                } else {
+                    next.push(waiting[i].clone())
+                }
+            } else if scheme == "http" && reply.status == 400 && wants_https(reply.body.view_of()) {
+                next.push(waiting[i].clone())
+            } else {
+                answers.push(PortAnswer { port: waiting[i].port, outcome: .Answered { page: page(urls[i], reply) } })
+            }
+        }
+        waiting = next
+    }
+    for t in waiting { answers.push(PortAnswer { port: t.port, outcome: .Nothing }) }
+    answers
+}
+
+/// The page at each site's address, in the order of `sites`. When the host's LAN address is
+/// numeric the request goes there, whatever DNS says about the name.
+fn probe_sites(sites: Vec<Site>, lan: str, search: Search) -> Vec<Option<Page>>
+    needs { Machines, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let commands: Vec<Vec<str>> = []
+    for s in sites {
+        commands.push(curl(s.url, if is_numeric(lan) { "${s.host}:${s.port}:$lan" } else { "" }, search.timeout))
+    }
+    let ran = Machines.run(.Here, commands)?
+    let pages: Vec<Option<Page>> = []
+    for i in 0..sites.len() {
+        let reply = read_reply(ran[i])
+        report_probe(search, sites[i].url, reply)
+        pages.push(if reply.status == 0 { .None } else { .Some(page(sites[i].url, reply)) })
+    }
+    pages
+}
+
+priv fn in_url(address: str) -> str {
+    if address.contains(":") && !address.starts_with("[") { "[$address]" } else { address.clone() }
+}
+
+fn is_numeric(address: str) -> bool {
+    address.contains(":") || std.text.skip_bytes(address, 0) { b => b == '.' || (b >= '0' && b <= '9') } == address.len()
+}
+
+priv fn curl(url: str, resolve: str, timeout: u64) -> Vec<str> {
+    let argv = ["curl"]
+    if !resolve.is_empty() { argv.append_cloned(["--resolve", resolve.clone()]) }
+    argv.append_cloned([
+        "-ks", "-L", "--max-redirs", "5", "--connect-timeout", "$timeout", "--max-time", "${timeout * 2}",
+        "--max-filesize", "1048576",
+        "-H", "Accept: text/html,application/xhtml+xml,application/json;q=0.9,*/*;q=0.5",
+        "-o", "-", "-w", "${std.text.from_scalar(MARK.to_u32())}%{http_code}\\t%{time_connect}\\t%{content_type}",
+        url.clone(),
+    ])
+    argv
+}
+
+/// Splits what curl printed into the body and the facts that its `-w` format added after `MARK`.
+fn read_reply(ran: Ran) -> Reply {
+    let bytes = ran.stdout.view_of()
+    let end = bytes.len()
+    while end > 0 && bytes[end - 1] != MARK { end -= 1 }
+    if end == 0 { return Reply { exit: ran.code, status: 0, connected: false, content_type: "", body: [] } }
+    let body: Vec<u8> = []
+    for b in bytes[0..end - 1] { if b != 0 { body.push(b) } }
+    let facts = std.text.from_utf8_lossy(bytes[end..bytes.len()]).split("\t")
+    let time = if facts.len() > 1 { facts[1].clone() } else { "" }
+    Reply {
+        exit: ran.code,
+        status: std.text.parse_u64(facts[0]) ?? 0,
+        connected: std.text.find_byte_from(time, 0) { b => b >= '1' && b <= '9' }.is_some(),
+        content_type: if facts.len() > 2 { facts[2].trim() } else { "" },
+        body,
+    }
+}
+
+priv fn page(url: str, reply: Reply) -> Page {
+    let hasher = std.hash.Blake3.new()
+    hasher.update(reply.body.view_of())
+    Page {
+        url: url.clone(),
+        status: reply.status,
+        content_type: reply.content_type.clone(),
+        title: title_of(reply.body.view_of()),
+        hash: if reply.body.is_empty() { "" } else { std.text.to_hex(hasher.finish().to_vec()) },
+    }
+}
+
+priv fn wants_https(body: [u8]) -> bool {
+    let text = std.text.from_utf8_lossy(body).ascii_lower_str()
+    text.contains("https server") || text.contains("https port") || text.contains("plain http request")
+}
+
+/// The text of the first `<title>`, on one line and without control characters, since it goes to
+/// a terminal.
+fn title_of(body: [u8]) -> str {
+    let text = std.text.from_utf8_lossy(body[0..std.num.min(body.len(), TITLE_SEARCH_BYTES)])
+    let lower = text.ascii_lower_str()
+    let inner: Option<str> = try {
+        let open = lower.find("<title")?
+        let start = std.text.find_from(text, ">", open)? + 1
+        let end = std.text.find_from(text, "<", start) ?? text.len()
+        text[start..end].clone()
+    }
+    let .Some(title) = inner else { return "" }
+    for (entity, plain) in [("&amp;", "&"), ("&lt;", "<"), ("&gt;", ">"), ("&quot;", "\""), ("&#39;", "'")] {
+        title = title.replace(entity, plain)
+    }
+    let line = with_spaces(title)
+    let end = std.num.min(line.len(), TITLE_BYTES)
+    while !line.is_char_boundary(end) { end -= 1 }
+    line[0..end].clone()
+}
+
+priv fn with_spaces(text: str) -> str {
+    let line: str = ""
+    for c in text.chars() {
+        let blank = c == 32 || c < 32 || (c >= 127 && c < 160)
+        if !blank { line.push_scalar(c) } else if !line.is_empty() && !line.ends_with(" ") { line.push(" ") }
+    }
+    line.trim_end()
+}
+
+priv fn report_probe(search: Search, url: str, reply: Reply) needs { std.sys.Stdio } {
+    if !search.debug { return }
+    let title = title_of(reply.body.view_of())
+    note(search, "probe $url curl=${reply.exit} status=${reply.status} type=${reply.content_type} title=$title")
+}
+
+fn is_unreachable(answers: Vec<PortAnswer>, port: u64) -> bool {
+    answers.view_of().any { a => a.port == port && a.outcome is .Unreachable }
+}
+
+fn answered(answers: Vec<PortAnswer>) -> u64 {
+    let count: u64 = 0
+    for a in answers { if a.outcome is .Answered { .. } { count += 1 } }
+    count
+}
+
+fn answered_sites(pages: Vec<Option<Page>>) -> u64 {
+    let count: u64 = 0
+    for p in pages { if p.is_some() { count += 1 } }
+    count
+}
