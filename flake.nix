@@ -217,6 +217,7 @@
           "reddit-read"
           "repo-land"
           "rust-lints"
+          "sandbox-video"
           "sbox-tools"
           "sculta-engines"
           "soulseek-rs"

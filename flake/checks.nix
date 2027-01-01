@@ -179,6 +179,8 @@
             drive-writes = self'.packages.drive-writes.tests.drives;
             target-sweep = self'.packages.target-sweep.tests.sweep;
             target-sweep-unit = self'.packages.target-sweep.tests.unit;
+            sandbox-video = self'.packages.sandbox-video.tests.unit;
+            sandbox-video-export = self'.packages.sandbox-video.tests.export;
             nix-health = self'.packages.nix-health.tests.sweep;
             item-close = self'.packages.item-close.tests.landing;
             item-close-unit = self'.packages.item-close.tests.unit;

@@ -7,7 +7,7 @@ import { test } from "node:test";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-const cli = process.env.SANDBOX_VIDEO_TEST_CLI || join(import.meta.dirname, "sandbox-video.mjs");
+const cli = process.env.SANDBOX_VIDEO;
 
 async function fixture(t, format = "yuv420p", codec = "libx264", offset = "0") {
   const dir = await mkdtemp(join(tmpdir(), "sandbox-video-"));
@@ -28,6 +28,10 @@ fs.appendFileSync("calls", JSON.stringify(args) + "\\n");
 if (args.includes("h264_nvenc") || args.includes("-hwaccel")) {
   fs.writeFileSync(args.at(-1), "partial");
   if (process.env.FAIL === "cancel") process.kill(process.pid, "SIGTERM");
+  if (process.env.FAIL === "interrupt") {
+    process.kill(process.ppid, "SIGINT");
+    Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0);
+  }
   if (process.env.FAIL.startsWith("race:")) fs.writeFileSync("new.mp4", "another export");
   if (process.env.FAIL) {
     console.error(process.env.FAIL);
@@ -39,7 +43,7 @@ const r = require("node:child_process").spawnSync("ffmpeg", args,
   { env: { ...process.env, PATH: process.env.ORIGINAL_PATH }, stdio: "inherit" });
 process.exitCode = r.status ?? 1;
 `, { mode: 0o700 });
-  const invoke = (failure, ...args) => run(process.execPath, [cli, ...args, file, out], {
+  const invoke = (failure, ...args) => run(cli, [...args, file, out], {
     cwd: dir, timeout: 10000,
     env: { ...process.env, ORIGINAL_PATH: process.env.PATH, PATH: bin + ":" + process.env.PATH, FAIL: failure },
   });
@@ -80,7 +84,7 @@ test("explicit software never starts a hardware codec or replaces an existing ou
   const before = await timing(f.out);
   assert.ok(before.timestamps[0][0] > 0);
   assert.deepEqual(before, await timing(f.file));
-  await assert.rejects(f.invoke(""), /output already exists/);
+  await assert.rejects(f.invoke(""), /already exists; choose a new output/);
   assert.equal((await f.calls()).length, 1);
   assert.deepEqual(await timing(f.out), before);
 });
@@ -90,7 +94,7 @@ test("input and write failures do not trigger an encoder retry", async t => {
   await assert.rejects(f.invoke("Error writing trailer: No space left on device"), /No space/);
   assert.equal((await f.calls()).length, 1);
   assert.ok(!(await readdir(f.dir)).includes("new.mp4"));
-  await assert.rejects(f.invoke("", "--crf", "12"), /Unknown option/);
+  await assert.rejects(f.invoke("", "--crf", "12"), /unexpected argument/);
   assert.equal((await f.calls()).length, 1);
 });
 
@@ -120,9 +124,16 @@ test("a terminated encoder is never replayed", async t => {
   assert.ok(!(await readdir(f.dir)).includes("new.mp4"));
 });
 
+test("Ctrl+C stops the encoder and leaves nothing behind", async t => {
+  const f = await fixture(t);
+  await assert.rejects(f.invoke("interrupt"), error => error.code === 1 && /sandbox-video: cancelled/.test(error.stderr));
+  assert.equal((await f.calls()).length, 1);
+  assert.ok(!(await readdir(f.dir)).some(name => name === "new.mp4" || name.startsWith(".sandbox-video-")));
+});
+
 test("a concurrent writer retains its output when the driver is missing", async t => {
   const f = await fixture(t);
-  await assert.rejects(f.invoke("race: Cannot load libnvidia-encode.so.1"), /EEXIST/);
+  await assert.rejects(f.invoke("race: Cannot load libnvidia-encode.so.1"), /was created while encoding/);
   assert.equal((await f.calls()).length, 2);
   assert.equal(await readFile(f.out, "utf8"), "another export");
 });

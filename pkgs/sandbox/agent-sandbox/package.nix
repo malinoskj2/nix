@@ -151,6 +151,7 @@
   rust-lints,
   rustc,
   rustfmt,
+  sandbox-video,
   sbox-tools,
   sculta-engines,
   soulseek-rs,
@@ -582,14 +583,6 @@ let
     name = "nvdec-check";
     text = builtins.readFile ./nvdec-check.sh;
   };
-  sandboxVideo = writeShellApplication {
-    name = "sandbox-video";
-    runtimeInputs = [ ffmpeg ];
-    text = ''
-      exec ${lib.getExe nodejs} ${./sandbox-video.mjs} "$@"
-    '';
-  };
-
   sandboxSmoke = writeShellApplication {
     name = "sandbox-smoke";
     runtimeEnv = {
@@ -810,7 +803,7 @@ let
       rustfmt
       sandboxDisplay
       nvdecCheck
-      sandboxVideo
+      sandbox-video
       sandboxSmoke
       sccache
       socat
@@ -1322,8 +1315,6 @@ symlinkJoin {
           cp ${./agent-timings.mjs} agent-timings.mjs
           cp ${./test-agent-job.mjs} test-agent-job.mjs
           node --test test-agent-job.mjs
-          PATH="${lib.makeBinPath [ ffmpeg ]}:$PATH" SANDBOX_VIDEO_TEST_CLI=${./sandbox-video.mjs} \
-            node --test ${./test-sandbox-video.mjs}
           python3 -B test-launcher-mounts.py -v
           cp ${./test-mail-mount.py} test-mail-mount.py
           python3 -B test-mail-mount.py -v

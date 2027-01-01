@@ -94,5 +94,9 @@ command line to another program sets `passesArguments = true` in `buildTool`, wh
 skips those last checks. Add `tests.unit` to `flake/checks.nix`, for both systems
 if `mac-vm` or `pi` installs the tool.
 
+Test real processes, files and signals on the built program: pass `buildTool` a
+`tests` function that takes the tool and returns more derivations for
+`passthru.tests`.
+
 Blood moves only when someone moves it ([updating.md](updating.md)). Build every
 Blood tool's tests when you do.

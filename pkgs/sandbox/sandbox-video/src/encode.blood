@@ -1,0 +1,135 @@
+namespace video
+
+const GPU_CODECS: [str; 7] = ["h264", "hevc", "av1", "vp9", "vp8", "mpeg2video", "mpeg4"]
+const TICK_NS: u64 = 50_000_000
+const TERM: i32 = 15
+
+pub struct Job { pub input: str, pub folder: str, pub source: Media }
+
+pub struct Encoded { pub path: str, pub route: str }
+
+/// Encodes on the GPU when it can decode the source, and falls back once when the GPU is missing.
+fn encode_first(job: Job, software: bool, signals: std.sys.SignalWatcher) -> Encoded
+    needs { std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if !software && GPU_CODECS.to_vec().contains(job.source.video.codec_name) {
+        let path = "${job.folder}/hardware.mp4"
+        match encode(job.argv(path, true), signals)? {
+            .Done => return Encoded { path, route: "NVDEC → NVENC" },
+            .Refused { code, stderr } => {
+                if code.is_none() || !is_gpu_missing(stderr) { fail encoder_failed(code, stderr) }
+                std.sys.Stdio.eprintln("$TOOL: NVIDIA video unavailable, retrying once with libx264")
+            },
+        }
+    }
+    let path = "${job.folder}/software.mp4"
+    match encode(job.argv(path, false), signals)? {
+        .Done => Encoded { path, route: "libx264" },
+        .Refused { code, stderr } => fail encoder_failed(code, stderr),
+    }
+}
+
+fn Job.argv(job: Job, output: str, hardware: bool) -> Vec<str> {
+    let argv: Vec<str> = ["ffmpeg", "-nostdin", "-v", "error", "-n", "-xerror"]
+    argv.append_cloned(["-abort_on", "empty_output+empty_output_stream", "-copyts"])
+    argv.append_cloned(DEMUX.to_vec())
+    if hardware { argv.append_cloned(["-hwaccel", "cuda", "-hwaccel_output_format", "cuda"]) }
+    argv.append_cloned(["-i", job.input.clone(), "-map", "0", "-c:a", "copy"])
+    argv.append_cloned(["-fps_mode:v", "passthrough", "-enc_time_base:v", "demux"])
+    if hardware {
+        argv.append_cloned(["-c:v", "h264_nvenc", "-preset", "p5", "-tune", "hq", "-rc", "vbr", "-cq", "16", "-b:v", "0"])
+    } else {
+        argv.append_cloned(["-c:v", "libx264", "-preset", "medium", "-crf", "18", "-pix_fmt", "yuv420p"])
+    }
+    argv.append_cloned(["-profile:v", "high"])
+    // Without colr an MP4 can lose a declared limited range when the matrix is unspecified.
+    if job.source.video.color_range == "tv" {
+        argv.append_cloned(["-color_range", "tv", "-movflags", "+faststart+write_colr"])
+    } else {
+        argv.append_cloned(["-movflags", "+faststart"])
+    }
+    argv.push(output.clone())
+    argv
+}
+
+/// How an encoder ended. `code` is `.None` when a signal ended it.
+priv enum Ending { Done, Refused { code: Option<i32>, stderr: str } }
+
+priv fn encode(argv: Vec<str>, signals: std.sys.SignalWatcher) -> Ending
+    needs { std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Capture,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let child = std.sys.spawn_io(std.sys.argv_command(argv), options) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ${argv[0]}: ${kind.message()}"),
+    }
+    let errors = std.bytes.Bytes.new()
+    let stopped = false
+    while true {
+        if !stopped && (std.sys.Signals.try_recv(signals) ?? .None).is_some() {
+            stopped = true
+            std.sys.Process.kill(child.pid().to_u64(), TERM) ?? ()
+        }
+        let count = child.read_stderr_within(mut errors, TICK_NS) catch {
+            std.sys.IoError { kind: .TimedOut, .. } => continue,
+            std.sys.IoError { .. } => 0,
+        }
+        if count == 0 { break }
+    }
+    let status = child.close_exit() ?? .Unknown
+    if stopped { fail cancelled() }
+    let stderr = std.text.from_utf8_lossy(errors)
+    match status {
+        .Code(0) => .Done,
+        .Code(code) => .Refused { code: .Some(code.to_i32()), stderr },
+        _ => .Refused { code: .None, stderr },
+    }
+}
+
+priv fn encoder_failed(code: Option<i32>, stderr: str) -> kit.Failed {
+    let reason = stderr.trim()
+    if !reason.is_empty() { return kit.failed(reason) }
+    if code is .Some(status) { kit.failed("ffmpeg exited with status $status") } else { kit.failed("ffmpeg was stopped by a signal") }
+}
+
+/// Whether ffmpeg's messages blame a missing, full or unsupported GPU rather than the input or disk.
+fn is_gpu_missing(stderr: str) -> bool {
+    for line in stderr.lines() { if blames_gpu(std.text.ascii_lower_str(line)) { return true } }
+    false
+}
+
+priv fn blames_gpu(line: str) -> bool {
+    for sign in GPU_SIGNS { if line.contains(sign) { return true } }
+    for pair in GPU_SIGN_PAIRS { if in_order(line, pair.0, pair.1) { return true } }
+    for verb in ["initialize", "initialise", "create"] {
+        if line.contains("failed to $verb cuda") || line.contains("failed to $verb a cuda") { return true }
+    }
+    for reason in ["unsupported", "not supported", "failed", "out of memory"] {
+        if in_order(line, "[h264_nvenc @ ", reason) { return true }
+    }
+    false
+}
+
+const GPU_SIGNS: [str; 18] = [
+    "cuda_error_", "cannot load libcuda", "cannot load libnvcuvid", "cannot load libnvidia-encode",
+    "no device available for decoder", "device creation failed", "failed setup for format cuda",
+    "hardware accelerator failed", "unknown encoder 'h264_nvenc", "unknown encoder \"h264_nvenc",
+    "no capable devices found", "no nvenc capable devices", "openencodesessionex failed",
+    "driver does not support the required nvenc", "cannot init cuda",
+    "failed to initialize cuda", "failed to initialise cuda", "failed to create cuda",
+]
+
+const GPU_SIGN_PAIRS: [(str, str); 2] = [("unknown hwaccel", "cuda"), ("cuvid", "failed")]
+
+priv fn in_order(line: str, first: str, second: str) -> bool {
+    let at = line.find(first) catch { std.NotFound => return false }
+    line[at + first.len()..line.len()].contains(second)
+}
