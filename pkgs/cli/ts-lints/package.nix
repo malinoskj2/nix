@@ -26,7 +26,7 @@ buildNpmPackage (finalAttrs: {
     doCheck = true;
     checkPhase = ''
       runHook preCheck
-      cp -r ${./tests} tests
+      cp -r --no-preserve=mode ${./tests} tests
       npm test
       runHook postCheck
     '';
