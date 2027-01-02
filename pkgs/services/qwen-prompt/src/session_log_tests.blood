@@ -1,0 +1,74 @@
+namespace qwen
+
+const NAME: str = "qwen-opencode-regular"
+
+fn logs_in(state: str) -> Vec<str> needs { std.sys.Fs } {
+    let found = [entry.name.clone() for entry in std.sys.Fs.list(state) ?? [] if is_log_of(NAME, entry.name)]
+    found.sort()
+    found
+}
+
+fn put_old_logs(state: str, count: u64) needs { std.sys.Clock, std.sys.Fs } fails { kit.Failed } {
+    for i in 0..count {
+        put("$state/$NAME-20260101-00000$i-old$i.log", "old", 0o600)?
+        put("$state/$NAME-20260101-00000$i-old$i.log.1", "old", 0o600)?
+        std.time.sleep(std.time.millis(5))
+    }
+}
+
+test "only this launcher's own logs count" {
+    assert is_log_of(NAME, "$NAME-20260101-000000-ab_1.log")
+    for other in ["-moe-20260101-000000-ab.log", "-2026010-000000-ab.log", "-20260101-000000-.log", "-20260101-000000-ab.log.1", ".log"] {
+        assert !is_log_of(NAME, "$NAME$other")
+    }
+}
+
+fn opened_beside_others(state: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Random } fails { kit.Failed } {
+    std.time.sleep(std.time.millis(5))
+    put_old_logs(state, 7)?
+    put("$state/$NAME-moe-20260101-000000-abc.log", "other", 0o600)?
+    let log = SessionLog.open(state, NAME, 4, LOG_LIMIT)?
+    let name = name_of(log.path)
+    SessionLog.close(move log)
+    name
+}
+
+test "the newest logs stay, and so does one still in use" {
+    provide { std.sys.Clock.Live, std.sys.SystemEnv, std.sys.SystemFs, std.sys.Random.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move temp)?
+        let state = temp.path().clone()
+        let held = SessionLog.open(state, NAME, 4, LOG_LIMIT)?
+        let name = name_of(held.path)
+        let newest: Result<str, kit.Failed> = try opened_beside_others(state)
+        let kept = logs_in(state)
+        SessionLog.close(move held)
+        let expected: Vec<str> = [name.clone(), newest?]
+        for i in [4u64, 5, 6] { expected.push("$NAME-20260101-00000$i-old$i.log") }
+        expected.sort()
+        assert kept == expected
+        assert !std.sys.Fs.exists("$state/$NAME-20260101-000003-old3.log.1")?
+        assert std.sys.Fs.exists("$state/$NAME-moe-20260101-000000-abc.log")?
+
+        SessionLog.close(move SessionLog.open(state, NAME, 4, LOG_LIMIT)?)
+        assert !logs_in(state).contains(name)
+        assert !std.sys.Fs.exists("$state/${name.replace(".log", ".lock")}")?
+    }
+}
+
+test "a full log becomes the one backup" {
+    provide { std.sys.SystemEnv, std.sys.Clock.Live, std.sys.SystemFs, std.sys.Random.Live } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move temp)?
+        let log = SessionLog.open(temp.path(), NAME, 4, 64)?
+        let path = log.path.clone()
+        let bytes: Vec<u8> = []
+        for _ in 0..1000 { bytes.push(120) }
+        let written = try log.write(bytes.view_of())
+        SessionLog.close(move log)
+        written?
+        assert std.sys.Fs.stat(path)?.len == 1000 % 64
+        assert std.sys.Fs.stat("$path.1")?.len == 64
+        assert std.sys.Fs.stat(path)?.mode & 0o777 == 0o600
+    }
+}

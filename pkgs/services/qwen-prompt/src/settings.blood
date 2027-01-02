@@ -1,0 +1,44 @@
+namespace qwen
+
+pub struct Settings {
+    pub env: std.sys.EnvMap
+    /// This program, for the commands it starts through itself.
+    pub program: str
+    pub stop_seconds: str
+    pub unload_s: u64
+    pub idle_minutes: str
+    pub models: str
+    pub cache: str
+    pub state: str
+}
+
+fn settings(env: std.sys.EnvMap) -> Settings needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    let home = std.sys.home_dir() ?? "/"
+    let stop_seconds = env.get("QWEN_SERVER_STOP_SECONDS") ?? "20"
+    let .Some(seconds) = finite(stop_seconds) else { fail kit.failed("QWEN_SERVER_STOP_SECONDS isn't a number: $stop_seconds") }
+    if seconds < 0.0 || seconds > 1_000_000.0 { fail kit.failed("QWEN_SERVER_STOP_SECONDS is out of range: $stop_seconds") }
+    let program = std.sys.Process.self_path() catch { std.sys.IoError { kind, .. } => fail kit.failed("cannot find this program: ${kind.message()}") }
+    Settings {
+        program,
+        stop_seconds,
+        unload_s: seconds.ceil().to_u64() + 20,
+        idle_minutes: env.get("QWEN_OPENCODE_IDLE_MINUTES") ?? "5",
+        models: env.get("MODEL_ROOT") ?? "$home/.local/share/models",
+        cache: "${env.get("XDG_CACHE_HOME") ?? "$home/.cache"}/qwen-prompt",
+        state: "${env.get("XDG_STATE_HOME") ?? "$home/.local/state"}/qwen-prompt",
+        env: env.clone(),
+    }
+}
+
+fn finite(text: str) -> Option<f64> {
+    let .Ok(number) = try std.num.parse_f64(text.trim()) else { return .None }
+    if number - number == 0.0 { .Some(number) } else { .None }
+}
+
+fn with_variable(env: std.sys.EnvMap, name: str, value: str) -> std.sys.EnvMap fails { kit.Failed } {
+    std.sys.EnvMap.set(env.clone(), name, value) catch { _ => fail kit.failed("cannot set $name: its value has a NUL character") }
+}
+
+fn cannot(doing: str, error: std.sys.IoError) -> kit.Failed {
+    kit.failed("cannot $doing${if error.path == "" { "" } else { " ${error.path}" }}: ${error.kind.message()}")
+}

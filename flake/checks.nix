@@ -470,7 +470,8 @@
                 '';
             codex-image = self'.packages.codex-image.tests.unit;
             council = self'.packages.council.tests.unit;
-            qwen-prompt = self'.packages.qwen-prompt.tests.launchers;
+            qwen-prompt = self'.packages.qwen-prompt.tests.unit;
+            qwen-prompt-launchers = self'.packages.qwen-prompt.tests.launchers;
             basalt-pack-identity = self'.packages.basalt.tests.packIdentity;
             agent-sandbox-node = self'.packages.agent-sandbox.nodeTests;
             agent-sandbox-exec = self'.packages.agent-sandbox.execTests;

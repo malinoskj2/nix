@@ -1,0 +1,235 @@
+namespace qwen
+
+/// How often a wait looks for a signal or moves output on.
+const SLICE_NS: u64 = 50_000_000
+
+const INTERRUPTED: str = "interrupted"
+
+fn interrupted() -> kit.Failed { kit.Failed { kind: INTERRUPTED, message: INTERRUPTED, code: 130 } }
+
+/// The stop signals that come while this exists.
+pub linear struct Stops { priv signals: std.sys.SignalWatcher, priv ignores_interrupts: bool }
+
+fn Stops.watch(ignores_interrupts: bool) -> Stops needs { std.sys.Signals } fails { kit.Failed } {
+    Stops { signals: std.sys.Signals.open([.Hup, .Int, .Term]) catch { e => fail cannot("watch for signals", e) }, ignores_interrupts }
+}
+
+fn Stops.close(move stops: Stops) needs { std.sys.Signals } {
+    let Stops { signals, .. } = move stops
+    std.sys.Signals.close(move signals) ?? ()
+}
+
+fn Stops.next(stops: Stops) -> Option<std.sys.Signal> needs { std.sys.Signals } {
+    while (std.sys.Signals.try_recv(stops.signals) ?? .None) is .Some(signal) {
+        if signal != .Int || !stops.ignores_interrupts { return .Some(signal) }
+    }
+    .None
+}
+
+/// Fails as interrupted after any stop signal.
+fn Stops.check(stops: Stops) needs { std.sys.Signals } fails { kit.Failed } {
+    if stops.next().is_some() { fail interrupted() }
+}
+
+/// Where `env`'s PATH has a program called `name`.
+fn program_in(env: std.sys.EnvMap, name: str) -> Option<str> needs { std.sys.Fs } {
+    if name.contains("/") { return if is_runnable(name) { .Some(name.clone()) } else { .None } }
+    for folder in (env.get("PATH") ?? "/bin:/usr/bin").split(":") {
+        let path = "${if folder == "" { "." } else { folder }}/$name"
+        if is_runnable(path) { return .Some(path) }
+    }
+    .None
+}
+
+fn is_runnable(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(found) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) else { return false }
+    found.kind == .File && found.mode & 0o111 != 0
+}
+
+fn require_programs(env: std.sys.EnvMap, names: [str]) needs { std.sys.Fs } fails { kit.Failed } {
+    for name in names {
+        if program_in(env, name).is_none() { fail kit.failed("$name is missing; install the qwen-prompt Nix package first") }
+    }
+}
+
+fn located(words: Vec<str>, env: std.sys.EnvMap) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    if program_in(env, words[0]) is .Some(path) { return path }
+    fail kit.failed("cannot run ${words[0]}: it isn't installed or isn't on PATH")
+}
+
+/// Becomes the program `words` names. Returns only by failing.
+fn turn_into(words: Vec<str>, env: std.sys.EnvMap) -> u8 needs { std.sys.Fs, std.sys.ProcSys } fails { kit.Failed } {
+    let path = located(words, env)?
+    std.sys.exec_replace(path, words, env) catch { std.os.Errno { code } => fail cannot("run", std.sys.io_of(code, path)) }
+    1
+}
+
+fn command_for(words: Vec<str>, env: std.sys.EnvMap) -> std.sys.Command needs { std.sys.Fs } fails { kit.Failed } {
+    let command = std.sys.argv_command(words)
+    command.program = located(words, env)?
+    command.env = .Some([
+        "${std.text.from_utf8_lossy(entry.key)}=${std.text.from_utf8_lossy(entry.value)}" for entry in env.entries_bytes()
+    ])
+    command
+}
+
+/// What `words` prints. The failure has its exit status and the last line of its errors.
+fn printed(words: Vec<str>, env: std.sys.EnvMap, seconds: u64) -> str needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let command = command_for(words, env)?
+    command.stdout = .Capture
+    command.stderr = .Capture
+    std.sys.timeout(mut command, seconds * 1_000_000_000)
+    let output = std.sys.Process.run_status(command) catch { e => fail cannot("run", e) }
+    if output.status is .Code(0) { return output.stdout }
+    let lines = output.stderr.trim().lines()
+    let last = if lines.is_empty() { "" } else { ": ${lines[lines.len() - 1].trim()}" }
+    fail kit.failed("${words[0]} ${words[1]} failed with status ${status_of(output.status)}$last")
+}
+
+/// The exit code that stands for `exit`. A signal is its negative number, as OpenCode's callers expect.
+fn status_of(exit: std.sys.Exit) -> u8 {
+    match exit {
+        .Code { code } => code,
+        .Signal { number } => (256 - number.to_u64()).to_u8(),
+        .Unknown => 1,
+    }
+}
+
+/// `words` behind this program's `guard`, which ends them when their parent does.
+fn guarded(config: Settings, words: Vec<str>) -> Vec<str> { guard_words(config, [], words) }
+
+/// Like `guarded`, for a program that this process starts itself.
+fn guarded_child(config: Settings, words: Vec<str>) -> Vec<str> needs { std.sys.Process } {
+    guard_words(config, ["--parent", "${std.sys.Process.pid()}"], words)
+}
+
+/// Like `guarded_child`, with everything the program prints sent to standard error.
+fn guarded_to_stderr(config: Settings, words: Vec<str>) -> Vec<str> needs { std.sys.Process } {
+    guard_words(config, ["--parent", "${std.sys.Process.pid()}", "--to-stderr"], words)
+}
+
+priv fn guard_words(config: Settings, flags: [str], words: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = [config.program.clone(), "guard"]
+    for flag in flags { all.push(flag.clone()) }
+    all.push("--")
+    for word in words { all.push(word.clone()) }
+    all
+}
+
+/// `guard [--parent PID] [--to-stderr] -- COMMAND...`
+fn guard(args: [str], env: std.sys.EnvMap) -> u8
+    needs { Linux, std.sys.Fs, std.sys.ProcSys }
+    fails { kit.Failed }
+{
+    let parent = Linux.getppid()
+    let to_stderr = false
+    let at: u64 = 0
+    while at < args.len && args[at] != "--" {
+        match args[at] {
+            "--to-stderr" => to_stderr = true,
+            "--parent" => {
+                at += 1
+                parent = if at < args.len { (std.num.parse_i64(args[at]) ?? 0).to_i32() } else { 0 }
+            },
+            other => fail kit.usage("unknown option $other"),
+        }
+        at += 1
+    }
+    if at + 1 >= args.len { fail kit.usage("expected -- and a command") }
+    try {
+        end_with_parent(parent)?
+        if to_stderr { let _ = Linux.dup2(2, 1)? }
+    } catch {
+        std.os.Errno { code } => fail cannot("prepare the command", std.sys.io_of(code, "")),
+    }
+    turn_into(args[at + 1..args.len].to_vec(), env)?
+}
+
+/// A program this one started.
+pub linear struct Work {
+    priv child: std.sys.IoChild
+    /// The child's own pid reads 0 once it was waited for, and 0 would signal this program's group.
+    pub pid: i32
+}
+
+fn Work.start(words: Vec<str>, env: std.sys.EnvMap, options: std.sys.SpawnOptions) -> Work
+    needs { std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let command = command_for(words, env)?
+    let child = std.sys.spawn_io(command, options) catch { e => fail cannot("run", e) }
+    let pid = child.pid().to_i32()
+    Work { child: move child, pid }
+}
+
+/// Forgets a program that ended, and kills one that didn't.
+fn Work.close(move work: Work) needs { std.sys.Process } {
+    let Work { child, .. } = move work
+    std.sys.IoChild.abort(move child)
+}
+
+/// How the program ended, once it did within `ns`.
+fn Work.ended_within(mut work: Work, ns: u64) -> Option<std.sys.Exit> fails { kit.Failed } {
+    work.child.wait_within(ns) catch { e => fail cannot("wait for", e) }
+}
+
+fn Work.ended(mut work: Work) -> bool { (work.ended_within(0) ?? .None).is_some() }
+
+/// Adds what the program printed since the last time, waiting up to `ns`. False once it's all read.
+fn Work.read(mut work: Work, mut into: std.bytes.Bytes, ns: u64) -> bool fails { kit.Failed } {
+    match try work.child.read_stdout_within(mut into, ns) {
+        .Ok(count) => count > 0,
+        .Err(std.sys.IoError { kind: .TimedOut, .. }) => true,
+        .Err(e) => fail cannot("read from", e),
+    }
+}
+
+fn Work.send(work: Work, signal: i32, whole_group: bool) needs { std.sys.ProcSys } {
+    if work.pid < 2 { return }
+    let _ = std.sys.ProcSys.kill(if whole_group { 0 - work.pid } else { work.pid }, signal)
+}
+
+/// Asks the program, or its whole group, to end, and kills what's left after `grace_s`.
+fn Work.stop(mut work: Work, grace_s: u64, whole_group: bool) needs { std.sys.ProcSys } {
+    if !whole_group && work.ended() { return }
+    work.send(SIGTERM, whole_group)
+    let over = (work.ended_within(grace_s * 1_000_000_000) ?? .None).is_some()
+    if whole_group || !over { work.send(SIGKILL, whole_group) }
+    if !over { let _ = work.ended_within(KILLED_NS) ?? .None }
+}
+
+/// How long the system may take to end a killed program.
+priv const KILLED_NS: u64 = 30_000_000_000
+
+/// Runs `words` with its output on standard error and answers its exit code.
+fn run_to_stderr(config: Settings, words: Vec<str>) -> u8
+    needs { std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let work = Work.start(guarded_to_stderr(config, words), config.env, .{
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    })?
+    let code = try wait_for(mut work)
+    Work.close(move work)
+    code?
+}
+
+priv fn wait_for(mut work: Work) -> u8 fails { kit.Failed } {
+    loop { if work.ended_within(1_000_000_000)? is .Some(exit) { return status_of(exit) } }
+}
+
+/// Writes what fits of `input` and answers how much went out so far. A program may leave its input
+/// unread.
+fn Work.feed(mut work: Work, input: [u8], sent: u64) -> u64 needs { std.sys.Process } fails { kit.Failed } {
+    let at = sent
+    while at < input.len {
+        match try work.child.write_some(input[at..input.len]) {
+            .Ok(count) => at += count,
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => return at,
+            .Err(std.sys.IoError { kind: .BrokenPipe, .. }) => at = input.len,
+            .Err(e) => fail cannot("write to", e),
+        }
+        if at == input.len { work.child.close_stdin() }
+    }
+    at
+}

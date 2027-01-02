@@ -1,0 +1,115 @@
+namespace qwen
+
+const KEPT_LOGS: u64 = 10
+const LOG_LIMIT: u64 = 8 * 1024 * 1024
+
+/// A session's log. The lock beside it keeps later sessions from pruning it.
+pub linear struct SessionLog {
+    pub path: str
+    priv lock: std.os.Fd
+    priv file: std.os.Fd
+    priv size: u64
+    priv limit: u64
+}
+
+fn SessionLog.open(state: str, launcher: str, kept: u64, limit: u64) -> SessionLog
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Random }
+    fails { kit.Failed }
+{
+    std.sys.Fs.make_dir_all(state) catch { e => fail cannot("create", e) }
+    prune(state, launcher, kept)
+    let now = std.time.local(std.sys.Clock.wall()) catch { e => fail cannot("read the local time", e) }
+    let stem = "$state/$launcher-${std.time.format_civil(now, "%Y%m%d-%H%M%S")}-${random_hex(8)?}"
+    let path = "$stem.log"
+    let lock = create(.CreateNew, "$stem.lock")?
+    let opened = try {
+        std.sys.Fs.lock(lock, .ExclusiveNonBlocking) catch { e => fail cannot("lock", e) }
+        create(.CreateNew, path)?
+    }
+    match move opened {
+        .Ok(file) => SessionLog { path, lock: move lock, file: move file, size: 0, limit },
+        .Err(reason) => {
+            std.sys.Fs.close_quiet(move lock)
+            std.sys.Fs.remove("$stem.lock") ?? ()
+            fail reason
+        },
+    }
+}
+
+priv fn create(how: std.sys.OpenHow, path: str) -> std.os.Fd needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), how, 0o600) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot create $path: ${kind.message()}"),
+    }
+}
+
+fn SessionLog.close(move log: SessionLog) needs { std.sys.Fs } {
+    let SessionLog { lock, file, .. } = move log
+    std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.close_quiet(move lock)
+}
+
+/// Adds to the log. A full log becomes the one backup.
+fn SessionLog.write(mut log: SessionLog, data: [u8]) needs { std.sys.Fs } fails { kit.Failed } {
+    let at: u64 = 0
+    while at < data.len {
+        if log.size >= log.limit {
+            std.sys.Fs.rename(log.path, "${log.path}.1") catch { e => fail cannot("rotate", e) }
+            let old = std.mem.replace(mut log.file, create(.CreateNew, log.path)?)
+            std.sys.Fs.close_quiet(move old)
+            log.size = 0
+        }
+        let count = std.num.min(log.limit - log.size, data.len - at)
+        std.sys.Fs.write_all(log.file, data[at..at + count]) catch { e => fail cannot("write", e) }
+        log.size += count
+        at += count
+    }
+}
+
+@derive(Copy)
+priv struct Age { at: u64, modified: i64 }
+
+/// Removes the oldest logs of this launcher, so that with a new one there are `kept`.
+priv fn prune(state: str, launcher: str, kept: u64) needs { std.sys.Fs } {
+    let paths: Vec<str> = []
+    let ages: Vec<Age> = []
+    for entry in std.sys.Fs.list(state) ?? [] {
+        if !is_log_of(launcher, entry.name) { continue }
+        let path = "$state/${entry.name}"
+        let .Ok(stat) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) else { continue }
+        ages.push(.{ at: paths.len(), modified: stat.modified.ns })
+        paths.push(path)
+    }
+    ages.sort_by({ a, b => if a.modified != b.modified { std.Ord.cmp(a.modified, b.modified) } else { std.Ord.cmp(paths[a.at], paths[b.at]) } })
+    if ages.len() < kept { return }
+    for age in ages[0..ages.len() + 1 - kept] {
+        let path = paths[age.at].clone()
+        let lock = "${path[0..path.len - 4]}.lock"
+        if is_held(lock) { continue }
+        for file in [path.clone(), "$path.1", lock] { std.sys.Fs.remove(file) ?? () }
+    }
+}
+
+priv fn is_held(path: str) -> bool needs { std.sys.Fs } {
+    let .Ok(file) = try std.sys.Fs.open(path, .ReadWrite) else { return false }
+    let free = try std.sys.Fs.lock(file, .ExclusiveNonBlocking)
+    std.sys.Fs.close_quiet(move file)
+    free.is_err()
+}
+
+/// Whether `name` is `LAUNCHER-YYYYMMDD-HHMMSS-ID.log`.
+fn is_log_of(launcher: str, name: str) -> bool {
+    let .Ok(rest) = try std.text.strip_prefix(name, "$launcher-") else { return false }
+    let .Ok(stem) = try std.text.strip_suffix(rest, ".log") else { return false }
+    let parts = stem.split("-")
+    if parts.len() != 3 || parts[0].len != 8 || parts[1].len != 6 || parts[2] == "" { return false }
+    all_of(parts[0], false) && all_of(parts[1], false) && all_of(parts[2], true)
+}
+
+priv fn all_of(text: str, letters: bool) -> bool {
+    for byte in std.bytes.of_str(text) {
+        let is_digit = byte >= 48 && byte <= 57
+        let is_letter = is_letter(byte) || byte == 95
+        if !is_digit && !(letters && is_letter) { return false }
+    }
+    true
+}

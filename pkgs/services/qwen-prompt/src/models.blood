@@ -1,0 +1,175 @@
+namespace qwen
+
+/// A model in the local catalog and the file its server loads.
+@derive(Copy, Eq, Show)
+pub enum Model { Regular, Uncensored, Bonsai }
+
+const CHECKPOINT: str = "qwen4-35b-a3b-fp8"
+const REGULAR_ALIAS: str = "qwen4-35b-a3b"
+const REGULAR_PROJECTOR: str = "mmproj-BF16.gguf"
+const CONTEXT: u64 = 262_144
+
+fn Model.alias(model: Model) -> str {
+    match model { .Regular => REGULAR_ALIAS, .Uncensored => "qwen4-35b-a3b-uncensored", .Bonsai => "ternary-bonsai-2.5-27b" }
+}
+
+fn Model.file(model: Model) -> str {
+    match model {
+        .Regular => "Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+        .Uncensored => "Qwen4-35B-A3B-Uncensored-NVFP4.basalt",
+        .Bonsai => "Ternary-Bonsai-2.5-27B-Q2_0.gguf",
+    }
+}
+
+fn Model.title(model: Model) -> str {
+    match model {
+        .Regular => "Qwen 4 35B-A3B",
+        .Uncensored => "Qwen 4 35B-A3B Uncensored",
+        .Bonsai => "Ternary Bonsai 2.5 27B, 256k",
+    }
+}
+
+fn Model.output(model: Model) -> u64 { if model == .Bonsai { 16_384 } else { 4096 } }
+
+/// The efforts the model's chat template accepts, its default first.
+fn Model.efforts(model: Model) -> Vec<str> { if model == .Bonsai { ["xhigh", "medium", "low"] } else { ["high", "xhigh", "low"] } }
+
+/// What serves a model. `pack` is set for regular Qwen on Basalt, and `path` otherwise.
+pub struct Source { pub model: Model, pub path: str = "", pub pack: str = "" }
+
+fn Source.server(source: Source) -> str {
+    if source.model == .Uncensored || source.pack != "" { "basalt-server" } else { "llama-server" }
+}
+
+fn read_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { kit.Failed } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail kit.failed("cannot read $path: ${kind.message()}") }
+    std.json.Value.parse_bytes(bytes) catch { _ => fail kit.failed("$path isn't JSON") }
+}
+
+fn catalog(config: Settings) -> std.json.Value needs { std.sys.Fs } fails { kit.Failed } {
+    let found = read_json("${config.models}/catalog.json")?
+    if !field(found, "entries").is_object() { fail kit.failed("${config.models}/catalog.json has no model entries") }
+    found
+}
+
+/// Whether `local-models` leases the models from several disks.
+fn has_tiers(config: Settings) -> bool needs { std.sys.Fs } fails { kit.Failed } {
+    (try catalog(config)?.get("cacheTiers")).is_ok()
+}
+
+@derive(Eq, Show)
+pub struct CatalogFile { pub target: str, pub size: u64, pub digest: Option<str> }
+
+fn files_of(entry: std.json.Value) -> Vec<CatalogFile> fails { kit.Failed } {
+    let .List { items } = field(entry, "files") else { fail kit.failed("the model catalog has an entry without files") }
+    let files: Vec<CatalogFile> = []
+    for i in 0..items.len() {
+        let .Some(target) = field(items[i], "target").as_str() else { fail kit.failed("the model catalog has a file without a name") }
+        let .Some(size) = field(items[i], "size").as_u64() else { fail kit.failed("the model catalog has no size for $target") }
+        let digest: Option<str> = .None
+        for name in ["sha256", "gitSha1"] {
+            if digest.is_none() && field(items[i], name).as_str() is .Some(text) && text != "" { digest = .Some(text) }
+        }
+        files.push(.{ target, size, digest })
+    }
+    files
+}
+
+/// The catalog's path for `alias`'s `file`, once every file of the model is there.
+fn resolve_model(config: Settings, alias: str, file: str) -> str
+    needs { std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let leased = config.env.get("MODEL_LOAD_ROOT")
+    let found = catalog(config)?
+    if leased.is_none() && has_tiers(config)? {
+        // The server's command gets the leased path just before it loads.
+        probe(config, [alias.clone()])?
+        return "${config.models}/by-name/$alias/$file"
+    }
+    let entry = field(field(found, "entries"), alias)
+    let ready = leased.is_some()
+    if !ready {
+        let status = field(field(read_json("${config.models}/readiness.json")?, "entries"), alias)
+        ready = field(status, "status").as_str() == .Some("ready")
+    }
+    if !ready || entry.is_null() { fail kit.failed("local model $alias is not ready; no download or fallback attempted") }
+    let folder = "${leased ?? "${config.models}/by-name"}/$alias"
+    for wanted in files_of(entry)? {
+        let path = "$folder/${wanted.target}"
+        let is_whole = match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) {
+            .Ok(stat) => stat.kind == .File && stat.len == wanted.size,
+            .Err(_) => false,
+        }
+        if !is_whole { fail kit.failed("missing or incomplete model: $path") }
+    }
+    "$folder/$file"
+}
+
+/// Asks `local-models` where it would load something from.
+fn probe(config: Settings, wanted: [str]) -> str needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let words: Vec<str> = ["local-models", "probe", "--root", config.models.clone()]
+    for word in wanted { words.push(word.clone()) }
+    printed(words, config.env, 30)?.trim_end().clone()
+}
+
+/// Where a model server listens and the key it asks for.
+pub struct Listening { pub alias: str, pub port: u64, pub key: str, pub folder: str }
+
+/// The command that serves `source`. The key goes through a private file.
+fn server_command(config: Settings, source: Source, at: Listening) -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {
+    let key_file = "${at.folder}/${at.alias}.key"
+    write_private(key_file, "${at.key}\n")?
+    let path = if source.pack == "" { source.path.clone() } else { "${source.pack}/$PACK_FILE" }
+    let program = match source.model {
+        .Uncensored => config.env.get("QWEN_UNCENSORED_BASALT_SERVER") ?? "basalt-server",
+        .Regular => if source.pack == "" { config.env.get("QWEN4_LLAMA_SERVER") ?? "llama-server" } else { "basalt-server" },
+        .Bonsai => "llama-server",
+    }
+    let words: Vec<str> = [
+        program, "--model", path, "--alias", at.alias.clone(), "--host", "127.0.0.1", "--port", "${at.port}",
+        "--api-key-file", key_file,
+    ]
+    let more = match source.model {
+        .Uncensored => UNCENSORED_OPTIONS.split(" "),
+        .Bonsai => "$LLAMA_OPTIONS --cache-type-k q8_0 --cache-type-v q8_0 --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0".split(" "),
+        .Regular => if source.pack != "" { PACK_OPTIONS.split(" ") } else {
+            let options = "$LLAMA_OPTIONS --cache-type-k q4_0 --cache-type-v q4_0 --fit off --mmproj".split(" ")
+            options.push("${folder_of(source.path)}/$REGULAR_PROJECTOR")
+            for word in REGULAR_OPTIONS.split(" ") { options.push(word.clone()) }
+            options
+        },
+    }
+    for word in more { words.push(word.clone()) }
+    words
+}
+
+// On the 32 GiB desktop GPU, this leaves room for the desktop and long-prompt scratch. Long prompts
+// peaked at 25,756 MiB here and 26,256 MiB on llama.cpp.
+priv const PACK_OPTIONS: str = "--max-context 262144 --kv fp16 --vision cpu --vram-reserve-mib 2048 --reasoning-effort high"
+
+// The 47 GB pack exceeds the GPU, so its per-layer embeddings stream from the SSD.
+priv const UNCENSORED_OPTIONS: str = "--max-context 262144 --max-running 1 --kv int8 --vision cpu --ple-io direct --drafter dflash2 --resident-budget-gib 2 --vram-reserve-mib 2048 --reasoning-effort high"
+
+priv const LLAMA_OPTIONS: str = "--ctx-size 262144 --parallel 1 --threads 4 --n-gpu-layers 99 --jinja --flash-attn on"
+
+priv const REGULAR_OPTIONS: str = "--no-mmproj-offload --load-mode mmap --lazy-mode on -ot per_layer_token_embd=CPU --n-cpu-moe 3 --spec-type draft-mtp --spec-draft-n-max 3 --spec-draft-n-ubatch 64 --spec-draft-type-k q4_0 --spec-draft-type-v q4_0 --temp 1.0 --top-p 0.95 --top-k 20 --min-p 0.0 --presence-penalty 0.0 --repeat-penalty 1.0"
+
+fn folder_of(path: str) -> str { std.path.parent(path) ?? "." }
+
+fn name_of(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+/// Creates `path` for this user only. It may not exist yet.
+fn write_private(path: str, text: str) needs { std.sys.Fs } fails { kit.Failed } {
+    try {
+        let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+        let written = try std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())
+        std.sys.Fs.close(move fd)?
+        written?
+    } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot write $path: ${kind.message()}"),
+    }
+}
