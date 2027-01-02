@@ -256,7 +256,7 @@ test("a sandbox asks its broker and leaves the host's work to the host", async (
   assert.equal(no.code, 1);
   assert.equal(no.stderr, "dev-bin: dev-hi was installed on the host; only the host can replace it\n");
   reply = "oops\n";
-  assert.match((await refused(["install", source], { env })).stderr, /unreadable reply/);
+  assert.match((await refused(["install", source], { env })).stderr, /dev-bin broker sent an answer this command doesn't understand/);
   server.close();
   await assert.rejects(fs.stat(dir), { code: "ENOENT" });
 });

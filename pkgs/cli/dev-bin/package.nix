@@ -1,5 +1,6 @@
 {
   blood-kit,
+  broker-client,
   git,
   nodejs-slim,
   runCommand,
@@ -9,6 +10,7 @@ blood-kit.buildTool {
   pname = "dev-bin";
   directory = ./.;
   description = "Install agent-built binaries into DEV_BIN as dev-<name>, one copy each, with provenance";
+  libraries = [ broker-client ];
   tests = tool: {
     install =
       runCommand "dev-bin-install-tests"
