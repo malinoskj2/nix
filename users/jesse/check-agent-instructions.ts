@@ -55,7 +55,8 @@ interface HarnessVariantSpec {
   sandboxFiles: NamedFile[] | null;
 }
 
-const ANTIGRAVITY_MAX_FILE_BYTES = 24_000;
+const ANTIGRAVITY_RULE_HEADER = "---\ntrigger: always_on\n---\n";
+const ANTIGRAVITY_MAX_FILE_BYTES = 24_000 - ANTIGRAVITY_RULE_HEADER.length;
 const ANTIGRAVITY_CONSERVATIVE_TOTAL_BYTES = 76_000;
 
 const COMMON_HEADINGS = [
@@ -498,6 +499,14 @@ function checkClaudeLayout(
   }
 }
 
+function withoutAntigravityHeader(profileName: string, file: NamedFile): NamedFile {
+  if (!file.content.startsWith(ANTIGRAVITY_RULE_HEADER)) {
+    fail(`${profileName}/antigravity: ${file.label} lacks 'trigger: always_on', so agy skips it`);
+    return file;
+  }
+  return { ...file, content: file.content.slice(ANTIGRAVITY_RULE_HEADER.length) };
+}
+
 function checkAntigravityLimits(
   profileName: string,
   hostFiles: NamedFile[],
@@ -627,10 +636,14 @@ function checkProfile(profileName: string, spec: ProfileSpec): void {
 
   if (spec.antigravity !== undefined) {
     const agy = readSplitFiles(".gemini/GEMINI.md", spec.antigravity);
-    const agyHostFiles = [agy.context, ...agy.rules];
+    const withoutHeader = (file: NamedFile): NamedFile =>
+      withoutAntigravityHeader(profileName, file);
+    const agyHostFiles = [agy.context, ...agy.rules.map(withoutHeader)];
     const agySandboxFiles =
       spec.sandboxAntigravityDir !== undefined
-        ? readDirectoryMarkdown(spec.sandboxAntigravityDir, ".gemini/config/rules")
+        ? readDirectoryMarkdown(spec.sandboxAntigravityDir, ".gemini/config/rules").map(
+            withoutHeader,
+          )
         : null;
     checkAntigravityLimits(profileName, agyHostFiles, agySandboxFiles, sandboxFile);
     checkHarnessVariant({

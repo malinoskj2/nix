@@ -985,7 +985,7 @@ let
       lib.imap1 (i: text: {
         name = "agent-sandbox-${pad2 i}.md";
         path = writeText "agent-sandbox-${pad2 i}.md" (
-          if lib.hasSuffix "\n" text then text else text + "\n"
+          "---\ntrigger: always_on\n---\n" + (if lib.hasSuffix "\n" text then text else text + "\n")
         );
       }) chunks
     );

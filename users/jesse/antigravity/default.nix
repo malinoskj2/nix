@@ -49,7 +49,8 @@ in
   // lib.mapAttrs' (
     name: text:
     lib.nameValuePair ".gemini/config/rules/${name}.md" {
-      inherit text;
+      # agy silently skips a rule file without a trigger.
+      text = "---\ntrigger: always_on\n---\n" + text;
     }
   ) agentShared.plainRules;
 
