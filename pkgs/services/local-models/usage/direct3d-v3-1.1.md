@@ -5,7 +5,8 @@ Direct3D-V3 refines a coarse mesh against one picture, through the 512,
 without color. Use a TRELLIS.2 mesh (`trellis2-4b`) as the coarse mesh.
 VecShape, upstream's own source for it, is disabled in the catalog. This
 catalog provides weights and source snapshots. It does not install a
-runner or build CUDA extensions. All three stages have run on one RTX 5090.
+runner or build CUDA extensions. All three stages have run on one RTX 5090
+and on a Colab L4.
 
 | Alias | Contents | Bytes on media |
 | --- | --- | ---: |
@@ -99,6 +100,20 @@ local-models run direct3d-v3-1.1 dinov3-vith16plus -- sh -c '
   | 1536 | 76,019 | 10.2 GiB | 123 s |
 
   The result had 9 million triangles. Larger shapes need more.
+- **Colab.** The same handcart and seed also ran on an L4 on 2027-01-01,
+  with one denoiser on the card at a time:
+
+  | Stage | Tokens | Peak allocated | Time |
+  | --- | ---: | ---: | ---: |
+  | 512 | 8,352 | 4.5 GiB | 31 s |
+  | 1024 | 33,715 | 6.1 GiB | 140 s |
+  | 1536 | 77,536 | 10.4 GiB | 418 s |
+
+  The whole card peaked at 11.9 GiB. The job took 11 minutes after 10
+  minutes of setup and cost about 1 compute unit. The same seed gives a
+  different variation there than on the 5090. Colab can fetch the denoisers
+  itself, but DINOv3 is gated and has to be sent from the local copy. G4
+  and A100 haven't been tried.
 - **Qwen.** The CLI enables Qwen enhancement by default. Pass
   `--no-enhance`. The editor is under the non-commercial
   [Qwen Research License](https://huggingface.co/Qwen/Qwen-Image-2.1-Turbo/blob/main/LICENSE).
