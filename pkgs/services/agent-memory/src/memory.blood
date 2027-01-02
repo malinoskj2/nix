@@ -32,6 +32,14 @@ fn room(group: str) -> Option<u64> needs { std.sys.Fs } {
     .Some(most - std.num.min(most, used - std.num.min(used, cache)))
 }
 
+/// What the processes and temporary files of a group hold, in memory and in swap. The kernel counts
+/// it, so moving it between processes changes nothing.
+fn held_in(group: str) -> u64 needs { std.sys.Fs } {
+    let stat = text_of("$CGROUPS/$group/memory.stat")
+    let swap = number(text_of("$CGROUPS/$group/memory.swap.current")) ?? 0
+    (field(stat, "anon") ?? 0) + (field(stat, "shmem") ?? 0) + swap
+}
+
 /// A `/proc` or cgroup file as text, empty when it can't be read because its owner is gone.
 fn text_of(path: str) -> str needs { std.sys.Fs } {
     let raw: Option<Vec<u8>> = try std.sys.Fs.read(path)

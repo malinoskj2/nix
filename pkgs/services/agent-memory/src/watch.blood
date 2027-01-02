@@ -15,7 +15,7 @@ fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
 
 /// Runs the service until it is stopped.
 fn watch(move settings: Settings, socket: str)
-    needs { MemoryLock, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    needs { MemoryLock, Signals, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
     fails { kit.Failed }
 {
     let host: std.os.Fd = listen(socket)?
@@ -54,7 +54,7 @@ priv fn listen(socket: str) -> std.os.Fd from {} needs { std.sys.Fs, std.sys.Net
 }
 
 priv fn attend(move settings: Settings, mut desk: Desk)
-    needs { MemoryLock, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio }
+    needs { MemoryLock, Signals, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
     fails { std.sys.IoError }
 {
     std.sys.Fs.make_dir_all(settings.folder)?

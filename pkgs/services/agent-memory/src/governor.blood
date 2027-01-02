@@ -8,6 +8,7 @@ const SETTLE: u64 = 4_000
 const LOADING: u64 = 30_000
 const STALE: u64 = 5_000
 const JUST_NOW: u64 = 900
+const LEAD: u64 = 120_000
 const MOST_JOBS: u64 = 64
 
 /// Where the service draws its lines. Sizes are in bytes.
@@ -16,6 +17,9 @@ pub struct Limits {
     /// A session holding this much counts as a heavy job.
     pub heavy: u64 = 2_147_483_648
     pub oversized: u64 = 17_179_869_184
+    /// A sandbox that holds this much without a job to close isn't passed over. An agent and its
+    /// helpers hold far less.
+    pub hoard: u64 = 8_589_934_592
     /// Below `tight` nothing new starts, and below `out` a stalling PC loses a job.
     pub tight: u64 = 8_589_934_592
     pub out: u64 = 3_221_225_472
@@ -72,7 +76,9 @@ pub enum Step {
     Raised
 }
 
-struct Start { kind: str, at: u64 }
+/// A yes to a sandbox, `from` being its group or empty for the host. Only one that `leads` holds
+/// back others, and a sandbox leads at most once every `LEAD`, however often it asks.
+struct Start { from: str, kind: str, at: u64, leads: bool }
 
 /// Decides when a job has to go and how many may run. It reads no clock and no file, so the
 /// service, the tests and a replay of recorded memory all run the same rules.
@@ -168,12 +174,25 @@ fn Governor.find_room(mut g: Governor, free: u64, now: u64) -> bool {
 }
 
 /// Picks the job to close at `place`, and lowers how many may run to one fewer than do now.
-pub fn Governor.pick(mut g: Governor, jobs: [Job], place: str, now: u64) -> Option<Job> {
+pub fn Governor.pick(mut g: Governor, jobs: [Job], sandboxes: [Sandbox], place: str, now: u64) -> Choice {
     g.settle(now)
     let running = g.running(jobs)
-    let job = choose(running, place, g.limits)?
-    g.allowed = .Some(std.num.max(std.num.min(g.allowed ?? running.len(), running.len()), 2) - 1)
-    .Some(job)
+    let left = [g.without_phantoms(s) for s in sandboxes]
+    let choice = choose(running, left, place, g.limits)
+    if choice is .Close(_) {
+        g.allowed = .Some(std.num.max(std.num.min(g.allowed ?? running.len(), running.len()), 2) - 1)
+    }
+    choice
+}
+
+priv fn Governor.without_phantoms(g: Governor, s: Sandbox) -> Sandbox {
+    let left = s.clone()
+    for p in g.phantoms {
+        if p.group != s.group { continue }
+        left.memory -= std.num.min(left.memory, p.memory - p.builds)
+        left.builds -= std.num.min(left.builds, p.builds)
+    }
+    left
 }
 
 /// The heavy jobs, without those a watch-only service counts as closed.
@@ -196,29 +215,32 @@ pub fn Governor.next_look(g: Governor) -> Option<u64> {
     if g.allowed.is_some() { .Some(LOOK_ROOM) } else { .None }
 }
 
-/// Whether a job of `kind` may start now, and why not. A yes counts as a running job while it
-/// loads, and holds back the next of its kind for as long.
-pub fn Governor.may_start(mut g: Governor, jobs: [Job], kind: str, now: u64) -> Option<str> {
-    let why = g.hold(jobs, kind, now)
+/// Whether the sandbox `from` may start a job of `kind` now, and why not. A yes counts as a running
+/// job while it loads, and holds back the next of its kind for as long.
+pub fn Governor.may_start(mut g: Governor, jobs: [Job], from: str, kind: str, now: u64) -> Option<str> {
+    let why = g.hold(jobs, from, kind, now)
     if why.is_none() {
-        if g.starts.len() >= MOST_JOBS { let _oldest: Option<Start> = try g.starts.remove(0) }
-        g.starts.push(Start { kind: kind.clone(), at: now })
+        let own = [i for i in 0..g.starts.len() if g.starts[i].from == from && !g.starts[i].leads]
+        if own.len() >= MOST_JOBS { let _oldest: Option<Start> = try g.starts.remove(own[0]) }
+        let leads = !g.starts.any { s => s.leads && s.from == from }
+        g.starts.push(Start { from: from.clone(), kind: kind.clone(), at: now, leads })
     }
     why
 }
 
 /// Why a job of `kind` has to wait, without counting it as started.
-pub fn Governor.hold(mut g: Governor, jobs: [Job], kind: str, now: u64) -> Option<str> {
-    g.starts.retain { s => now - s.at < LOADING }
+pub fn Governor.hold(mut g: Governor, jobs: [Job], from: str, kind: str, now: u64) -> Option<str> {
+    g.starts.retain { s => now - s.at < if s.leads { LEAD } else { LOADING } }
     if g.last is .Some(last) {
         let least = last.tightest(kind == "nix")
         if least.free < g.start_above { return .Some("${gigabytes(least.free)} left ${least.where()}, and a job starts with ${gigabytes(g.start_above)}") }
     }
-    if !kind.is_empty() && (g.starts.find { s => s.kind == kind }) is .Some(s) {
+    let loading = [s.clone() for s in g.starts if now - s.at < LOADING && (s.leads || s.from == from)]
+    if !kind.is_empty() && (loading.find { s => s.kind == kind }) is .Some(s) {
         return .Some("another $kind job started ${(now - s.at) / 1_000} s ago and is still loading")
     }
     let allowed = g.allowed?
-    let count = g.running(jobs).len() + g.starts.len()
+    let count = g.running(jobs).len() + loading.len()
     if count < allowed { return .None }
     .Some("$count heavy jobs run or are loading, and $allowed may until memory has been free for longer")
 }

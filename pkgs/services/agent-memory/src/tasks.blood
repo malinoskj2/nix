@@ -1,6 +1,15 @@
 namespace memory
 
+const STORE: str = "/nix/store/"
 const AGENT_PROGRAMS: [str; 5] = ["claude", "codex", "opencode", "agy", "gemini"]
+/// What an agent's package or program file is called, `agy` being in Antigravity's.
+const AGENT_FILES: [str; 5] = ["claude", "codex", "opencode", "antigravity", "gemini"]
+/// Packages that run other programs' files, and so may run an agent's.
+const RUNNERS: [str; 5] = ["bash", "nodejs", "bun", "deno", "glibc"]
+/// Claude's shell runs its own program under these names instead of `find` and `grep`.
+const SEARCHES: [str; 3] = ["bfs", "ugrep", "rg"]
+/// A supervisor holds less than 1 MB, or about 80 MB as the Node script it used to be.
+const SUPERVISOR_MOST: u64 = 268_435_456
 
 /// A running process in one of the agents' groups. Numbers are the host's.
 struct Task { pid: u64, ppid: u64, session: u64, started: u64, name: str, group: str }
@@ -28,13 +37,14 @@ fn groups_in(group: str) -> Vec<str> needs { std.sys.Fs } {
     [entry.name.clone() for entry in std.sys.Fs.list("$CGROUPS/$group") ?? [] if entry.kind == .Dir]
 }
 
-/// The process as it is now, or `.None` once it has ended.
+/// The process as it is now, or `.None` once it has ended. One whose main thread is gone lives on in
+/// its other threads.
 fn task(pid: u64, group: str) -> Option<Task> needs { std.sys.Fs } {
     let stat = text_of("/proc/$pid/stat")
     let named = (try std.text.split_once(stat, " (")).ok()?
     let parts = named.after.split(") ")
     let fields = std.text.split_whitespace(parts[parts.len() - 1])
-    if fields.len() < 20 || fields[0] == "Z" || fields[0] == "X" { return .None }
+    if fields.len() < 20 || fields[0] == "X" || fields[0] == "Z" && (number(fields[17]) ?? 0) < 2 { return .None }
     let name = named.after[0..named.after.len() - parts[parts.len() - 1].len() - 2]
     .Some(Task {
         pid
@@ -48,9 +58,20 @@ fn task(pid: u64, group: str) -> Option<Task> needs { std.sys.Fs } {
 
 /// What a process holds. Shared memory comes apart, since every process that maps it counts all of it.
 fn usage(pid: u64) -> Usage needs { std.sys.Fs } {
-    let status = text_of("/proc/$pid/status")
+    let status = status_of(pid)
     let swap = (field(status, "VmSwap:") ?? 0) * 1024
     Usage { memory: (field(status, "RssAnon:") ?? 0) * 1024 + swap, shared: (field(status, "RssShmem:") ?? 0) * 1024, swap }
+}
+
+/// The process's status from its main thread, or from another one if that has ended.
+priv fn status_of(pid: u64) -> str needs { std.sys.Fs } {
+    let status = text_of("/proc/$pid/status")
+    if status.contains("RssAnon:") { return status }
+    for thread in std.sys.Fs.list("/proc/$pid/task") ?? [] {
+        let other = text_of("/proc/$pid/task/${thread.name}/status")
+        if other.contains("RssAnon:") { return other }
+    }
+    status
 }
 
 fn usage_of(tasks: [Task]) -> Usage needs { std.sys.Fs } {
@@ -65,10 +86,68 @@ fn usage_of(tasks: [Task]) -> Usage needs { std.sys.Fs } {
     sum
 }
 
-fn is_agent(t: Task) -> bool {
+fn is_named_like_an_agent(t: Task) -> bool {
     let name = std.text.strip_prefix(t.name, ".") ?? t.name
     for program in AGENT_PROGRAMS { if name == program || name.starts_with("$program-wra") { return true } }
     false
+}
+
+/// Why a process is spared as an agent, or empty. Any process can take an agent's name, so what
+/// it runs has to fit. Where that can't be told it is spared too.
+fn agent_note(t: Task) -> str needs { std.sys.Fs } {
+    if !is_named_like_an_agent(t) { return "" }
+    let .Some(file) = program(t.pid) else { return "it may be an agent" }
+    if AGENT_FILES.any({ name => file.contains(name) }) {
+        let called = command_line(t.pid).split(" ")[0].clone()
+        return if SEARCHES.any({ name => called == name }) { "" } else { "an agent runs in it" }
+    }
+    if RUNNERS.any({ name => file.starts_with(name) }) { "it may be an agent" } else { "" }
+}
+
+fn has_agent(tasks: [Task]) -> bool needs { std.sys.Fs } {
+    for t in tasks { if !agent_note(t).is_empty() { return true } }
+    false
+}
+
+/// The `agent-job` supervisor at the head of a detached job, which has to record how it ended.
+/// One that holds more than a supervisor needs is a job itself, whatever it runs.
+fn is_supervisor(t: Task) -> bool needs { std.sys.Fs } {
+    if t.pid != t.session { return false }
+    let .Some(file) = program(t.pid) else { return false }
+    // Sandboxes that were already running keep the agent-job they started with, a Node script.
+    let ours = file.starts_with("agent-job") && file.ends_with("/bin/agent-job")
+        || file.starts_with("nodejs") && command_line(t.pid).contains("agent-job.mjs supervise")
+    let held = usage(t.pid)
+    ours && held.memory + held.shared < SUPERVISOR_MOST
+}
+
+/// The program a process runs, such as `bash-5.3/bin/bash`, if it is in the host's Nix store. A
+/// sandbox mounts what it likes under any path, so the host has to find the same file there.
+fn program(pid: u64) -> Option<str> needs { std.sys.Fs } {
+    let link = "/proc/$pid/exe"
+    let path = (try std.sys.Fs.read_link(link)).ok()?
+    let named = (try std.text.strip_prefix(path, STORE)).ok()?
+    let runs = (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(link))).ok()?
+    let there = (try std.sys.Fs.stat(path)).ok()?
+    if runs.file_id()? != there.file_id()? { return .None }
+    (try std.text.split_once(named, "-")).ok().map { move parts => parts.after.clone() }
+}
+
+/// Text a sandbox chose, without what a terminal would act on or show out of order.
+fn plain(text: str) -> str {
+    let out = std.text.Builder.new()
+    for c: u32 in text.chars() {
+        if c == 9 || c == 10 || c == 13 {
+            out.push_str(" ")
+        } else if !is_control(c) {
+            out.push_scalar(c)
+        }
+    }
+    out.finish()
+}
+
+priv fn is_control(c: u32) -> bool {
+    c < 0x20 || c >= 0x7f && c < 0xa0 || c == 0x61c || c >= 0x200b && c <= 0x200f || c >= 0x2028 && c <= 0x202e || c >= 0x2060 && c <= 0x206f || c == 0xfeff
 }
 
 /// A process's command line, its words joined by spaces.

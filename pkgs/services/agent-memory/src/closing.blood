@@ -5,52 +5,101 @@ const KILL: i32 = 9
 const GRACE: u64 = 3_000
 const GIVE_UP: u64 = 10_000
 const LOOK_CLOSING: u64 = 500
+/// Linux may still be taking a large job's memory back when its last process is gone.
+const LINGER: u64 = 2_000
+
+/// Signals to processes by descriptor. It keeps meaning the same process, while a number may pass
+/// to another.
+pub service Signals {
+    fn open(pid: u64) -> i32 fails { std.os.Errno }
+    fn send(process: i32, sig: i32) fails { std.os.Errno }
+    fn close(process: i32)
+}
+
+pub layer Descriptors: Signals needs { PidFd } {
+    fn open(pid: u64) -> i32 fails { std.os.Errno } { PidFd.open(pid.to_i32(), 0)? }
+    fn send(process: i32, sig: i32) fails { std.os.Errno } { let _sent = PidFd.send(process, sig, 0, 0)? }
+    fn close(process: i32) { let _closed = PidFd.close(process) }
+}
+
+pub extern service PidFd {
+    fn open(pid: i32, flags: u32) -> i32 fails { std.os.Errno } = "pidfd_open"
+    fn send(process: i32, sig: i32, info: u64, flags: u32) -> i32 fails { std.os.Errno } = "pidfd_send_signal"
+    fn close(process: i32) -> i32 = "close"
+}
 
 /// A job on its way out, and why it was picked.
-pub struct Closing { job: Job, short: Shortage, since: u64, asked: Vec<u64> = [], forced: bool = false }
+pub struct Closing {
+    job: Job
+    short: Shortage
+    since: u64
+    /// What its sandbox held before.
+    held: u64
+    asked: Vec<Task> = []
+    forced: bool = false
+    /// When the last of its processes was found gone.
+    empty_since: Option<u64> = .None
+}
 
 @derive(Copy)
 enum Progress { Waiting, Gone, Stuck }
 
 /// Asks the job's processes to stop, and after `GRACE` stops them. A process that starts in the
-/// meantime is asked too.
-fn Closing.step(mut c: Closing, now: u64) -> Progress needs { std.sys.Fs, std.sys.Process } {
-    let tasks = members(c.job)
-    if tasks.is_empty() { return .Gone }
+/// meantime is asked too, and one that was asked still counts when it moves to another session.
+/// While an agent runs among them, nothing is signalled.
+fn Closing.step(mut c: Closing, now: u64) -> Progress needs { Signals, std.sys.Fs } {
+    let tasks = [t.clone() for t in tasks_in(c.job.group) if c.covers(t) && !is_supervisor(t)]
+    if tasks.is_empty() {
+        if !c.is_still_held() { return .Gone }
+        let since = c.empty_since ?? now
+        c.empty_since = .Some(since)
+        return if now - since < LINGER { .Waiting } else { .Stuck }
+    }
+    c.empty_since = .None
     let waited = now - c.since
     if waited >= GIVE_UP { return .Stuck }
     if waited >= GRACE { c.forced = true }
+    if has_agent(tasks) { return .Waiting }
     for t in tasks {
-        if c.forced {
-            signal(t, KILL)
-        } else if !c.asked.contains(t.pid) {
-            signal(t, TERM)
-            c.asked.push(t.pid)
-        }
+        let asked = c.asked.any { a => a.same(t) }
+        if c.forced || !asked { signal(t, if c.forced { KILL } else { TERM }) }
+        if !asked { c.asked.push(t.clone()) }
     }
     .Waiting
 }
 
-/// The job's processes, without the `agent-job` supervisor that has to record how it ended.
+priv fn Closing.covers(c: Closing, t: Task) -> bool { t.session == c.job.id || c.asked.any { a => a.same(t) } }
+
+/// Whether the memory is still taken although the job's processes are gone, such as by a new
+/// session they started on their way out.
+priv fn Closing.is_still_held(c: Closing) -> bool needs { std.sys.Fs } {
+    let own = c.job.memory - c.job.builds
+    if c.job.builds > own {
+        return running_builds().any { b => b.memory > c.job.builds / 2 && c.asked.any { a => a.pid == b.client } }
+    }
+    let freed = c.held - std.num.min(c.held, held_in(c.job.group))
+    freed < std.num.min(own, c.held) / 2
+}
+
+/// The job's processes that closing it would stop.
 fn members(job: Job) -> Vec<Task> needs { std.sys.Fs } {
     [t.clone() for t in tasks_in(job.group) if t.session == job.id && !is_supervisor(t)]
 }
 
-priv fn is_supervisor(t: Task) -> bool needs { std.sys.Fs } {
-    if t.pid != t.session { return false }
-    let command = command_line(t.pid)
-    // Sandboxes that were already running keep the agent-job they started with, a Node script.
-    t.name == "agent-job" && command.contains("agent-job supervise ") || t.seems_node() && command.contains("agent-job.mjs supervise")
+/// Signals a process once it is certain that it is still the same one, inside a worker's sandbox.
+/// The descriptor is taken before the check, so the signal can't reach a later process that got the
+/// same number.
+priv fn signal(t: Task, sig: i32) needs { Signals, std.sys.Fs } {
+    let .Ok(process) = try Signals.open(t.pid) else { return }
+    if t.is_still_there() { let _sent: Option<()> = try Signals.send(process, sig) }
+    Signals.close(process)
 }
 
-priv fn Task.seems_node(t: Task) -> bool { t.name == "node" || t.name == "MainThread" }
+priv fn Task.same(a: Task, b: Task) -> bool { a.pid == b.pid && a.started == b.started }
 
-/// Signals a process once it is certain that the number still means the same one, inside a
-/// worker's sandbox. A process that ended in the meantime is left at that.
-priv fn signal(t: Task, sig: i32) needs { std.sys.Fs, std.sys.Process } {
-    let .Some(now) = task(t.pid, t.group) else { return }
-    if now.started != t.started || now.session != t.session || !now.in_sandbox() { return }
-    let _sent: Option<()> = try std.sys.Process.kill(t.pid, sig)
+priv fn Task.is_still_there(t: Task) -> bool needs { std.sys.Fs } {
+    let .Some(now) = task(t.pid, t.group) else { return false }
+    now.started == t.started && now.session == t.session && now.in_sandbox()
 }
 
 priv fn Task.in_sandbox(t: Task) -> bool needs { std.sys.Fs } {

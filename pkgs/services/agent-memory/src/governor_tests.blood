@@ -27,7 +27,16 @@ fn costly(move j: Job) -> Job { Job { costly: true, ..j } }
 fn spared(move j: Job) -> Job { Job { spared: "an agent runs in it", ..j } }
 fn building(move j: Job, size: u64) -> Job { Job { builds: size * GB, ..j } }
 
-priv fn chosen(jobs: [Job]) -> u64 { choose(jobs, PC, Limits {}).map({ move j => j.id }) ?? 0 }
+/// The number of the job to close at `place`, or 0.
+priv fn chosen_at(jobs: [Job], place: str) -> u64 { closed(choose(jobs, sandboxes_of(jobs), place, Limits {})) }
+
+priv fn chosen(jobs: [Job]) -> u64 { chosen_at(jobs, PC) }
+
+priv fn closed(choice: Choice) -> u64 { if choice is .Close(job) { job.id } else { 0 } }
+
+priv fn picked(mut g: Governor, jobs: [Job], now: u64) -> u64 { closed(g.pick(jobs, sandboxes_of(jobs), PC, now)) }
+
+fn within(move j: Job, group: str) -> Job { Job { group: group.clone(), ..j } }
 
 priv fn closes(step: Step) -> bool { step is .Close(_) }
 
@@ -41,7 +50,7 @@ test "an oversized job goes before newer ones, the largest first" {
     assert chosen([job(1, 20), job(2, 40), job(3, 6)]) == 2
 }
 
-test "a costly job goes last, whatever its size" {
+test "a costly job goes after the others of its sandbox, whatever its size" {
     assert chosen([costly(job(1, 40)), job(2, 3)]) == 2
     assert chosen([costly(job(1, 5)), costly(job(2, 40)), costly(job(3, 5))]) == 2
 }
@@ -51,11 +60,33 @@ test "a spared job and a light one are never chosen" {
     assert chosen([spared(job(1, 60)), job(2, 3)]) == 2
 }
 
+test "the sandbox that holds the most pays, whatever it calls its jobs" {
+    let jobs = [within(job(1, 20), "a"), within(job(2, 5), "a"), within(job(3, 9), "b")]
+    assert chosen(jobs) == 1
+    assert chosen([within(costly(job(1, 20)), "a"), within(job(3, 9), "b")]) == 1
+    assert chosen([within(costly(job(1, 20)), "a"), within(job(2, 3), "a"), within(job(3, 9), "b")]) == 2
+    assert chosen([within(building(job(1, 30), 28), "a"), within(job(3, 9), "b")]) == 1
+    assert chosen_at([within(building(job(1, 30), 28), "a"), within(job(3, 9), "b")], SANDBOXES) == 3
+}
+
+test "no sandbox pays for what a bigger one hides" {
+    let other = within(job(3, 9), "b")
+    assert chosen([within(spared(job(1, 20)), "a"), other.clone()]) == 0
+    assert chosen([within(spared(job(1, 8)), "a"), other.clone()]) == 3
+    let small = within(job(3, 3), "b")
+    for (hidden, id) in [(9u64, 0u64), (7, 3)] {
+        let sandboxes = [Sandbox { group: "a", name: "a", memory: hidden * GB }, Sandbox { group: "b", name: "b", memory: 3 * GB }]
+        assert closed(choose([small.clone()], sandboxes, PC, Limits {})) == id
+    }
+    assert chosen([within(spared(job(1, 4)), "a"), small.clone()]) == 0
+    assert choose([other.clone()], [Sandbox { group: "a", name: "aa", memory: 20 * GB }], PC, Limits {}) is .Blocked(s) && s.name == "aa"
+}
+
 test "only jobs that hold memory where it ran out are chosen" {
     let jobs = [building(job(1, 30), 29), job(2, 5), building(job(3, 6), 5)]
-    assert choose(jobs, SANDBOXES, Limits {}) is .Some(j) && j.id == 2
-    assert choose(jobs, BUILDS, Limits {}) is .Some(j) && j.id == 1
-    assert choose([job(2, 50)], BUILDS, Limits {}).is_none()
+    assert chosen_at(jobs, SANDBOXES) == 2
+    assert chosen_at(jobs, BUILDS) == 1
+    assert chosen_at([job(2, 50)], BUILDS) == 0
 }
 
 test "with enough memory it sleeps" {
@@ -104,7 +135,7 @@ test "a second job is closed only after the first had time to go" {
     let g = governor(8)
     g.look(seen(0, 0, 0), true)
     assert closes(g.look(seen(SECOND, 0, 500), false))
-    assert g.pick([job(1, 5), job(2, 5), job(3, 5)], PC, SECOND) is .Some(j) && j.id == 3
+    assert picked(mut g, [job(1, 5), job(2, 5), job(3, 5)], SECOND) == 3
     assert !closes(g.look(seen(2 * SECOND, 0, 1_000), false))
     assert !closes(g.look(seen(4 * SECOND, 0, 2_000), false))
     assert closes(g.look(seen(5 * SECOND, 0, 3_000), false))
@@ -112,17 +143,17 @@ test "a second job is closed only after the first had time to go" {
 
 test "closing one allows one fewer than ran" {
     let g = governor(8)
-    g.pick([job(1, 5), job(2, 5), job(3, 5), job(4, 1)], PC, 0)
+    picked(mut g, [job(1, 5), job(2, 5), job(3, 5), job(4, 1)], 0)
     assert g.allowed == .Some(2)
-    g.pick([job(1, 5), job(2, 5)], PC, 0)
+    picked(mut g, [job(1, 5), job(2, 5)], 0)
     assert g.allowed == .Some(1)
-    g.pick([job(1, 50)], PC, 0)
+    picked(mut g, [job(1, 50)], 0)
     assert g.allowed == .Some(1)
 }
 
 test "with nothing to close the number stays" {
     let g = governor(8)
-    assert g.pick([spared(job(1, 50))], PC, 0).is_none()
+    assert picked(mut g, [spared(job(1, 50))], 0) == 0
     assert g.allowed.is_none()
 }
 
@@ -154,8 +185,8 @@ test "the build daemon's cap holds back builds alone" {
     let g = governor(8)
     g.look(caps(0, 40, 40, 1, 0), false)
     assert g.level == .Fine
-    assert g.hold([], "cargo", 0).is_none()
-    assert g.hold([], "nix", 0) is .Some(why) && why.starts_with("1.0 GB left under the cap of")
+    assert g.hold([], "aa", "cargo", 0).is_none()
+    assert g.hold([], "aa", "nix", 0) is .Some(why) && why.starts_with("1.0 GB left under the cap of")
     assert !closes(g.look(caps(SECOND, 40, 40, 1, 500), false))
     assert g.look(caps(2 * SECOND, 40, 40, 1, 900), false) is .Close(short) && short.place.name == BUILDS
 }
@@ -165,28 +196,63 @@ test "a job that would have been closed counts as gone" {
     g.look(seen(0, 1, 0), true)
     assert closes(g.look(seen(SECOND, 1, 500), false))
     let jobs = [job(1, 5), job(2, 30)]
-    if g.pick(jobs, PC, SECOND) is .Some(gone) { g.phantoms.push(gone.clone()) }
+    if g.pick(jobs, sandboxes_of(jobs), PC, SECOND) is .Close(gone) { g.phantoms.push(gone.clone()) }
     assert !closes(g.look(seen(10 * SECOND, 1, 9_000), false))
     assert g.level == .Fine
-    assert g.pick(jobs, PC, SECOND) is .Some(j) && j.id == 1
+    assert picked(mut g, jobs, SECOND) == 1
+}
+
+test "what would have been closed no longer makes its sandbox the biggest" {
+    let g = governor(8)
+    let jobs = [within(job(1, 20), "a"), within(job(2, 3), "b"), within(job(3, 9), "c")]
+    for id in [1u64, 3, 2] {
+        let choice = g.pick(jobs, sandboxes_of(jobs), PC, 0)
+        assert closed(choice) == id
+        if choice is .Close(gone) { g.phantoms.push(gone.clone()) }
+    }
+    assert g.pick(jobs, sandboxes_of(jobs), PC, 0) is .Nothing
+}
+
+test "however often a sandbox asks, it holds another back for one start" {
+    let g = governor(8)
+    for i in 0..100u64 { assert g.may_start([], "aa", "cargo $i", i).is_none() }
+    assert g.may_start([], "aa", "game", 200).is_none()
+    assert g.may_start([], "bb", "game", 200).is_none()
+    assert g.may_start([], "cc", "cargo 0", 200) is .Some(why) && why.starts_with("another cargo 0 job started 0 s ago")
+    g.allow(4)
+    assert g.may_start([], "cc", "game 2", 300).is_none()
+    assert g.may_start([], "dd", "game 2", 300) is .Some(why) && why.starts_with("another game 2 job")
+    assert g.may_start([], "dd", "test", 300).is_none()
+    assert g.may_start([], "ee", "test 2", 300) is .Some(why) && why.starts_with("4 heavy jobs run or are loading, and 4 may")
+}
+
+test "a sandbox that starts one job after another lets the others in between" {
+    let g = governor(8)
+    let eager: u64 = 0
+    let other: u64 = 0
+    for i in 0..600u64 {
+        if g.may_start([], "aa", "cargo", i * SECOND).is_none() { eager += 1 }
+        if g.may_start([], "bb", "cargo", i * SECOND).is_none() { other += 1 }
+    }
+    assert eager > 10 && other > 10
 }
 
 test "a job waits for memory and for its own kind to load" {
     let g = governor(8)
-    assert g.may_start([job(1, 5)], "game", 0).is_none()
-    assert g.may_start([job(1, 5)], "game", 10 * SECOND) is .Some(why) && why == "another game job started 10 s ago and is still loading"
-    assert g.may_start([job(1, 5)], "cargo", 10 * SECOND).is_none()
-    assert g.may_start([job(1, 5), job(2, 5)], "game", 31 * SECOND).is_none()
+    assert g.may_start([job(1, 5)], "aa", "game", 0).is_none()
+    assert g.may_start([job(1, 5)], "aa", "game", 10 * SECOND) is .Some(why) && why == "another game job started 10 s ago and is still loading"
+    assert g.may_start([job(1, 5)], "aa", "cargo", 10 * SECOND).is_none()
+    assert g.may_start([job(1, 5), job(2, 5)], "aa", "game", 31 * SECOND).is_none()
     g.look(seen(0, 5, 0), false)
-    assert g.may_start([], "nix", 100 * SECOND) is .Some(why) && why == "5.0 GB left on the PC, and a job starts with 8.0 GB"
+    assert g.may_start([], "aa", "nix", 100 * SECOND) is .Some(why) && why == "5.0 GB left on the PC, and a job starts with 8.0 GB"
 }
 
 test "while memory is free no number of jobs holds one back" {
     let g = governor(8)
     g.look(seen(0, 40, 0), false)
     let jobs = [job(i, 2) for i in 1..40u64]
-    for i in 0..200u64 { assert g.may_start(jobs, "", i).is_none() && g.may_start(jobs, "kind $i", i).is_none() }
-    assert g.starts.len() == MOST_JOBS
+    for i in 0..200u64 { assert g.may_start(jobs, "aa", "", i).is_none() && g.may_start(jobs, "aa", "kind $i", i).is_none() }
+    assert g.starts.len() == MOST_JOBS + 1
     assert g.next_look().is_none()
 }
 
@@ -195,16 +261,16 @@ test "after memory ran out the number holds jobs back until it was raised again"
     let jobs = [job(i, 5) for i in 1..4u64]
     g.look(seen(0, 1, 0), true)
     assert closes(g.look(seen(SECOND, 1, 500), false))
-    assert g.pick(jobs, PC, SECOND).is_some() && g.allowed == .Some(2)
+    assert picked(mut g, jobs, SECOND) > 0 && g.allowed == .Some(2)
     g.look(seen(MINUTE, 40, 500), false)
-    assert g.may_start(jobs[0..1], "game", MINUTE).is_none()
-    assert g.may_start(jobs[0..1], "cargo", MINUTE + SECOND) is .Some(why) && why == "2 heavy jobs run or are loading, and 2 may until memory has been free for longer"
+    assert g.may_start(jobs[0..1], "aa", "game", MINUTE).is_none()
+    assert g.may_start(jobs[0..1], "aa", "cargo", MINUTE + SECOND) is .Some(why) && why == "2 heavy jobs run or are loading, and 2 may until memory has been free for longer"
     for i in 2..12u64 { g.look(seen(i * MINUTE, 40, 500), false) }
     assert g.allowed == .Some(3)
-    assert g.may_start(jobs, "cargo", 12 * MINUTE).is_some()
+    assert g.may_start(jobs, "aa", "cargo", 12 * MINUTE).is_some()
     for i in 12..22u64 { g.look(seen(i * MINUTE, 40, 500), false) }
     assert g.allowed.is_none()
-    assert g.may_start(jobs, "cargo", 22 * MINUTE).is_none()
+    assert g.may_start(jobs, "aa", "cargo", 22 * MINUTE).is_none()
 }
 
 test "a number set by hand waits ten roomy minutes like any other" {
@@ -220,7 +286,7 @@ test "a number set by hand waits ten roomy minutes like any other" {
 
 test "with more jobs than the full number, closing one still holds back the next" {
     let g = governor(4)
-    g.pick([job(i, 2) for i in 1..13u64], PC, 0)
+    picked(mut g, [job(i, 2) for i in 1..13u64], 0)
     assert g.allowed == .Some(11)
     for i in 0..11u64 { g.look(seen(i * MINUTE, 30, 0), false) }
     assert g.allowed.is_none()

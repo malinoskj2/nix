@@ -2,6 +2,6 @@ Package {
     name: "agent-memory"
     entry: "memory.main"
     caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
-    ffi: Ffi { symbols: ["mlockall"] }
+    ffi: Ffi { symbols: ["close", "mlockall", "pidfd_open", "pidfd_send_signal"] }
     deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
 }

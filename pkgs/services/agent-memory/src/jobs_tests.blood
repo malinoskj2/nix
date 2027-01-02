@@ -14,7 +14,13 @@ struct Fake {
     command: str = ""
     environment: str = ""
     cwd: str = ""
+    /// The store file it runs, without the store and the hash.
+    exe: str = ""
 }
+
+const HASH: str = "00000000000000000000000000000000"
+const CLAUDE: str = "claude-code-2.1.358/bin/.claude-wrapped"
+const PYTHON: str = "python3-3.13.9/bin/python3.13"
 
 fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
     let parts = path.split("/")
@@ -28,7 +34,9 @@ fn listed(move words: Vec<str>) -> str { std.text.join(words, ", ") }
 fn place(group: str, processes: [Fake]) needs { std.sys.Fs } fails { std.sys.IoError } {
     std.sys.Fs.make_dir_all("$CGROUPS/$group")?
     let pids = ""
+    let held: u64 = 0
     for p in processes {
+        held += p.megabytes + p.swapped + p.shared
         pids = "$pids${p.pid}\n"
         std.sys.Fs.make_dir_all("/proc/${p.pid}")?
         put("/proc/${p.pid}/stat", "${p.pid} (${p.name}) S ${p.ppid} 1 ${p.session} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${p.started} 1 1\n")?
@@ -37,8 +45,17 @@ fn place(group: str, processes: [Fake]) needs { std.sys.Fs } fails { std.sys.IoE
         put("/proc/${p.pid}/environ", p.environment.replace(" ", "\0"))?
         put("/proc/${p.pid}/cgroup", "0::/$group\n")?
         if !p.cwd.is_empty() { std.sys.Fs.symlink(p.cwd, "/proc/${p.pid}/cwd")? }
+        if !p.exe.is_empty() { runs(p.pid, "$STORE$HASH-${p.exe}")? }
     }
+    put("$CGROUPS/$group/memory.stat", "anon ${held * MIB}\nfile 5\nshmem 0\n")?
     put("$CGROUPS/$group/cgroup.procs", pids)?
+}
+
+/// Makes `file` the program of a process.
+fn runs(pid: u64, file: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if !std.sys.Fs.exists(file)? { put(file, "")? }
+    let _old: Option<()> = try std.sys.Fs.remove("/proc/$pid/exe")
+    std.sys.Fs.symlink(file, "/proc/$pid/exe")?
 }
 
 /// One worker whose agent runs a game, a test and a build, and a second worker.
@@ -46,7 +63,7 @@ fn two_workers() needs { std.sys.Fs } fails { std.sys.IoError } {
     put("/proc/uptime", "1000.00 9000.00\n")?
     place("$SANDBOXES/docker-aa.scope", [
         .{ pid: 100, ppid: 9, session: 100, started: 500, name: "docker-init", cwd: "/home/jesse/orca/workspaces/river-boy/reef", environment: "ORCA_TERMINAL_HANDLE=term_1 ORCA_AGENT_SESSION_ID=s-1 AGENT_SANDBOX_INSTANCE=box-1" },
-        .{ pid: 110, session: 100, started: 510, name: "claude", megabytes: 9_000 },
+        .{ pid: 110, session: 100, started: 510, name: "claude", megabytes: 9_000, exe: CLAUDE },
         .{ pid: 200, session: 200, started: 60_000, name: "zsh", megabytes: 5 },
         .{ pid: 201, session: 200, started: 60_010, name: "sbox", megabytes: 7_000, swapped: 1_000, shared: 300, command: "./sbox -game reef" },
         .{ pid: 202, session: 200, started: 60_020, name: "sbox", megabytes: 100, shared: 300 },
@@ -57,7 +74,7 @@ fn two_workers() needs { std.sys.Fs } fails { std.sys.IoError } {
     ])?
     place("$SANDBOXES/docker-bb.scope", [
         .{ pid: 500, ppid: 9, session: 500, started: 700, name: "docker-init", cwd: "/home/jesse/.orca/bots/tohru" },
-        .{ pid: 600, session: 600, started: 90_000, name: "codex", megabytes: 3_000 },
+        .{ pid: 600, session: 600, started: 90_000, name: "codex", megabytes: 3_000, exe: "codex-0.160.0/bin/codex" },
         .{ pid: 700, session: 700, started: 91_000, name: "python", megabytes: 20_000, command: "python train.py", environment: "A=1 AGENT_MEMORY_KEEP=1" },
     ])?
     place(BUILDS, [
@@ -75,7 +92,7 @@ test "each session in a sandbox is a job, except the agent's own" {
     provide { std.sys.MemFs } {
         two_workers()?
         let roster = Roster {}
-        let jobs = roster.list(2 * GB)
+        let jobs = roster.list(2 * GB).jobs
         assert [j.id for j in jobs] == [200, 400, 600, 700, 9_000]
         assert listed([j.kind.clone() for j in jobs]) == "sbox, nix build, codex, python, nix build"
         assert listed([j.owner.name.clone() for j in jobs]) == "river-boy/reef, river-boy/reef, tohru, tohru, the host"
@@ -94,7 +111,7 @@ test "a build counts for the job that waits for it" {
     provide { std.sys.MemFs } {
         two_workers()?
         let roster = Roster {}
-        let build = roster.list(2 * GB)[1].clone()
+        let build = roster.list(2 * GB).jobs[1].clone()
         assert build.memory == 6_415 * MIB
         assert build.within(PC) == 6_415 * MIB && build.within(AGENTS) == 6_415 * MIB
         assert build.within(SANDBOXES) == 305 * MIB
@@ -106,10 +123,10 @@ test "a job's own words are read once" {
     provide { std.sys.MemFs } {
         two_workers()?
         let roster = Roster {}
-        assert roster.list(2 * GB)[3].costly
+        assert roster.list(2 * GB).jobs[3].costly
         put("/proc/700/environ", "")?
         put("/proc/700/cmdline", "")?
-        let again = roster.list(2 * GB)[3].clone()
+        let again = roster.list(2 * GB).jobs[3].clone()
         assert again.costly && again.command == "python train.py"
     }
 }
@@ -117,7 +134,8 @@ test "a job's own words are read once" {
 test "no agents' group means no jobs" {
     provide { std.sys.MemFs } {
         let roster = Roster {}
-        assert roster.list(2 * GB).is_empty()
+        let found = roster.list(2 * GB)
+        assert found.jobs.is_empty() && found.sandboxes.is_empty()
     }
 }
 
@@ -128,15 +146,102 @@ test "processes with odd names and dead ones are read right" {
         put("/proc/6/stat", "6 (sh) Z 1 1 4 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7 1 1\n")?
         assert task(6, "g").is_none()
         assert task(7, "g").is_none()
+        put("/proc/6/stat", "6 (sh) Z 1 1 4 0 -1 0 0 0 0 0 0 0 0 0 20 0 2 0 7 1 1\n")?
+        put("/proc/6/status", "Name:\tsh\nState:\tZ (zombie)\n")?
+        put("/proc/6/task/6/status", "Name:\tsh\nState:\tZ (zombie)\n")?
+        put("/proc/6/task/8/status", "Name:\tsh\nRssAnon:\t2048 kB\nVmSwap:\t1024 kB\n")?
+        assert task(6, "g") is .Some(t) && usage(t.pid).memory == 3 * MIB
     }
 }
 
-test "agents are known by their programs" {
-    for name in ["claude", ".claude-wrapped", "codex", ".opencode-wrapp", "agy"] {
-        assert is_agent(Task { pid: 1, ppid: 1, session: 1, started: 1, name: name.clone(), group: "" })
+test "a process counts as an agent only if what it runs can be one" {
+    provide { std.sys.MemFs } {
+        for (name, exe, command, note) in [
+            ("claude", CLAUDE, "claude", "an agent runs in it"),
+            (".claude-wrapped", CLAUDE, "/x/bin/claude --resume", "an agent runs in it"),
+            ("codex", "codex-0.160.0/bin/codex", "codex", "an agent runs in it"),
+            (".opencode-wrapp", "opencode/bin/.opencode-wrapped", "opencode", "an agent runs in it"),
+            ("agy", "antigravity-cli-1.6.3/bin/agy", "agy", "an agent runs in it"),
+            ("claude", "bash-5.3p20/bin/bash", "bash /x/bin/claude", "it may be an agent"),
+            ("gemini", "nodejs-slim-24.22.3/bin/node", "node /x/bin/gemini", "it may be an agent"),
+            ("claude", "", "claude", "it may be an agent"),
+            ("claude", PYTHON, "claude", ""),
+            (".claude-wrapped", CLAUDE, "ugrep -G error", ""),
+            (".claude-wrapped", CLAUDE, "bfs -S dfs .", ""),
+            ("python3", PYTHON, "python3 train.py", ""),
+            ("claude-helper", CLAUDE, "claude-helper", ""),
+        ] {
+            place("g", [.{ pid: 5, session: 5, started: 7, name: name.clone(), exe: exe.clone(), command: command.clone() }])?
+            assert task(5, "g") is .Some(t) && agent_note(t) == note
+            let _old: Option<()> = try std.sys.Fs.remove("/proc/5/exe")
+        }
     }
-    for name in ["sbox", "node", "claude-helper", "python3"] {
-        assert !is_agent(Task { pid: 1, ppid: 1, session: 1, started: 1, name: name.clone(), group: "" })
+}
+
+test "a program is known by the file itself, whatever path its sandbox gives it" {
+    provide { std.sys.MemFs } {
+        place("g", [.{ pid: 5, session: 5, started: 7, name: "claude", exe: PYTHON }])?
+        assert program(5) == .Some(PYTHON)
+        assert program(6).is_none()
+        runs(5, "/home/jesse/claude")?
+        assert program(5).is_none()
+        // The sandbox sees a file of its own at the path, and the host finds another one there.
+        put("$STORE$HASH-claude-code-2.1.358/bin/claude", "")?
+        std.sys.Fs.symlink("/home/jesse/claude", "$STORE$HASH-$CLAUDE")?
+        runs(5, "$STORE$HASH-$CLAUDE")?
+        assert program(5).is_none()
+        let .Some(t) = task(5, "g") else { return }
+        assert agent_note(t) == "it may be an agent"
+    }
+}
+
+test "only a small agent-job at the head of its session is a supervisor" {
+    provide { std.sys.MemFs } {
+        for (pid, megabytes, exe, command, expected) in [
+            (5u64, 1u64, "agent-job/bin/agent-job", "agent-job supervise job-1", true),
+            (5, 80, "nodejs-slim-24.22.3/bin/node", "node /x/agent-job.mjs supervise job-1", true),
+            (5, 80, "nodejs-slim-24.22.3/bin/node", "node /x/hog.js", false),
+            (5, 1, PYTHON, "agent-job supervise job-1", false),
+            (5, 1, "", "agent-job supervise job-1", false),
+            (5, 9_000, "agent-job/bin/agent-job", "agent-job supervise job-1", false),
+            (6, 1, "agent-job/bin/agent-job", "agent-job supervise job-1", false),
+        ] {
+            place("g", [.{ pid, session: 5, started: 7, name: "agent-job", megabytes, exe: exe.clone(), command: command.clone() }])?
+            assert task(pid, "g") is .Some(t) && is_supervisor(t) == expected
+            let _old: Option<()> = try std.sys.Fs.remove("/proc/$pid/exe")
+        }
+    }
+}
+
+test "a job's memory is what closing it would free" {
+    provide { std.sys.MemFs } {
+        put("/proc/uptime", "1000.00 9000.00\n")?
+        place("$SANDBOXES/docker-aa.scope", [
+            .{ pid: 100, session: 100, started: 500, name: "docker-init" },
+            .{ pid: 810, session: 810, started: 600, name: "agent-job", megabytes: 200, exe: "agent-job/bin/agent-job" },
+            .{ pid: 811, session: 810, started: 601, name: "cargo", megabytes: 3_000 },
+            .{ pid: 820, session: 820, started: 700, name: "agent-job", megabytes: 5_000, command: "agent-job supervise x", exe: PYTHON },
+        ])?
+        put("$CGROUPS/$SANDBOXES/docker-aa.scope/memory.swap.current", "${100 * MIB}\n")?
+        let roster = Roster {}
+        let found = roster.list(2 * GB)
+        assert [(j.id, j.memory / MIB) for j in found.jobs] == [(810, 3_000), (820, 5_000)]
+        assert [s.memory / MIB for s in found.sandboxes] == [8_300]
+    }
+}
+
+test "what sandboxes call things can't reach a terminal" {
+    provide { std.sys.MemFs } {
+        assert plain("a\u{1b}[2Jb\nc\u{9b}d\u{202e}e\u{7f}\u{0}é") == "a[2Jb cdeé"
+        put("/proc/uptime", "1000.00 9000.00\n")?
+        place("$SANDBOXES/docker-aa.scope", [
+            .{ pid: 100, session: 100, started: 500, name: "docker-init", cwd: "/home/jesse/x\u{1b}]0;y\u{7}", environment: "AGENT_SANDBOX_INSTANCE=b\u{1b}c" },
+            .{ pid: 200, session: 200, started: 600, name: "ga\u{1b}me", megabytes: 3_000, command: "ga\u{1b}[31mme --x\r" },
+        ])?
+        let roster = Roster {}
+        let job = roster.list(2 * GB).jobs[0].clone()
+        assert job.kind == "game" && job.command == "ga[31mme --x"
+        assert job.owner.name == "x]0;y" && job.owner.folder == "/home/jesse/x]0;y" && job.owner.sandbox == "bc"
     }
 }
 

@@ -62,6 +62,37 @@ fn Job.same(a: Job, b: Job) -> bool { a.id == b.id && a.group == b.group }
 
 fn Job.title(job: Job) -> str { "${job.kind} of ${job.owner.name} (${gigabytes(job.memory)})" }
 
+/// A worker's sandbox and all that it holds, whichever of its processes do, in bytes.
+@derive(std.Json)
+pub struct Sandbox {
+    pub group: str
+    pub name: str
+    pub memory: u64
+    /// What the builds that it waits for hold, outside of it.
+    pub builds: u64 = 0
+}
+
+fn Sandbox.within(s: Sandbox, place: str) -> u64 {
+    if place == BUILDS { return s.builds }
+    if place == SANDBOXES { s.memory } else { s.memory + s.builds }
+}
+
+/// The sandboxes of some jobs, going by nothing but those jobs.
+fn sandboxes_of(jobs: [Job]) -> Vec<Sandbox> {
+    let found: Vec<Sandbox> = []
+    for job in jobs {
+        if job.group.is_empty() && !job.spared.is_empty() { continue }
+        let own = job.memory - job.builds
+        if found.find_index({ s => s.group == job.group }) is .Some(i) {
+            found[i].memory += own
+            found[i].builds += job.builds
+        } else {
+            found.push(Sandbox { group: job.group.clone(), name: job.owner.name.clone(), memory: own, builds: job.builds })
+        }
+    }
+    found
+}
+
 /// How much closing the job would free at `place`.
 fn Job.within(job: Job, place: str) -> u64 {
     if place == BUILDS { return job.builds }
@@ -73,12 +104,44 @@ fn gigabytes(bytes: u64) -> str {
     "${tenths / 10}.${tenths % 10} GB"
 }
 
-/// The job to close when `place` has run out: oversized ones first, largest first, then the newest.
-/// Jobs marked costly to lose come after every other.
-fn choose(jobs: [Job], place: str, limits: Limits) -> Option<Job> {
+/// What to close when a place has run out.
+pub enum Choice {
+    Close(Job)
+    /// The sandbox that holds the most has nothing that may be closed, and no other pays for it.
+    Blocked(Sandbox)
+    Nothing
+}
+
+fn Choice.why_none(c: Choice, place: str) -> str {
+    let .Blocked(s) = c else { return "and no job there may be closed" }
+    "and ${s.name} holds the most, ${gigabytes(s.within(place))}, but has no job that may be closed; no other sandbox pays for it"
+}
+
+/// Picks a job in the sandbox that holds the most at `place`. The next one's turn comes only if that
+/// has neither a job to close nor much else: a sandbox can pass its own job off as an agent or keep
+/// it out of sight, and then the others would pay.
+fn choose(jobs: [Job], sandboxes: [Sandbox], place: str, limits: Limits) -> Choice {
+    let passed: Vec<u64> = []
+    loop {
+        let most: Option<u64> = .None
+        for i in 0..sandboxes.len() {
+            if passed.contains(i) || (most is .Some(m) && sandboxes[i].within(place) <= sandboxes[m].within(place)) { continue }
+            most = .Some(i)
+        }
+        let .Some(m) = most else { return .Nothing }
+        if first_to_go(jobs, sandboxes[m].group, place, limits) is .Some(job) { return .Close(job) }
+        let spares = jobs.any { j => j.group == sandboxes[m].group && !j.spared.is_empty() && j.within(place) >= limits.heavy }
+        if spares || sandboxes[m].within(place) >= limits.hoard { return .Blocked(sandboxes[m].clone()) }
+        passed.push(m)
+    }
+}
+
+/// The job of a sandbox to close first: oversized ones, largest first, then the newest. Jobs marked
+/// costly to lose come after every other.
+priv fn first_to_go(jobs: [Job], group: str, place: str, limits: Limits) -> Option<Job> {
     let best: Option<u64> = .None
     for i in 0..jobs.len() {
-        if !jobs[i].spared.is_empty() || jobs[i].within(place) < limits.heavy { continue }
+        if jobs[i].group != group || !jobs[i].spared.is_empty() || jobs[i].within(place) < limits.heavy { continue }
         if best is .Some(b) && !goes_before(jobs[i], jobs[b], place, limits.oversized) { continue }
         best = .Some(i)
     }

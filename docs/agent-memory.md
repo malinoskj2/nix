@@ -34,7 +34,7 @@ number of jobs only works on the host.
 | `agent-memory events --since 2h` | What was closed, when and why, and when there was room again |
 | `agent-memory limit [JOBS]` | On the host, show or set how many heavy jobs may run. A number set by hand counts like one after memory ran out: it rises again while memory is free |
 | `agent-memory ready KIND` | Ask whether a job may start: exit 0 says start, 3 says wait. `--timeout` waits for a yes |
-| `agent-memory keep -- COMMAND` | Run a command that is costly to lose, so it is closed last |
+| `agent-memory keep -- COMMAND` | Run a command that is costly to lose, so it is closed after the other jobs of its sandbox |
 | `agent-memory replay FILE` | Run recorded memory readings through the same rules |
 
 All but `keep` print JSON with `--json`. When the service isn't running they say so and exit
@@ -46,6 +46,16 @@ A job is one session of processes in a worker's sandbox that holds at least 2 GB
 swap. Each command an agent starts has its own session, so closing one leaves the agent and its
 other commands alone. The agent's own session is never a job. A session that another agent runs
 in is listed but never closed.
+
+A process can call itself anything, so its name alone doesn't make it an agent. The service looks up
+which file it runs and finds the same file in the host's Nix store. A `claude` that is really
+Python counts as an ordinary job, and so does the `claude` program when Claude's shell uses it as
+`grep` or `find`. When the file can't be told, or is an interpreter that may run an agent's
+script, the session is spared as well and listed with "it may be an agent".
+
+The `agent-job` supervisor of a detached job is left alone, so that it can record how the job ended,
+and its memory doesn't count. One that isn't the real program, or that holds 256 MB or more, is part
+of the job like any other process.
 
 A Nix build runs in the host's build daemon, outside the sandbox. It counts for the command that
 waits for it, and closing that command ends the build. Builds started outside the sandboxes, such
@@ -63,13 +73,26 @@ Free memory means the least of what the PC has left and what the memory caps of 
 `agent-sandbox.slice` leave. The build daemon has a cap of its own. When that one runs out, only a
 build is closed.
 
-The service closes an oversized job (16 GB or more) first, the largest of them if there are
-several, and otherwise the newest job. Jobs started with `keep` go last. It sends the normal stop
-signal, and after 3 seconds it stops what is left by force. It then waits 4 seconds for the memory
-to come back before it looks for another.
+The service takes the job from the sandbox that holds the most memory. The kernel counts that, with
+everything in the sandbox and the builds it waits for. Within the sandbox an oversized job (16 GB
+or more) goes first, the largest of them if there are several, and otherwise the newest job. Jobs
+started with `keep` go after the sandbox's others.
+
+If that sandbox has no job that may be closed, the next one is only considered when the first holds
+less than 8 GB and no spared session of 2 GB or more. Otherwise nothing is closed, and the event
+`nothing-to-close` names the sandbox. So a sandbox that passes a job off as an agent, or hides its
+memory in some other way, can't make the others pay for it. If memory then really runs out, Linux
+kills a process itself.
+
+The service sends the normal stop signal, and after 3 seconds it stops what is left by force. It
+then waits 4 seconds for the memory to come back before it looks for another. When a job's processes
+are gone but its sandbox still holds more than half of the memory 2 seconds later, the job counts as
+not closed. If a job that started since then is picked next in that sandbox, it is stopped by force
+at once.
 
 `ready` also says wait for 30 seconds after another job of the same kind started, since jobs grow
-fastest while they load.
+fastest while they load. Starts are counted for each sandbox. However often one asks, it holds the
+others back for only one start every 2 minutes.
 
 In watch-only mode `ready` asks for 16 GB instead of 8, because nothing would be closed if the job
 grew too large. A job that would have been closed counts as gone until it ends.
@@ -87,7 +110,8 @@ The service has two sockets. The host's tells everything and can set the number 
 for sandboxes is in a folder of its own, and the launcher mounts only that folder, read-only.
 Through it a sandbox can use `ready`, `status` and `events`. For each job it learns the kind, the
 size, the age, the worker's name and whether it is costly to lose. The command line, the folder and
-the Orca session and terminal stay on the host, in past events too.
+the Orca session and terminal stay on the host, in past events too. Control characters are taken
+out of every name and command that a sandbox chose.
 
 The service never waits for a caller. One that says nothing is dropped after 2 seconds, and with 64
 of them on a socket the oldest makes room.
@@ -115,5 +139,6 @@ To check the automation's name, run `agent-memory wake NAME`.
 
 `nix build '.#agent-memory.tests.unit'` runs the rules on made-up job lists. `nix build
 '.#checks.x86_64-linux.agent-memory-vm'` boots a virtual machine with the same slices, build daemon
-and service, fills its memory with fake jobs and checks which ones are closed, how long that takes
-with a crowd on both sockets, and what a sandbox can see. It needs about 12 GB of free memory.
+and service, fills its memory with fake jobs, some of them posing as an agent or a supervisor, and checks
+which ones are closed, how long that takes with a crowd on both sockets, and what a sandbox can see.
+It needs about 12 GB of free memory.

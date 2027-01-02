@@ -17,6 +17,10 @@ pub struct Settings {
 @derive(Copy, std.Json)
 pub struct Wakes { pub pressure: u64 = 0, pub timer: u64 = 0, pub asked: u64 = 0 }
 
+/// A closing after which the sandbox still held the memory. `began` is in clock ticks since boot, as
+/// jobs' start times are.
+struct Slipped { group: str, began: u64, at: u64 }
+
 /// The service between two wakes. Times are milliseconds of the monotonic clock.
 pub struct Service {
     settings: Settings
@@ -24,10 +28,12 @@ pub struct Service {
     kept: Kept
     roster: Roster = Roster {}
     jobs: Vec<Job> = []
+    sandboxes: Vec<Sandbox> = []
     listed_at: Option<u64> = .None
     look_at: Option<u64> = .None
     closing: Option<Closing> = .None
     stuck: Vec<Job> = []
+    slipped: Option<Slipped> = .None
     complained_at: Option<u64> = .None
     news: bool = false
     wakes: Wakes = Wakes {}
@@ -44,7 +50,7 @@ fn Service.new(move settings: Settings, now: u64) -> Service needs { std.sys.Fs 
 
 /// Does what is due: moves a closing along and looks at memory.
 fn Service.turn(mut s: Service, now: u64, pressed: bool)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
 {
     s.continue_closing(now)
     let due = s.look_at is .Some(at) && at <= now
@@ -59,7 +65,7 @@ fn Service.rest(s: Service, now: u64) -> Option<u64> {
 }
 
 fn Service.look(mut s: Service, now: u64, pressed: bool)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
 {
     if s.governor.just_looked(now) {
         let due = s.look_at is .Some(at) && at <= now
@@ -86,28 +92,32 @@ fn Service.plan_look(mut s: Service, now: u64) { s.look_at = s.governor.next_loo
 /// Lists the jobs again unless the last list is younger than `lasts`.
 fn Service.list(mut s: Service, now: u64, lasts: u64) needs { std.sys.Fs } {
     if s.listed_at is .Some(at) && now - at < lasts { return }
-    let jobs = s.roster.list(s.settings.limits.heavy)
+    let Listing { jobs, sandboxes } = s.roster.list(s.settings.limits.heavy)
     s.stuck.retain { old => jobs.any { j => j.same(old) } }
     for j in mut jobs {
         if j.spared.is_empty() && s.stuck.any({ old => old.same(j) }) { j.spared = "it could not be closed" }
     }
     s.jobs = jobs
+    s.sandboxes = sandboxes
     s.listed_at = .Some(now)
 }
 
 priv fn Service.close_one(mut s: Service, short: Shortage, now: u64)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
 {
     s.list(now, 0)
-    let .Some(job) = s.governor.pick(s.jobs, short.place.name, now) else {
+    let choice = s.governor.pick(s.jobs, s.sandboxes, short.place.name, now)
+    let .Close(picked) = choice else {
         if s.complained_at is .Some(at) && now - at < QUIET { return }
         s.complained_at = .Some(now)
-        s.record("nothing-to-close", "${short.words()}, and no job there may be closed", .Some(short.clone()), .None)
+        s.record("nothing-to-close", "${short.words()}, ${choice.why_none(short.place.name)}", .Some(short.clone()), .None)
         return
     }
+    let job = picked.clone()
     if s.settings.closing {
         std.sys.Stdio.eprintln("closing ${job.title()}: ${short.words()}")
-        let c = Closing { job, short: short.clone(), since: now }
+        let held = s.sandboxes.find({ b => b.group == job.group }).map { move b => b.memory }
+        let c = Closing { forced: s.has_slipped(job, now), job, short: short.clone(), since: now, held: held ?? 0 }
         c.step(now)
         s.closing = .Some(c)
         return
@@ -119,7 +129,7 @@ priv fn Service.close_one(mut s: Service, short: Shortage, now: u64)
 }
 
 priv fn Service.continue_closing(mut s: Service, now: u64)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
 {
     let .Some(c) = s.closing.clone() else { return }
     let progress = c.step(now)
@@ -130,15 +140,29 @@ priv fn Service.continue_closing(mut s: Service, now: u64)
     s.closing = .None
     s.listed_at = .None
     s.kept.lowered = true
-    s.governor.settle(now)
+    let slipped = progress is .Stuck && c.empty_since.is_some()
+    // After a slip no memory is on its way back that would be worth waiting for.
+    if !slipped { s.governor.settle(now) }
     if progress is .Stuck {
         s.stuck.push(c.job.clone())
-        s.record("not-closed", "could not close ${c.job.title()}: ${c.short.words()}", .Some(c.short.clone()), .Some(c.job.clone()))
+        let what = if slipped {
+            s.slipped = .Some(Slipped { group: c.job.group.clone(), began: ticks_now() - std.num.min(ticks_now(), (now - c.since) / 10), at: now })
+            "${c.job.title()} ended, but its sandbox still holds the memory"
+        } else {
+            "could not close ${c.job.title()}"
+        }
+        s.record("not-closed", "$what: ${c.short.words()}", .Some(c.short.clone()), .Some(c.job.clone()))
         return
     }
     let how = if c.forced { " by force" } else { "" }
     let message = "closed ${c.job.title()}$how: ${c.short.words()}; ${s.governor.allowance()}"
     s.record("closed", message, .Some(c.short.clone()), .Some(c.job.clone()))
+}
+
+/// Whether the job may be what an earlier one left behind when it was asked to stop. It gets no
+/// chance to do that again.
+priv fn Service.has_slipped(s: Service, job: Job, now: u64) -> bool {
+    s.slipped is .Some(last) && last.group == job.group && job.started >= last.began && now - last.at < QUIET
 }
 
 priv fn Service.raised(mut s: Service) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
