@@ -1,42 +1,24 @@
 {
-  lib,
-  nodejs_24,
+  blood-kit,
+  nodejs-slim,
   runCommand,
   systemd,
-  writeShellApplication,
 }:
-let
-  app = runCommand "orca-restart-app" { } ''
-    mkdir -p "$out"
-    cp ${./main.ts} "$out/main.ts"
-    cp ${./orca-restart.ts} "$out/orca-restart.ts"
-  '';
-  package = writeShellApplication {
-    name = "orca-restart";
-    runtimeInputs = [ systemd ];
-    text = ''
-      exec ${lib.getExe nodejs_24} ${app}/main.ts "$@"
-    '';
-    meta = {
-      description = "Restart the desktop Orca from outside its process tree and wake the agents it interrupted";
-      platforms = lib.platforms.linux;
-    };
+blood-kit.buildTool {
+  pname = "orca-restart";
+  directory = ./.;
+  description = "Restart the desktop Orca from outside its process tree and wake the agents it interrupted";
+  runtimeInputs = [ systemd ];
+  tests = tool: {
+    refusals =
+      runCommand "orca-restart-refusal-tests"
+        {
+          nativeBuildInputs = [ nodejs-slim ];
+          ORCA_RESTART = "${tool}/bin/orca-restart";
+        }
+        ''
+          node --test ${./test.mjs}
+          touch "$out"
+        '';
   };
-  tests =
-    runCommand "orca-restart-tests"
-      {
-        nativeBuildInputs = [ nodejs_24 ];
-      }
-      ''
-        export HOME="$TMPDIR"
-        cp ${app}/main.ts ${app}/orca-restart.ts .
-        cp ${./orca-restart.test.ts} orca-restart.test.ts
-        node --test orca-restart.test.ts
-        touch "$out"
-      '';
-in
-package.overrideAttrs (old: {
-  passthru = (old.passthru or { }) // {
-    tests.unit = tests;
-  };
-})
+}

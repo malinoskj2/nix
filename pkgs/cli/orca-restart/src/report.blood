@@ -1,0 +1,108 @@
+namespace restart
+
+const DELIVERY_ATTEMPTS: u64 = 3
+const DELIVERY_BACKOFF: u64 = 5
+const ROUTE: str = "agent send"
+
+fn Record.summary(record: Record) -> str {
+    let woken: u64 = 0
+    let failed: u64 = 0
+    for each in record.woken {
+        if each.result == "woken" { woken += 1 }
+        if each.result.starts_with("failed") { failed += 1 }
+    }
+    let problem: str = "unknown error"
+    for step in record.steps { if !step.ok { problem = step.detail.clone() } }
+    let head = if record.outcome == .Succeeded { "Orca restarted." } else { "Orca restart failed: $problem." }
+    "$head Woke $woken agent(s)${if failed > 0 { ", $failed failed" } else { "" }}; skipped ${record.plan.skipped.len()}. Log: ${record.plan.paths.log}"
+}
+
+priv fn Record.report(record: Record, target: Target) -> str {
+    let verify = if record.plan.options.item is .Some(item) {
+        "Check that Orca is healthy and update item #$item with this outcome."
+    } else {
+        "Check that Orca is healthy and update the item this restart was for."
+    }
+    let resume = if target.origin == .Caller {
+        " The restart interrupted your turn: check your current state and continue where you left off."
+    } else {
+        ""
+    }
+    "[$TOOL] ${record.summary()} $verify$resume This is $TOOL's automated report of run ${record.plan.id}, not a new request from Jesse."
+}
+
+priv fn failed(route: Option<str>, detail: str) -> Notification {
+    Notification { route: route.clone(), result: .Failed, detail: detail.clone() }
+}
+
+/// Sends the report once. After an unconfirmed send it only replays that same request, so the
+/// chat never gets the report twice.
+priv fn send(mut record: Record, target: Target) -> Notification
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    let address = "$SESSION${target.chat}"
+    let message: Vec<str> = ["agent", "send", "--id", address.clone(), "--text", record.report(target)]
+    let replay: Option<str> = .None
+    let said: str = ""
+    for turn in 1..DELIVERY_ATTEMPTS + 1 {
+        if turn > 1 { rest(DELIVERY_BACKOFF * (turn - 1)) }
+        let args = message.clone()
+        if replay is .Some(request) { args.append_cloned(["--retry-request", request.clone()]) }
+        match classify(call_orca(record.plan.orca_ide, args, 60)) {
+            .Done { result } => {
+                let request = text_at(object_at(result, "receipt"), "requestId")
+                let receipt = if request is .Some(id) { " (request $id)" } else { "" }
+                return Notification { route: .Some(ROUTE), result: .Delivered, detail: "delivered to $address$receipt" }
+            },
+            .Refused { code, message } => return failed(.Some(ROUTE), "refused: $code: $message"),
+            .Unknown { code, message, request } => {
+                said = "$code: $message"
+                if replay.is_none() { replay = request.clone() }
+            },
+        }
+        let .Some(request) = replay else {
+            return failed(.Some(ROUTE), "unconfirmed without a request ID to replay ($said); not resending")
+        }
+        record.note("notify", true, "$ROUTE attempt $turn unconfirmed ($said); replaying request $request")
+    }
+    failed(.Some(ROUTE), "unconfirmed after $DELIVERY_ATTEMPTS attempts ($said); not resending")
+}
+
+priv fn deliver(mut record: Record, target: Target) -> bool needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let paused = paused_bots(record.plan.orca_ide) catch {
+        failure => {
+            record.note("notify", true, "could not tell which bots are paused (${failure.message}); reporting anyway")
+            []
+        },
+    }
+    let sent = if paused.contains(target.bot.lower()) {
+        failed(.None, "bot ${target.bot} is paused; its chat ${target.chat} is not woken")
+    } else {
+        record.notification = .Some(Notification { route: .None, result: .Pending, detail: "to ${target.bot}'s chat ${target.chat}" })
+        record.save() catch { failure => std.sys.Stdio.eprintln("$TOOL: ${failure.message}") }
+        send(mut record, target)
+    }
+    let delivered = sent.result == .Delivered
+    let detail = "${sent.route.clone() ?? "no route"}: ${sent.detail}"
+    record.notification = .Some(sent)
+    record.note("notify", delivered, detail)
+    delivered
+}
+
+/// Reports to the chat that asked, and shows a desktop alert for a failed restart or report.
+fn notify(mut record: Record) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let target = record.plan.notify.clone()
+    let missed: str = ""
+    if target is .Some(chat) && !deliver(mut record, chat) { missed = " The report to chat ${chat.chat} was not delivered." }
+    if record.outcome == .Succeeded && missed.is_empty() { return }
+    let argv: Vec<str> = ["tohru", "assistant", "alert"]
+    if target is .Some(chat) { argv.append_cloned(["--chat", chat.chat.clone()]) }
+    let title = if record.outcome == .Succeeded { "Orca restarted" } else { "Orca restart failed" }
+    argv.append_cloned(["--title", title, "${record.summary()}$missed"])
+    let shown = call(argv, 30, .None)
+    if shown.status == 0 {
+        record.note("notify", true, "desktop alert shown")
+    } else {
+        record.note("notify", false, "tohru assistant alert unavailable or failed (exit ${shown.status})")
+    }
+}

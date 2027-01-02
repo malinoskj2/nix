@@ -1,0 +1,245 @@
+namespace restart
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "kebab-case")
+pub enum Origin { Caller, NotifyChat }
+
+/// The chat that gets the report.
+@derive(std.Json)
+pub struct Target { pub chat: str, pub bot: str, pub origin: Origin }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Choices {
+    pub delay: u64
+    pub quit_timeout: u64
+    pub ready_timeout: u64
+    pub settle_seconds: u64
+    pub batch_size: u64
+    pub pace_seconds: u64
+    pub resume: bool
+    pub message: str
+    pub notify_chat: Option<str>
+    pub notify_bot: str
+    pub item: Option<str>
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Running { pub pid: Option<u64>, pub start_time: Option<str>, pub version: Option<str> }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Batch { pub batch: u64, pub after_ready_seconds: u64, pub sessions: Vec<str> }
+
+@derive(std.Json)
+pub struct Paths { pub dir: str, pub record: str, pub log: str, pub latest: str, pub lock: str }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Plan {
+    pub version: u64
+    pub id: str
+    pub unit: str
+    pub scope: str
+    pub created_at: str
+    pub caller: Caller
+    pub orca_ide: str
+    pub options: Choices
+    pub orca: Running
+    pub launch_env: std.OrderedMap<str, str>
+    pub notify: Option<Target>
+    pub resume: Vec<Agent>
+    pub skipped: Vec<Agent>
+    pub not_working: std.OrderedMap<str, u64>
+    pub schedule: Vec<Batch>
+    pub paths: Paths
+}
+
+/// What the new Orca inherits from the old one. Nothing else of its environment is kept or stored.
+const LAUNCH_VARIABLES: [str; 41] = [
+    "PATH", "HOME", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "LOCALE_ARCHIVE", "TZ",
+    "TZDIR", "WAYLAND_DISPLAY", "DISPLAY", "XAUTHORITY", "HYPRLAND_INSTANCE_SIGNATURE", "XDG_CURRENT_DESKTOP",
+    "XDG_SESSION_TYPE", "XDG_SESSION_DESKTOP", "XDG_SESSION_ID", "XDG_SEAT", "XDG_VTNR", "XDG_RUNTIME_DIR",
+    "XDG_CONFIG_DIRS", "XDG_DATA_DIRS", "XDG_CONFIG_HOME", "XDG_DATA_HOME", "XDG_STATE_HOME", "XDG_CACHE_HOME",
+    "DBUS_SESSION_BUS_ADDRESS", "SSH_AUTH_SOCK", "NIX_PROFILES", "NIXOS_OZONE_WL", "ELECTRON_OZONE_PLATFORM_HINT",
+    "GTK_THEME", "XCURSOR_THEME", "XCURSOR_SIZE", "HYPRCURSOR_THEME", "HYPRCURSOR_SIZE", "QT_QPA_PLATFORM",
+    "QT_QPA_PLATFORMTHEME",
+]
+const GROUP_ROOM: str = "bot-group-"
+
+/// What the restart leaves alone besides the plan's own options.
+pub struct Excluded { pub sessions: Vec<str>, pub terminals: Vec<str> }
+
+priv fn launch_environment(pid: Option<u64>) -> std.OrderedMap<str, str> needs { Host, std.sys.Env } {
+    let orca = if pid is .Some(running) { Host.environment(running) } else { std.OrderedMap.new() }
+    let found: std.OrderedMap<str, str> = std.OrderedMap.new()
+    for name in LAUNCH_VARIABLES {
+        let value = orca.get_cloned(name) ?? std.sys.Env.var(name) ?? ""
+        if !value.is_empty() { found.insert(name.clone(), value) }
+    }
+    for (name, value) in [("HOME", Host.home()), ("USER", Host.user()), ("XDG_RUNTIME_DIR", "/run/user/${Host.uid()}")] {
+        if !found.contains(name) { found.insert(name.clone(), value.clone()) }
+    }
+    found
+}
+
+priv fn excluded_ids(excluded: Excluded) -> Vec<str> needs { std.sys.Env } {
+    let ids: Vec<str> = []
+    for id in excluded.sessions { ids.push(bare_session(id)) }
+    for id in excluded.terminals { ids.push(bare_session(id)) }
+    for name in ["ORCA_AGENT_SESSION_ID", "ORCA_TERMINAL_HANDLE"] {
+        if std.sys.Env.var_non_empty(name) is .Some(id) { ids.push(bare_session(id)) }
+    }
+    ids
+}
+
+priv fn report_target(options: Choices) -> Option<Target> needs { std.sys.Env } fails { kit.Failed } {
+    let caller = bare_session((std.sys.Env.var("ORCA_AGENT_SESSION_ID") ?? "").trim())
+    let chat = options.notify_chat.clone() ?? caller
+    if chat.is_empty() { return .None }
+    if chat.starts_with(GROUP_ROOM) {
+        fail kit.failed("Orca can't deliver the report to a group room ($chat); pass --notify-chat with the Home Chat's ID from `orca-ide bot chats`")
+    }
+    let origin: Origin = if options.notify_chat.is_some() { .NotifyChat } else { .Caller }
+    .Some(Target { chat, bot: options.notify_bot.clone(), origin })
+}
+
+fn state_folder() -> str needs { Host, std.sys.Env } {
+    std.path.join(std.sys.Env.var("XDG_STATE_HOME") ?? std.path.join(Host.home(), ".local/state"), "orca-restart")
+}
+
+/// Checks the running Orca and works out who it interrupts. Changes nothing.
+fn build_plan(ide: str, options: Choices, excluded: Excluded, caller: Caller, dry_run: bool) -> Plan
+    needs { Host, std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if !Host.is_executable(ide) { fail kit.failed("$ide is not an executable Orca CLI") }
+    let status = orca_status(ide)?
+    let start_time: Option<str> = .None
+    if status.pid is .Some(pid) {
+        let executable = Host.executable(pid)
+        if !is_orca(executable) {
+            fail kit.failed("Orca reports pid $pid, but it runs ${executable ?? "an unreadable executable"}")
+        }
+        start_time = Host.started(pid)
+    } else if !dry_run {
+        fail kit.failed("Orca isn't running; start it with `$ide open` instead")
+    }
+    let listing = orca(ide, ["worktree", "ps"], "orca-ide worktree ps", 120)?
+    let paused = paused_bots(ide) catch {
+        failure => {
+            std.sys.Stdio.eprintln("$TOOL: could not tell which bots are paused (${failure.message}); none skipped for it")
+            []
+        },
+    }
+    let selection = select_agents(listing, excluded_ids(excluded), paused)?
+    let notify = report_target(options)?
+    let resume: Vec<Agent> = []
+    let skipped = selection.skipped.clone()
+    for agent in selection.resume {
+        if notify is .Some(target) && agent.address == .Some("$SESSION${target.chat}") {
+            let reported = agent.clone()
+            reported.reason = .Some("gets the restart report instead")
+            skipped.push(reported)
+        } else {
+            resume.push(agent.clone())
+        }
+    }
+
+    let created_at = iso_time(std.sys.Clock.wall())
+    let id = "${created_at[0..19].clone().replace("-", "").replace(":", "")}Z"
+    let dir = state_folder()
+    Plan {
+        version: 1,
+        unit: "orca-restart-$id.service",
+        scope: "app-orca-ide-restart-$id.scope",
+        created_at,
+        caller,
+        orca_ide: ide.clone(),
+        orca: Running { pid: status.pid, start_time, version: status.version.clone() },
+        launch_env: launch_environment(status.pid),
+        notify,
+        schedule: schedule(resume, options),
+        resume,
+        skipped,
+        not_working: selection.not_working.clone(),
+        options: options.clone(),
+        paths: Paths {
+            record: "$dir/run-$id.json", log: "$dir/run-$id.log", latest: "$dir/latest.log", lock: "$dir/restart.lock", dir,
+        },
+        id,
+    }
+}
+
+priv fn schedule(resume: Vec<Agent>, options: Choices) -> Vec<Batch> {
+    let batches: Vec<Batch> = []
+    if !options.resume { return batches }
+    for group in groups(resume, options.batch_size) {
+        let sessions: Vec<str> = []
+        for agent in group { sessions.push(agent.id()) }
+        let before = batches.len()
+        batches.push(Batch {
+            batch: before + 1, after_ready_seconds: options.settle_seconds + before * options.pace_seconds, sessions,
+        })
+    }
+    batches
+}
+
+fn groups(agents: Vec<Agent>, size: u64) -> Vec<Vec<Agent>> {
+    let found: Vec<Vec<Agent>> = []
+    let group: Vec<Agent> = []
+    for agent in agents {
+        group.push(agent.clone())
+        if group.len() == size {
+            found.push(std.mem.take(mut group))
+        }
+    }
+    if !group.is_empty() { found.push(group) }
+    found
+}
+
+fn Plan.text(plan: Plan, dry_run: bool) -> str {
+    let options = plan.options
+    let orca = match plan.orca.pid {
+        .Some(pid) => "pid $pid${if plan.orca.version is .Some(version) { ", version $version" } else { "" }}",
+        .None => "not running",
+    }
+    let text = "${if dry_run { "Dry run: would restart" } else { "Restarting" }} Orca ($orca) as ${plan.caller.name()}, ${options.delay}s after this command returns.\n"
+    if !options.resume { text.push("Resume: off (--no-resume); no agent is woken.\n") }
+    text.push("Wake ${plan.resume.len()} agent(s):\n")
+    for agent in plan.resume { text.push("  ${agent.text()}\n") }
+    if !plan.skipped.is_empty() {
+        text.push("Skip ${plan.skipped.len()} agent(s):\n")
+        for agent in plan.skipped { text.push("  ${agent.text()}: ${agent.reason.clone() ?? ""}\n") }
+    }
+    let idle: Vec<str> = []
+    for (state, count) in plan.not_working.entries() { idle.push("$count $state") }
+    if !idle.is_empty() { text.push("Not working, left alone: ${std.text.join(idle, ", ")}.\n") }
+    text.push(match plan.notify {
+        .None => "Report: no chat to report to; only a failure shows a desktop alert.\n",
+        .Some(target) => {
+            let origin = if target.origin == .Caller { "the caller" } else { "--notify-chat" }
+            let item = if options.item is .Some(number) { ", to verify and update item #$number" } else { "" }
+            "Report: to ${target.bot}'s chat ${target.chat} ($origin)$item.\n"
+        },
+    })
+    if !plan.schedule.is_empty() {
+        text.push("Schedule, after the new Orca reports running:\n")
+        for entry in plan.schedule {
+            text.push("  batch ${entry.batch} at +${entry.after_ready_seconds}s: ${std.text.join(entry.sessions, ", ")}\n")
+        }
+    }
+    text
+}
+
+/// The plan as a dry run prints it, with the names but not the values of the launch environment.
+fn Plan.preview(plan: Plan) -> std.OrderedMap<str, std.json.Value> fails { std.json.Bad } {
+    let preview: std.OrderedMap<str, std.json.Value> = std.OrderedMap.new()
+    preview.insert("dryRun", .Bool { value: true })
+    let fields = std.json.decode<std.OrderedMap<str, std.json.Value>>(std.json.encode(plan))?
+    for (name, value) in fields.entries() {
+        preview.insert(name.clone(), if name == "launchEnv" { std.json.Value.parse(std.json.encode(plan.launch_env.keys()))? } else { value.clone() })
+    }
+    preview
+}

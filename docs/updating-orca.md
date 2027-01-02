@@ -718,7 +718,7 @@ from a transient user unit, leaves the terminal daemon for the new Orca to reatt
 Orca sender identity, so `orchestration send` refuses it (`no_active_sender_terminal`); it reports
 the outcome to the calling chat with `agent send`, and retries only with `--retry-request`. Orca
 refuses that for a bot's session in a group room, so a restart run from one needs `--notify-chat`.
-If Orca changes that command's flags, receipt or refusal codes, follow them in `classifyReply`.
+If Orca changes that command's flags, receipt or refusal codes, follow them in `classify` (`src/orca.blood`).
 
 ## Checks after an update
 

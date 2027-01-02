@@ -1,0 +1,101 @@
+namespace restart
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Agent {
+    pub address: Option<str>
+    pub orca_session_id: Option<str>
+    pub pane_key: str
+    pub state: str
+    pub agent_type: str
+    pub title: str
+    pub worktree_id: str
+    pub worktree_path: str
+    pub bot: Option<str>
+    /// Why it isn't woken, on an agent that is skipped.
+    @std.Json(omit_empty)
+    pub reason: Option<str> = .None
+}
+
+pub struct Listed { pub agent: Agent, pub host: Option<str>, pub archived: bool }
+
+fn list_agents(listing: std.json.Value) -> Vec<Listed> fails { kit.Failed } {
+    if !(listing.get("worktrees") ?? .Null).is_array() { fail kit.failed("worktree ps: result.worktrees is not a list") }
+    let agents: Vec<Listed> = []
+    for worktree in items_at(listing, "worktrees") {
+        for agent in items_at(worktree, "agents") {
+            if !agent.is_object() { continue }
+            agents.push(Listed {
+                agent: Agent {
+                    address: text_at(agent, "address"),
+                    orca_session_id: text_at(agent, "orcaSessionId"),
+                    pane_key: text_at(agent, "paneKey") ?? "",
+                    state: text_at(agent, "state") ?? "unknown",
+                    agent_type: text_at(agent, "agentType") ?? "unknown",
+                    title: text_at(agent, "displayName") ?? text_at(agent, "conversationName") ?? text_at(agent, "taskTitle") ?? "",
+                    worktree_id: text_at(worktree, "worktreeId") ?? "",
+                    worktree_path: text_at(worktree, "path") ?? "",
+                    bot: text_at(worktree, "bot"),
+                },
+                host: text_at(worktree, "hostId"),
+                archived: is_true(worktree, "isArchived"),
+            })
+        }
+    }
+    agents
+}
+
+pub struct Selection { pub resume: Vec<Agent>, pub skipped: Vec<Agent>, pub not_working: std.OrderedMap<str, u64> }
+
+/// The agents to wake: chats on this computer that were working. Says why it skips the others.
+fn select_agents(listing: std.json.Value, excluded: Vec<str>, paused: Vec<str>) -> Selection fails { kit.Failed } {
+    let selection = Selection { resume: [], skipped: [], not_working: std.OrderedMap.new() }
+    let seen: Vec<str> = []
+    for listed in list_agents(listing)? {
+        let agent = listed.agent.clone()
+        if agent.state == "blocked" || agent.state == "waiting" {
+            agent.reason = .Some("${agent.state}: needs a person")
+        } else if agent.state == "working" {
+            agent.reason = skip_reason(listed, excluded, paused, seen)
+        } else {
+            let known = selection.not_working.get_cloned(agent.state) ?? 0
+            selection.not_working.insert(agent.state.clone(), known + 1)
+            continue
+        }
+        if agent.reason.is_some() {
+            selection.skipped.push(agent)
+        } else {
+            seen.push(agent.address.clone() ?? "")
+            selection.resume.push(agent)
+        }
+    }
+    selection
+}
+
+priv fn skip_reason(listed: Listed, excluded: Vec<str>, paused: Vec<str>, seen: Vec<str>) -> Option<str> {
+    let agent = listed.agent
+    if listed.host is .Some(host) && host != "local" { return .Some("on remote host $host") }
+    if listed.archived { return .Some("archived workspace") }
+    if agent.is_among(excluded) { return .Some("the caller's own session") }
+    if agent.bot is .Some(bot) && paused.contains(bot.lower()) { return .Some("bot $bot is paused") }
+    let address = agent.address ?? ""
+    if !agent.pane_key.starts_with(CHAT_PANE) || !address.starts_with(SESSION) {
+        return .Some("terminal agent: agent send refuses terminals; Orca reattaches its terminal and it waits for input")
+    }
+    if seen.contains(address) { .Some("listed twice") } else { .None }
+}
+
+priv fn Agent.is_among(agent: Agent, ids: Vec<str>) -> bool {
+    for name in [agent.address.clone() ?? "", agent.orca_session_id.clone() ?? "", agent.pane_key.clone(), agent.pane_key.split(":")[0].clone()] {
+        if !name.is_empty() && ids.contains(bare_session(name)) { return true }
+    }
+    false
+}
+
+fn Agent.id(agent: Agent) -> str { agent.address.clone() ?? agent.pane_key.clone() }
+
+fn Agent.text(agent: Agent) -> str {
+    let place = if agent.bot is .Some(bot) { "$bot: ${agent.worktree_path}" } else { agent.worktree_path.clone() }
+    let title = if agent.title.is_empty() { "" } else { "\"${agent.title}\" " }
+    "${agent.id()} [${agent.agent_type}] $title($place)"
+}

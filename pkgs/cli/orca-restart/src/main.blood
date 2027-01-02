@@ -1,0 +1,214 @@
+namespace restart
+
+const TOOL: str = "orca-restart"
+const NEXT_TURN: str = "Orca restarted to apply an update and interrupted your previous turn. Check your current state and continue where you left off."
+const LONGEST_CHAT: u64 = 200
+const LONGEST_ITEM: u64 = 10
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Restart the desktop Orca from outside its process tree and wake the chat agents the restart interrupts.\n\nOnly Tohru, or Jesse in an interactive terminal, may run it, and only when Jesse asked for the restart.",
+    after_help: "How it works:
+  The command checks who runs it, notes the agents, writes a plan under
+  $$XDG_STATE_HOME/orca-restart, starts the unit orca-restart-ID.service and
+  returns. The unit waits --delay seconds, quits Orca (SIGTERM to its main
+  process, SIGKILL after --quit-timeout), starts it again with `orca-ide open`
+  in its own scope, app-orca-ide-restart-ID.scope, waits for `orca-ide status`
+  to report it running, then wakes the agents in paced batches with
+  `orca-ide agent send`. Orca's terminal daemon keeps running, as on a plain
+  Quit, and the new Orca reattaches to it.
+
+Who is woken:
+  Chat agents (structured sessions) on this computer that were working. Not the
+  caller's own chat, agents that were done, idle or waiting on a person, agents
+  of paused bots, terminal agents (`agent send` refuses terminals; Orca
+  reattaches them and they wait for input) or agents on remote hosts. A chat
+  that is working again before its batch is skipped. The caller's
+  ORCA_AGENT_SESSION_ID and ORCA_TERMINAL_HANDLE are always excluded.
+
+The report:
+  The unit reports the outcome once, to the chat that asked or to
+  --notify-chat, which wakes that chat to verify Orca and update --item. Orca
+  takes no `agent send` for a bot's session in a group room, so a restart asked
+  for there needs --notify-chat with another of the bot's chats. The unit posts
+  as the owner and retries only by replaying the same request, so the report
+  never arrives twice. A failed restart, or a report that could not be
+  delivered, also shows a desktop alert.
+
+Files:
+  $$XDG_STATE_HOME/orca-restart/latest.log  The last run's log
+  $$XDG_STATE_HOME/orca-restart/run-ID.json  Each run's record
+
+Examples:
+  orca-restart --dry-run
+  orca-restart --confirm-owner-requested --item 412",
+)
+pub enum Args {
+    @cli.Command(root: true)
+    Restart {
+        @cli.Command(help: "Print who would be woken and when, and change nothing")
+        dry_run: bool
+        @cli.Command(help: "Required for a real restart: Jesse asked for it")
+        confirm_owner_requested: bool
+        @cli.Command(value_name: "SECONDS", default: "5", help: "Wait before quitting Orca")
+        delay: u64
+        @cli.Command(value_name: "SECONDS", default: "30", help: "Wait for Orca to exit before SIGKILL")
+        quit_timeout: u64
+        @cli.Command(value_name: "SECONDS", default: "90", help: "Wait for the new Orca to report running")
+        ready_timeout: u64
+        @cli.Command(value_name: "SECONDS", default: "10", help: "Wait after Orca is ready before waking agents")
+        settle_seconds: u64
+        @cli.Command(value_name: "N", default: "2", help: "Agents woken per batch")
+        batch_size: u64
+        @cli.Command(value_name: "SECONDS", default: "60", help: "Wait between batches")
+        pace_seconds: u64
+        @cli.Command(help: "Restart only; wake nobody")
+        no_resume: bool
+        @cli.Command(value_name: "ID", help: "Never wake this orca_session_id (repeatable)")
+        exclude_session: Vec<str>
+        @cli.Command(value_name: "HANDLE", help: "Never wake this pane or terminal (repeatable)")
+        exclude_terminal: Vec<str>
+        @cli.Command(value_name: "TEXT", help: "Text sent to each woken agent [default: a note that Orca restarted]")
+        message: Option<str>
+        @cli.Command(value_name: "ID", help: "Chat that gets the report [default: the caller's own]")
+        notify_chat: Option<str>
+        @cli.Command(value_name: "NAME", default: "Tohru", help: "Bot that owns that chat")
+        notify_bot: str
+        @cli.Command(value_name: "N", help: "Item the restart is for, which the report asks the chat to update")
+        item: Option<str>
+        @cli.Command(value_name: "PATH", help: "Orca CLI to use [default: /etc/profiles/per-user/USER/bin/orca-ide]")
+        orca_ide: Option<str>
+        @cli.Command(help: "Print the plan as JSON")
+        json: bool
+    },
+    @cli.Command(hidden: true)
+    Worker { plan: str },
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    provide { Kernel, Live } { kit.run<Args>(TOOL) { args => try run(args) } }
+}
+
+fn run(args: Args)
+    needs { Host, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    match args {
+        .Worker { plan } => work(plan)?,
+        .Restart {
+            dry_run, confirm_owner_requested, delay, quit_timeout, ready_timeout, settle_seconds, batch_size, pace_seconds,
+            no_resume, exclude_session, exclude_terminal, message, notify_chat, notify_bot, item, orca_ide, json,
+        } => {
+            for (flag, value) in [("--quit-timeout", quit_timeout), ("--ready-timeout", ready_timeout), ("--batch-size", batch_size)] {
+                if value == 0 { fail kit.usage("$flag needs at least 1") }
+            }
+            if dry_run && confirm_owner_requested {
+                fail kit.usage("--dry-run and --confirm-owner-requested exclude each other")
+            }
+            let options = Choices {
+                delay, quit_timeout, ready_timeout, settle_seconds, batch_size, pace_seconds,
+                resume: !no_resume,
+                message: message_text(message)?,
+                notify_chat: chat_id(notify_chat)?,
+                notify_bot: notify_bot.clone(),
+                item: item_number(item)?,
+            }
+            let caller = authorize()?
+            if !dry_run && !confirm_owner_requested {
+                fail kit.failed("a restart needs --confirm-owner-requested (only when Jesse asked for it), or use --dry-run")
+            }
+            let ide = orca_ide.clone() ?? "/etc/profiles/per-user/${Host.user()}/bin/orca-ide"
+            let excluded = Excluded { sessions: exclude_session.clone(), terminals: exclude_terminal.clone() }
+            let plan = build_plan(ide, options, excluded, caller, dry_run)?
+            if dry_run { preview(plan, json)? } else { start(plan, json)? }
+        },
+    }
+}
+
+priv fn message_text(given: Option<str>) -> str fails { kit.Failed } {
+    let text = given.clone() ?? NEXT_TURN
+    if text.trim().is_empty() { fail kit.usage("--message needs text") }
+    text
+}
+
+priv fn chat_id(given: Option<str>) -> Option<str> fails { kit.Failed } {
+    let .Some(raw) = given else { return .None }
+    let chat = bare_session(raw.trim())
+    if !is_chat(chat) { fail kit.usage("--notify-chat needs a chat ID, not ${std.json.encode(chat)}") }
+    .Some(chat)
+}
+
+priv fn is_chat(chat: str) -> bool {
+    if chat.is_empty() || chat.len() > LONGEST_CHAT { return false }
+    for i in 0..chat.len() {
+        let byte = chat.byte(i)
+        let plain = std.text.is_ascii_alnum(byte)
+        if !plain && (i == 0 || !"_.:-".contains(chat[i..i + 1])) { return false }
+    }
+    true
+}
+
+priv fn item_number(given: Option<str>) -> Option<str> fails { kit.Failed } {
+    let .Some(raw) = given else { return .None }
+    let number = (std.text.strip_prefix(raw, "#") ?? raw).clone()
+    let digits = !number.is_empty() && number.len() <= LONGEST_ITEM && !number.starts_with("0")
+    for byte in std.bytes.of_str(number) { if !std.text.is_ascii_digit(byte) { digits = false } }
+    if !digits { fail kit.usage("--item needs an item number, not ${std.json.encode(number)}") }
+    .Some(number)
+}
+
+priv fn preview(plan: Plan, json: bool) needs { std.sys.Stdio } fails { kit.Failed } {
+    if !json { return kit.print(plan.text(true))? }
+    let shown = plan.preview() catch { e => fail kit.failed("cannot encode the plan: $e") }
+    kit.print("${std.json.encode_pretty(shown)}\n")?
+}
+
+@derive(std.Json)
+pub struct Started { pub unit: str, pub wake: u64, pub log: str, pub record: str }
+
+fn start(plan: Plan, json: bool)
+    needs { Host, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let dir = plan.paths.dir
+    create_private(dir) catch { e => fail kit.failed("cannot create $dir: ${e.kind.message()}") }
+    take_lock(plan)?
+    launch(plan) catch {
+        failure => {
+            release_lock(plan)?
+            fail failure
+        },
+    }
+    if json {
+        let started = Started {
+            unit: plan.unit.clone(), wake: plan.resume.len(), log: plan.paths.latest.clone(), record: plan.paths.record.clone(),
+        }
+        return kit.print("${std.json.encode(started)}\n")?
+    }
+    let wake = if plan.options.resume { plan.resume.len() } else { 0 }
+    kit.print("${plan.text(false)}Started ${plan.unit}: Orca quits in ${plan.options.delay}s; $wake agent(s) to wake. Log: ${plan.paths.latest}\n")?
+}
+
+priv fn create_private(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(dir)? { return }
+    create_private(std.path.parent(dir) ?? "/")?
+    std.sys.Fs.create_dir_mode(dir, 0o700)?
+}
+
+priv fn launch(plan: Plan) needs { Host, std.sys.Env, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    Record { plan: plan.clone(), steps: [], woken: [], notification: .None, outcome: .Planned }.save()?
+    try { append_private(plan.paths.log, plan.text(false))?; point_latest(plan)? } catch {
+        e => fail kit.failed("cannot write the log in ${plan.paths.dir}: ${e.kind.message()}"),
+    }
+    let program = Host.program() catch { e => fail kit.failed("cannot find this program's path: ${e.kind.message()}") }
+    let argv: Vec<str> = [
+        "systemd-run", "--user", "--unit=${plan.unit}", "--collect", "--quiet",
+        "--description=Restart Orca and wake interrupted agents (orca-restart)", "--setenv=HOME=${Host.home()}",
+    ]
+    for name in ["PATH", "XDG_STATE_HOME", "XDG_RUNTIME_DIR", "DBUS_SESSION_BUS_ADDRESS"] {
+        if std.sys.Env.var_non_empty(name) is .Some(value) { argv.push("--setenv=$name=$value") }
+    }
+    argv.append_cloned(["--", program, "worker", "--plan", plan.paths.record.clone()])
+    let ran = call(argv, 30, .None)
+    if ran.status != 0 { fail kit.failed("systemd-run failed (exit ${ran.status}): ${ran.stderr.trim()}") }
+}
