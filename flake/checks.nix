@@ -53,6 +53,7 @@
         agent-memory-vm = "it fills a virtual machine's 12 GB of memory";
         orca-host-git = "it runs bubblewrap, and Ubuntu's AppArmor policy can refuse unprivileged user namespaces";
         secrets-install-parity = "it runs bubblewrap too";
+        secret-store-vm = "it boots a virtual machine three times, too slow on a runner without KVM";
       };
       unknownNotHosted = lib.subtractLists (lib.attrNames self'.checks) (lib.attrNames notHosted);
       hostCheckNames = map (name: "host-${name}") (lib.attrNames self.nixosConfigurations);
@@ -275,6 +276,9 @@
             dory2 = self'.packages.dory2.tests.bridge;
             secrets-eval = import ../hosts/common/optional/secret-store-eval-test.nix { inherit inputs pkgs; };
             secrets-install = self'.packages.secrets-install.tests.unit;
+            secret-store-vm = import ../hosts/common/optional/secret-store-vm-test.nix {
+              inherit inputs lib pkgs;
+            };
             secrets-install-parity = import ../hosts/common/optional/secret-store-install-test.nix {
               inherit pkgs;
             };
