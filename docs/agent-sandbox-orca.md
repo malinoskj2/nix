@@ -686,7 +686,7 @@ and the committed SHA.
 
 Any sandbox can move any prefixed branch, so `nix-land` requires a pinned
 commit: land with `nix-land BRANCH --expect SHA`, or use `--dry-run` when you
-explicitly want to check without pushing. Live `nix-land` already runs all
+explicitly want to check without pushing. Live `nix-land` already runs its four
 checks and builds `home` before pushing, so a separate pre-land `--dry-run` is
 not required. It stops if the branch no longer points at that SHA, and merges
 the SHA itself, not whatever the branch points at later. A worktree with a

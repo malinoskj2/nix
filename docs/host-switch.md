@@ -1,8 +1,9 @@
 # Switching `home`
 
 `host-switch.service` runs as root and activates a commit of this repository on `home`. `nix-land`
-asks it to prepare a landing before the push and to activate it after, and `host-switch` on its own
-switches to the published head of `main`. Both ways work the same:
+asks it to prepare a landing before the push and to activate it after, and `host-switch --main`
+switches to the published head of `main`. `host-switch` without an option prints its usage and
+changes nothing. Both ways work the same:
 
 1. The caller fetches the commit into a temporary clone, evaluates `home` there with iets, and sends
    the service the commit and the derivation it got.
@@ -46,6 +47,14 @@ sudo systemd-tmpfiles --create --prefix=/var/lib/host-switch
 - **The installed service is older than the command.** The service, `host-switch` and `nix-land` come
   from the same system generation and only work together. Use the ones in
   `/run/current-system/sw/bin`.
+
+## If a landing tool itself is broken
+
+`nix-land`, `repo-land` and `host-switch` are written in Blood. The Bash versions they replaced are
+installed too, as `nix-land-bash`, `repo-land-bash` and `host-switch-bash`, so a fault in a new one
+never blocks its own fix. They take the same options and use the same locks and service.
+`nix-land-bash` calls `host-switch-bash`. Both versions check the repository with the same
+`git-repo-guard`, so a fault in that one needs the fresh clone below.
 
 ## Rolling back
 
