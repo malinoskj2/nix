@@ -456,6 +456,33 @@ class CleanTest(Harness):
         self.assertTrue((self.home / "junk/file").exists())
         self.assertEqual(self.changes(), [])
 
+    def test_links_to_host_folders_are_removed_and_never_followed(self):
+        caches = [".cargo/registry/cache", ".cargo/git/db", ".npm/_cacache", ".cache/pnpm"]
+        for planted in (".cargo", ".cargo/git", ".cargo/registry", ".npm", ".cache", *caches):
+            with self.subTest(planted):
+                shutil.rmtree(self.home)
+                host = self.root / "host" / planted.replace("/", "-")
+                for cache in caches:
+                    if f"{cache}/".startswith(f"{planted}/"):
+                        inside = (host / cache[len(planted) :].lstrip("/")) / "pack"
+                        inside.mkdir(parents=True)
+                        (inside / "old").touch()
+                        os.utime(inside / "old", (0, 0))
+                        inside.chmod(0o555)
+                        inside.parent.chmod(0o555)
+                link = self.home / planted
+                link.parent.mkdir(parents=True)
+                link.symlink_to(host)
+                before = sorted((str(path), path.stat().st_mode) for path in host.rglob("*"))
+                self.assertTrue(before)
+                shown = self.clean("--dry-run")
+                self.assertEqual(shown.returncode, 0, shown.stderr)
+                self.assertEqual(shown.stdout.splitlines(), [str(link)])
+                cleaned = self.clean("--now")
+                self.assertEqual(cleaned.returncode, 0, cleaned.stderr)
+                self.assertFalse(link.is_symlink())
+                self.assertEqual(sorted((str(path), path.stat().st_mode) for path in host.rglob("*")), before)
+
 
 if __name__ == "__main__":
     unittest.main()
