@@ -34,6 +34,7 @@ test "a missing key withdraws every secret of the file and empties the mirror" {
         std.sys.MemFs,
         std.sys.Stdio.Capture,
         kit.Scripted([
+            .{ command: "rm -f -- /run/secrets.d/age-keys.txt" },
             .{ command: "systemctl stop --no-block x.service", code: 5, stderr: "not loaded" },
             .{ command: "systemctl stop --no-block y.service" },
             .{ command: "rm -f -- /run/secrets.d/1/a /run/secrets.d/1/b" },
@@ -44,6 +45,7 @@ test "a missing key withdraws every secret of the file and empties the mirror" {
         for folder in ["/run/secrets.d/1", "/run/secrets-agents", "/var/lib/secrets"] { std.sys.Fs.make_dir_all(folder)? }
         std.sys.write_text(FILE, "x")?
         std.sys.write_text("/run/secrets-agents/token", "x")?
+        std.sys.write_text("/run/secrets.d/age-keys.txt", "k")?
         let refused = try check(config(.None), decoded<Manifest>("m", MANIFEST)?)
         assert refused is .Err(problem) && problem.message.starts_with("no decryption key at /key; every secret is withdrawn")
         std.sys.write_text("/key", "k")?

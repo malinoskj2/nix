@@ -37,8 +37,6 @@
     clients = [ "jesse" ];
     egress.enable = true;
   };
-  # Until the Blood installer has been reviewed: it runs as root at boot and login.
-  secrets.installer = "bash";
   secrets.unlock = {
     enable = true;
     user = "jesse";

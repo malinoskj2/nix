@@ -46,6 +46,8 @@ let
       [[ $(stat -c %a "$(dirname "$1")") == 700 ]] || echo "open manifest folder" >>/out/log
       jq -S . "$1" >/out/manifest.json
       echo "sops-install-secrets ran" >&2
+      mkdir -p /run/secrets.d
+      cat /run/key.txt >/run/secrets.d/age-keys.txt
       ((FAIL == 0)) || exit "$FAIL"
       umask 022
       new=/run/secrets.d/3

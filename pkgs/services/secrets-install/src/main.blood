@@ -56,6 +56,7 @@ fn check(config: Config, declared: Manifest) needs { std.sys.Fs, std.sys.Process
     } else {
         return
     }
+    forget_key()?
     withdraw(declared.in_file(config.file))?
     withdraw_app_env(.None)?
     if config.agents_dir is .Some(dir) { empty_mirror(dir)? }
