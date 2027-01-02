@@ -115,17 +115,22 @@ test "a watch-only service signals nothing" {
 }
 
 test "the supervisor of a detached job stays to record how it ended" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
-        let s = started(true)?
-        place("$SANDBOXES/docker-cc.scope", [
-            .{ pid: 800, session: 800, started: 900, name: "docker-init" },
-            .{ pid: 810, session: 810, started: 95_000, name: "node", command: "node /x/agent-job.mjs supervise job-1" },
-            .{ pid: 811, session: 810, started: 95_001, name: "node", megabytes: 9_000, command: "node agent-job.mjs supervise-not" },
-        ])?
-        squeeze(mut s, 1, 2, 1)?
-        assert signals() == "811:15"
-        assert kinds() == "closed"
-    } }
+    for (name, command) in [
+        ("agent-job", "/x/bin/agent-job supervise job-1 -- cargo build"),
+        ("node", "node /x/agent-job.mjs supervise job-1"),
+    ] {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
+            let s = started(true)?
+            place("$SANDBOXES/docker-cc.scope", [
+                .{ pid: 800, session: 800, started: 900, name: "docker-init" },
+                .{ pid: 810, session: 810, started: 95_000, name: name.clone(), command: command.clone() },
+                .{ pid: 811, session: 810, started: 95_001, name: name.clone(), megabytes: 9_000, command: command.clone() },
+            ])?
+            squeeze(mut s, 1, 2, 1)?
+            assert signals() == "811:15"
+            assert kinds() == "closed"
+        } }
+    }
 }
 
 test "a process is only signalled while it is the same one in a sandbox" {

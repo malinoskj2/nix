@@ -37,7 +37,10 @@ fn members(job: Job) -> Vec<Task> needs { std.sys.Fs } {
 }
 
 priv fn is_supervisor(t: Task) -> bool needs { std.sys.Fs } {
-    t.pid == t.session && t.seems_node() && command_line(t.pid).contains("agent-job.mjs supervise")
+    if t.pid != t.session { return false }
+    let command = command_line(t.pid)
+    // Sandboxes that were already running keep the agent-job they started with, a Node script.
+    t.name == "agent-job" && command.contains("agent-job supervise ") || t.seems_node() && command.contains("agent-job.mjs supervise")
 }
 
 priv fn Task.seems_node(t: Task) -> bool { t.name == "node" || t.name == "MainThread" }
