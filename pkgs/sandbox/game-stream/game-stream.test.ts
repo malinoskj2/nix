@@ -1418,7 +1418,7 @@ process.exit(0);
 
     for (const page of [still, media, input]) page.socket.destroy();
     await waitFor(() => status().active === false && status().children.length === 0);
-    assert.equal(lines("platform").at(-1), "mode HEADLESS-1 1280x800@60.000Hz scale 1");
+    await waitFor(() => lines("platform").at(-1) === "mode HEADLESS-1 1280x800@60.000Hz scale 1");
     rmSync(swayOutput);
   });
 
