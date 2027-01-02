@@ -221,6 +221,7 @@
           "reddit-read"
           "repo-land"
           "rust-lints"
+          "sandbox-runner"
           "sandbox-video"
           "sbox-tools"
           "sculta-engines"

@@ -154,6 +154,7 @@
   rust-lints,
   rustc,
   rustfmt,
+  sandbox-runner,
   sandbox-video,
   sbox-tools,
   sculta-engines,
@@ -565,10 +566,6 @@ let
       --buildx ${docker-buildx}/libexec/docker/cli-plugins/docker-buildx "$@"
   '';
 
-  runnerClient = writeShellScriptBin "sandbox-runner" ''
-    exec ${lib.getExe nodejs} -- ${nodeTools.client}/lib/agent-sandbox/runner-client.js "$@"
-  '';
-
   nvdecCheck = writeShellApplication {
     name = "nvdec-check";
     text = builtins.readFile ./nvdec-check.sh;
@@ -786,13 +783,13 @@ let
       agent-colab.client
       dev-bin
       media-inspect
-      runnerClient
       rust-analyzer
       rust-lints
       rustc
       rustfmt
       sandboxDisplay
       nvdecCheck
+      sandbox-runner
       sandbox-video
       sandboxSmoke
       sccache

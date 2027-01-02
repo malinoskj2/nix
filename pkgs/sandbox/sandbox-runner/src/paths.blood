@@ -1,0 +1,19 @@
+namespace runner
+
+const GIT_SECONDS: u64 = 30
+
+fn here() -> str needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.resolve(".") catch { e => fail kit.failed("cannot read the current folder: ${e.kind.message()}") }
+}
+
+/// What `argv` prints, or nothing when it fails.
+fn around(argv: Vec<str>) -> Option<str> needs { std.sys.Process } fails { kit.Failed } {
+    let printed = kit.outcome(argv, GIT_SECONDS)?.stdout.trim()
+    if printed.is_empty() { .None } else { .Some(printed) }
+}
+
+/// `path` as the host sees it, with its links followed. A missing end is kept, so that the runner
+/// can name it in its refusal.
+fn physical(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.resolve(path) catch { e => fail kit.failed("cannot follow $path: ${e.kind.message()}") }
+}

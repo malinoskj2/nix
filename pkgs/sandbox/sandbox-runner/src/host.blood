@@ -1,0 +1,134 @@
+namespace runner
+
+const SOCKET: str = "/run/agent-sandbox-runner/runner.sock"
+/// The runner restarts with its session and makes its socket again, within its own folder.
+const ATTEMPTS: u64 = 50
+const RETRY_MS: i64 = 200
+/// A build or a command can be silent for as long as it runs. This is near the longest wait that
+/// epoll takes.
+const SILENCE: u64 = 2_000_000
+const LONGEST_LINE: u64 = 268_435_456
+const HUNG_UP: str = "the runner closed the connection without a result"
+
+fn request(op: str, fields: [(str, std.json.Value)]) -> std.json.Value {
+    broker.with(fields_of(fields), "op", broker.text(op))
+}
+
+fn fields_of(fields: [(str, std.json.Value)]) -> std.json.Value {
+    let object = std.json.object()
+    for (name, value) in fields { object.push(name, value) }
+    object.finish()
+}
+
+fn texts(values: Vec<str>) -> std.json.Value { broker.list(values.map { value => broker.text(value) }) }
+
+/// `.Null` when an option was never given, which is not the same as an empty list to the runner.
+fn any(values: Vec<str>) -> std.json.Value { if values.is_empty() { .Null } else { texts(values) } }
+
+fn optional(value: Option<str>) -> std.json.Value { value.clone().map { move text => broker.text(text) } ?? .Null }
+
+fn number(value: Option<i64>) -> std.json.Value { value.map { move count => std.json.Value.from_i64(count) } ?? .Null }
+
+fn flag(value: bool) -> std.json.Value { .Bool { value } }
+
+/// Asks the runner, and passes on what it prints until it answers.
+fn call(request: std.json.Value) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let connection = connect()?
+    defer connection.close()
+    let _ = connection.send_text("${request.encode()}\n") catch { lost => fail broken(lost) }
+    loop {
+        let next = connection.line(LONGEST_LINE) catch { lost => fail broken(lost) }
+        let .Some(line) = next else { fail kit.failed(HUNG_UP) }
+        if line.trim().is_empty() { continue }
+        if relay(line)? is .Some(result) { return result }
+    }
+}
+
+fn broken(lost: broker.Lost) -> kit.Failed {
+    kit.failed(if lost.trouble is .Closed { HUNG_UP } else { "the host runner ${lost.reason()}" })
+}
+
+/// Prints one of the runner's messages, or answers the result it carries.
+fn relay(line: str) -> Option<std.json.Value> needs { std.sys.Stdio } fails { kit.Failed } {
+    let message = std.json.Value.parse(line) catch { _ => fail kit.failed("the host runner sent an unreadable answer") }
+    if !message.is_object() { fail kit.failed("the host runner sent an unreadable answer") }
+    if broker.text_at(message, "out") is .Some(text) {
+        let open = std.sys.Stdio.write_out_or_broken_pipe(text) catch {
+            e => fail kit.failed("cannot write standard output: ${e.kind.message()}"),
+        }
+        if !open { fail kit.failed("stopped, because nothing reads the output any more") }
+        return .None
+    }
+    if broker.text_at(message, "err") is .Some(text) {
+        std.sys.Stdio.write_err_bytes_no_sigpipe(text) ?? ()
+        return .None
+    }
+    if message.get_view("error") is .Some(_) { fail kit.failed(broker.text_at(message, "error") ?? "the host runner refused") }
+    if message.get_view("result").is_none() { return .None }
+    .Some(broker.value_at(message, "result"))
+}
+
+fn connect() -> broker.Connection
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let path = std.sys.Env.var("AGENT_SANDBOX_RUNNER_SOCKET") ?? SOCKET
+    let folder = std.path.parent(path) ?? "/"
+    let attempt: u64 = 1
+    loop {
+        match try broker.Connection.open(path, SILENCE) {
+            .Ok(connection) => return move connection,
+            .Err(lost) => {
+                let starting = lost.trouble is .Missing | .Stopped
+                if attempt == ATTEMPTS || !starting || !(std.sys.Fs.exists(folder) ?? false) {
+                    fail kit.failed("cannot reach the host runner at $path (${unreachable(lost.trouble)}); sandboxes started before it existed have none, so restart the session")
+                }
+            },
+        }
+        std.time.sleep(std.time.millis(RETRY_MS))
+        attempt += 1
+    }
+}
+
+fn unreachable(trouble: broker.Trouble) -> str {
+    match trouble {
+        .Missing => "No such file or directory",
+        .Stopped => "Connection refused",
+        .Denied => "Permission denied",
+        .Broken { kind } => kind.message(),
+        _ => "no connection",
+    }
+}
+
+fn show(value: std.json.Value) needs { std.sys.Stdio } fails { kit.Failed } {
+    kit.print("${std.json.encode_pretty_with(value, std.json.PrettyOptions { escape_non_ascii: true })}\n")?
+}
+
+/// Prints what the runner answers to `request`.
+fn shown(request: std.json.Value) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    show(call(request)?)?
+    0
+}
+
+/// Answers the exit code of what `request` ran.
+fn ended(request: std.json.Value) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    exit_code(call(request)?)
+}
+
+fn exit_code(result: std.json.Value) -> u8 {
+    let code = broker.value_at(result, "exit")
+    if code.is_null() { return 0 }
+    match code.as_u64() {
+        .Some(number) if number < 256 => number.to_u8(),
+        _ => 1,
+    }
+}

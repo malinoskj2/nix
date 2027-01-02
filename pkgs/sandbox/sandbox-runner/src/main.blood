@@ -1,0 +1,185 @@
+namespace runner
+
+const TOOL: str = "sandbox-runner"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Start disposable sibling sandboxes and Compose stacks through the host runner.\n\nEach session owns what it starts and can reach nothing else. Answers are JSON.",
+    after_help: "Exit codes:\n  exec, logs and compose commands exit with the code of what they ran.\n  Otherwise 0 success, 1 failure, 2 refused command line.\n\nExamples:\n  sandbox-runner sandbox launch --worktree . --no-gpu\n  sandbox-runner sandbox exec ID --timeout 600 -- cargo test\n  sandbox-runner sandbox rm ID\n  sandbox-runner compose -f compose.yml up --build --wait\n  sandbox-runner compose logs --tail 50 web\n  sandbox-runner compose exec web -- ls -l\n  sandbox-runner compose down",
+)
+pub enum Args {
+    @cli.Command(help: "List this session's sandboxes, stacks and images")
+    Ls
+    @cli.Command(help: "Load sandbox images built here")
+    Image(Image)
+    @cli.Command(help: "Launch and use disposable sandboxes")
+    Sandbox(Sandbox)
+    @cli.Command(help: "Run a Compose stack")
+    Compose(Compose)
+}
+
+@derive(cli.Command)
+pub enum Image {
+    @cli.Command(help: "Load an image and print its name")
+    Load {
+        @cli.Command(positional: true, value_name: "PATH", help: "The image's store path")
+        path: str
+    }
+}
+
+@derive(cli.Command)
+pub enum Sandbox {
+    @cli.Command(help: "Start a sandbox and print its ID")
+    Launch {
+        @cli.Command(value_name: "IMAGE", conflicts: "build", help: "An image from ls or image load [default: this sandbox's own]")
+        image: Option<str>
+        @cli.Command(value_name: "PATH", help: "Load the image at this store path first")
+        build: Option<str>
+        @cli.Command(value_name: "PATH", help: "The worktree to mount [default: the one around this folder]")
+        worktree: Option<str>
+        @cli.Command(help: "Start its display")
+        display: bool
+        @cli.Command(help: "Start it without the GPU")
+        no_gpu: bool
+    }
+    @cli.Command(help: "Run a command in a sandbox and exit with its code")
+    Exec {
+        @cli.Command(positional: true, value_name: "ID", help: "The sandbox")
+        id: str
+        @cli.Command(value_name: "DIR", help: "Folder to run in [default: the worktree]")
+        cwd: Option<str>
+        @cli.Command(value_name: "NAME=VALUE", help: "Environment variable (repeatable)")
+        env: Vec<str>
+        @cli.Command(value_name: "SEC", allow_hyphen_values: true, help: "Stop the command after this many seconds")
+        timeout: Option<i64>
+        @cli.Command(positional: true, trailing_var_arg: true, value_name: "COMMAND", help: "Command and arguments, after --")
+        command: Vec<str>
+    }
+    @cli.Command(help: "Print a sandbox's log")
+    Logs {
+        @cli.Command(positional: true, value_name: "ID", help: "The sandbox")
+        id: str
+        @cli.Command(value_name: "LINES", allow_hyphen_values: true, help: "Only the last lines")
+        tail: Option<i64>
+    }
+    @cli.Command(help: "Remove a sandbox")
+    Rm {
+        @cli.Command(positional: true, value_name: "ID", help: "The sandbox")
+        id: str
+    }
+}
+
+@derive(Copy, cli.Value)
+pub enum Isolation { Runsc, Runc }
+
+@derive(cli.Command)
+pub struct Compose {
+    @cli.Command(short: "f", value_name: "FILE", help: "Compose file (repeatable)")
+    pub file: Vec<str>
+    @cli.Command(value_name: "DIR", help: "Project folder [default: the first file's, or this one]")
+    pub project_directory: Option<str>
+    @cli.Command(value_name: "PROFILE", help: "Enable this profile (repeatable)")
+    pub profile: Vec<str>
+    @cli.Command(value_name: "FILE", help: "Read variables from this file (repeatable)")
+    pub env_file: Vec<str>
+    @cli.Command(value_name: "NAME", help: "The stack's name [default: the project folder's]")
+    pub name: Option<str>
+    pub action: Stack
+}
+
+@derive(cli.Command)
+pub enum Stack {
+    @cli.Command(help: "Build the services' images")
+    Build {
+        @cli.Command(value_name: "SEC", allow_hyphen_values: true, help: "Stop after this many seconds")
+        timeout: Option<i64>
+        @cli.Command(positional: true, value_name: "SERVICE", help: "Only these services")
+        services: Vec<str>
+    }
+    @cli.Command(help: "Start the stack")
+    Up {
+        @cli.Command(value_name: "SEC", allow_hyphen_values: true, help: "Stop after this many seconds")
+        timeout: Option<i64>
+        @cli.Command(help: "Build images first")
+        build: bool
+        @cli.Command(help: "Wait until the services are running or healthy")
+        wait: bool
+        @cli.Command(help: "gVisor (runsc), or the host's kernel (runc) [default: runsc, then runc if the stack fails]")
+        runtime: Option<Isolation>
+        @cli.Command(positional: true, value_name: "SERVICE", help: "Only these services")
+        services: Vec<str>
+    }
+    @cli.Command(help: "List the stack's services and addresses")
+    Ps
+    @cli.Command(help: "Print the services' logs")
+    Logs {
+        @cli.Command(value_name: "LINES", allow_hyphen_values: true, help: "Only the last lines of each")
+        tail: Option<i64>
+        @cli.Command(positional: true, value_name: "SERVICE", help: "Only these services")
+        services: Vec<str>
+    }
+    @cli.Command(help: "Run a command in a service and exit with its code")
+    Exec {
+        @cli.Command(value_name: "USER", help: "Run as this user")
+        user: Option<str>
+        @cli.Command(value_name: "DIR", help: "Folder to run in")
+        workdir: Option<str>
+        @cli.Command(value_name: "NAME=VALUE", help: "Environment variable (repeatable)")
+        env: Vec<str>
+        @cli.Command(value_name: "SEC", allow_hyphen_values: true, help: "Stop the command after this many seconds")
+        timeout: Option<i64>
+        @cli.Command(positional: true, value_name: "SERVICE", help: "The service")
+        service: str
+        @cli.Command(positional: true, trailing_var_arg: true, value_name: "COMMAND", help: "Command and arguments, after --")
+        command: Vec<str>
+    }
+    @cli.Command(help: "Stop the stack and remove its containers, networks and volumes")
+    Down
+}
+
+pub fn main() -> u8
+    needs {
+        std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix,
+    }
+{
+    kit.run_for_code<Args>(TOOL) { args =>
+        match args {
+            .Ls => try shown(request("ls", [])),
+            .Image(.Load { path }) => try shown(request("image.load", [("path", broker.text(path))])),
+            .Sandbox(action) => try sandbox(action),
+            .Compose(compose) => try stack(compose),
+        }
+    }
+}
+
+fn sandbox(action: Sandbox) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    match action {
+        .Launch { image, build, worktree, display, no_gpu } => {
+            let chosen = if build is .Some(path) {
+                broker.value_at(call(request("image.load", [("path", broker.text(path))]))?, "image")
+            } else {
+                optional(image)
+            }
+            let folder = match worktree {
+                .Some(path) => path.clone(),
+                .None => around(["git", "rev-parse", "--show-toplevel"])? ?? here()?,
+            }
+            shown(request("sandbox.launch", [
+                ("image", chosen), ("worktree", broker.text(physical(folder)?)), ("display", flag(display)),
+                ("gpu", flag(!no_gpu)),
+            ]))?
+        },
+        .Exec { id, cwd, env, timeout, command } => {
+            if command.is_empty() { fail kit.usage("give the command after --: $TOOL sandbox exec ID -- COMMAND") }
+            ended(request("sandbox.exec", [
+                ("id", broker.text(id)), ("argv", texts(command)), ("cwd", optional(cwd)), ("env", any(env)),
+                ("timeout", number(timeout)),
+            ]))?
+        },
+        .Logs { id, tail } => ended(request("sandbox.logs", [("id", broker.text(id)), ("tail", number(tail))]))?,
+        .Rm { id } => shown(request("sandbox.rm", [("id", broker.text(id))]))?,
+    }
+}

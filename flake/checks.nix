@@ -183,6 +183,8 @@
             agent-job-jobs = self'.packages.agent-job.tests.jobs;
             agent-timings = self'.packages.agent-timings.tests.unit;
             agent-timings-reports = self'.packages.agent-timings.tests.reports;
+            sandbox-runner = self'.packages.sandbox-runner.tests.unit;
+            sandbox-runner-requests = self'.packages.sandbox-runner.tests.requests;
             sandbox-video = self'.packages.sandbox-video.tests.unit;
             sandbox-video-export = self'.packages.sandbox-video.tests.export;
             nix-health = self'.packages.nix-health.tests.sweep;

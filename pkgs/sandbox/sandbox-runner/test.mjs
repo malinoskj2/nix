@@ -1,12 +1,36 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { mkdir, readFile, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readFile, realpath, rm, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:net";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { launch, nodeProgram, shell, temporary } from "./fixtures.mjs";
 
-const implementation = nodeProgram("runner-client");
+const implementation = process.env.SANDBOX_RUNNER;
+const shell = `#!${process.env.TEST_BASH ?? "/bin/bash"}\n`;
+
+async function temporary(t) {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "sandbox-runner-test-")));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+async function launch(args, options) {
+  const child = spawn(implementation, args, {
+    ...options,
+    stdio: ["ignore", "pipe", "pipe"],
+    signal: AbortSignal.timeout(60_000),
+  });
+  const output = { stdout: "", stderr: "" };
+  for (const stream of ["stdout", "stderr"]) {
+    child[stream].setEncoding("utf8").on("data", (chunk) => {
+      output[stream] += chunk;
+    });
+  }
+  const [code, signal] = await once(child, "close");
+  return { code, signal, ...output };
+}
 
 test("runner client preserves Unix NDJSON requests, streaming, and exits", async (t) => {
   const root = await temporary(t);
@@ -63,7 +87,7 @@ test("runner client preserves Unix NDJSON requests, streaming, and exits", async
     FIXTURE_ROOT: root,
     AGENT_SANDBOX_RUNNER_SOCKET: path,
   };
-  const invoke = (...args) => launch(implementation, args, { cwd: root, env }).done;
+  const invoke = (...args) => launch(args, { cwd: root, env });
   const ls = await invoke("ls");
   assert.deepEqual(JSON.parse(ls.stdout), { owned: [] });
 
@@ -74,7 +98,6 @@ test("runner client preserves Unix NDJSON requests, streaming, and exits", async
     "/fixture",
     "--display",
     "--no-gpu",
-    "--steam",
   );
   assert.deepEqual(JSON.parse(sandbox.stdout), { id: "test" }, sandbox.stderr);
   const ran = await invoke(
@@ -135,7 +158,6 @@ test("runner client preserves Unix NDJSON requests, streaming, and exits", async
       worktree: root,
       display: true,
       gpu: false,
-      steam: true,
     },
     {
       op: "sandbox.exec",
@@ -187,14 +209,15 @@ test("runner client preserves Unix NDJSON requests, streaming, and exits", async
 test("invalid CLI input is refused before dialing and no-runner hint survives", async (t) => {
   const root = await temporary(t);
   const env = { ...process.env, AGENT_SANDBOX_RUNNER_SOCKET: join(root, "missing", "socket") };
-  const invalid = await launch(implementation, ["sandbox", "launch", "--image", "one", "--build", "two"], {
+  const invalid = await launch(["sandbox", "launch", "--image", "one", "--build", "two"], {
     env,
-  }).done;
+  });
   assert.equal(invalid.code, 2);
-  const unavailable = await launch(implementation, ["ls"], { env }).done;
+  const unavailable = await launch(["ls"], { env });
   assert.equal(unavailable.code, 1);
   assert.match(unavailable.stderr, /sandboxes started before it existed have none, so restart the session/);
 });
+
 test("worktree selection follows link components before dot-dot, and preserves a missing suffix", async (t) => {
   const root = await temporary(t);
   const physical = join(root, "physical");
@@ -212,10 +235,10 @@ test("worktree selection follows link components before dot-dot, and preserves a
   listener.listen(path);
   await once(listener, "listening");
   const invoke = (...args) =>
-    launch(implementation, args, {
+    launch(args, {
       cwd: root,
       env: { ...process.env, AGENT_SANDBOX_RUNNER_SOCKET: path },
-    }).done;
+    });
   for (const worktree of ["link/..", "link/../missing/child"]) {
     assert.equal((await invoke("sandbox", "launch", "--worktree", worktree)).code, 0);
   }
@@ -259,9 +282,7 @@ test("all Compose file flag spellings preserve renderer argv and passed values",
     ["-f=compose.yml"],
     ["--file=compose.yml"],
   ]) {
-    const output = await launch(
-      implementation,
-      [
+    const output = await launch([
         "compose",
         ...option,
         "--file",
@@ -291,7 +312,7 @@ test("all Compose file flag spellings preserve renderer argv and passed values",
           FIXTURE_ARGV: argv,
         },
       },
-    ).done;
+    );
     assert.equal(output.code, 0, output.stderr);
     assert.deepEqual((await readFile(argv, "utf8")).trimEnd().split("\n"), [
       "--project-name",
