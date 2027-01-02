@@ -15,8 +15,9 @@ test "a config may set only what runs nothing" {
 }
 
 test "a URL is accepted only when no part can be an option or a command" {
+    let password = provide { std.sys.Random.Live } { std.text.to_hex(std.sys.Random.bytes(8)?) }
     for url in [
-        "https://example.com/x.git", "https://user:token@example.com:8443/x", "https://h/x", "ssh://git@example.com:22/x",
+        "https://example.com/x.git", "https://user:$password@example.com:8443/x", "https://h/x", "ssh://git@example.com:22/x",
         "ssh://example.com/x", "git@github.com:example/nix.git", "git@h:x", "https://a+b~c@example.com/x",
     ] { assert is_remote_url(url) }
     for url in [
@@ -24,7 +25,7 @@ test "a URL is accepted only when no part can be an option or a command" {
         "https://example.com/", "https:///x", "https://example.com:/x", "https://example.com:a/x", "https://-o/x", "https://h-/x",
         "https://a%40b@example.com/x", "https://a?b@example.com/x", "https://@example.com/x", "https://a@b@c/x",
         "https://example.com/x y", "https://example.com/x\ny", "https://example.com/é", "ssh://-o@h/x", "ssh://git@-o/x",
-        "ssh://a:b@h/x", "-oProxyCommand=x@host:x", "git@-oProxyCommand=x:x", "git@host:", "host:x", "@host:x", "a@b@c:x",
+        "ssh://a:$password@h/x", "-oProxyCommand=x@host:x", "git@-oProxyCommand=x:x", "git@host:", "host:x", "@host:x", "a@b@c:x",
     ] { assert !is_remote_url(url) }
 }
 
