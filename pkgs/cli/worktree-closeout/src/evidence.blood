@@ -259,10 +259,12 @@ fn is_environment_file(name: str) -> bool {
     parts.len() >= 4 && parts[0] == "lib" && parts[2] == "site-packages" && is_dotted(std.text.strip_prefix(parts[1], "python") ?? "", 2)
 }
 
+/// Whether a file of a tagged cache folder named `cache` can be made again. Ruff writes everything in
+/// its own, `.gitignore` included.
 fn is_cache_file(name: str, cache: str) -> bool {
+    if cache == ".ruff_cache" { return true }
     if name == "CACHEDIR.TAG" || name == ".rustc_info.json" || has_ending(name, [".rlib", ".rmeta", ".o", ".o.d", ".a", ".obj", ".pch", ".pyc"]) { return true }
     let parts = name.split("/")
-    if cache == ".ruff_cache" && parts.len() == 2 && is_dotted(parts[0], 3) && is_dotted(parts[1], 1) { return true }
     if parts.len() < 3 || (parts[0] != "debug" && parts[0] != "release") { return false }
     if parts[1] == "deps" && parts.len() == 3 {
         let stem = std.text.strip_suffix(parts[2], ".d") ?? std.text.strip_suffix(parts[2], ".so") ?? parts[2].clone()
