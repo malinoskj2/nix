@@ -762,12 +762,13 @@ process.on("SIGTERM", () => process.exit(0));
   };
   const fakeClipboardSet = write(
     "clipboard-set.mjs",
-    `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
+    `import { appendFileSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 const text = readFileSync(0, "utf8");
 setTimeout(() => {
   writeFileSync(${JSON.stringify(setFile)}, text);
-  writeFileSync(${JSON.stringify(copied)}, text);
   appendFileSync(${JSON.stringify(log("bridge"))}, "clipboard set\\n");
+  writeFileSync(${JSON.stringify(`${copied}.set`)}, text);
+  renameSync(${JSON.stringify(`${copied}.set`)}, ${JSON.stringify(copied)});
 }, 150);
 setInterval(() => {}, 1000);
 process.on("SIGTERM", () => { appendFileSync(${JSON.stringify(log("watch"))}, "let go\\n"); process.exit(0); });
