@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync, type ChildProcess } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import { once } from "node:events";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import http from "node:http";
 import net from "node:net";
 import { tmpdir } from "node:os";
@@ -753,6 +753,11 @@ process.on("SIGTERM", () => process.exit(0));
   // Setting takes a moment; what was set lands in one file, and the watcher reports each change of the other.
   const setFile = join(dir, "clipboard-set");
   const copied = join(dir, "clipboard-copied");
+  // The watcher must never read half of a long text.
+  const copy = (text: string) => {
+    writeFileSync(`${copied}.new`, text);
+    renameSync(`${copied}.new`, copied);
+  };
   const fakeClipboardSet = write(
     "clipboard-set.mjs",
     `import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
@@ -1416,7 +1421,7 @@ process.exit(0);
   });
 
   test("clipboard text moves only with the switch on, and a paste is set before the keys that use it", async () => {
-    writeFileSync(copied, "copied before");
+    copy("copied before");
     const input = await upgrade(`/input?token=${token}`, origin());
     const seen = messages(input.socket, input.rest);
     await waitFor(() => seen.some((m) => m.type === "hello"));
@@ -1432,7 +1437,7 @@ process.exit(0);
     await waitFor(() => lines("watch").length === 1);
     await sleep(200);
     assert.deepEqual(texts(), [], "what was copied before the switch stays");
-    writeFileSync(copied, "from the sandbox\nsecond line ✓");
+    copy("from the sandbox\nsecond line ✓");
     await waitFor(() => texts().length === 1);
     assert.deepEqual(texts(), ["from the sandbox\nsecond line ✓"]);
 
@@ -1446,20 +1451,20 @@ process.exit(0);
     assert.equal(texts().length, 1, "the page's own text isn't sent back");
 
     await sleep(1500);
-    writeFileSync(copied, "password of an agent");
+    copy("password of an agent");
     await sleep(200);
     assert.equal(texts().length, 1, "marked text stays unless the page's own input copied it");
     send(input.socket, "k 46 1\nk 46 0\n");
-    writeFileSync(copied, "password the page copied");
+    copy("password the page copied");
     await waitFor(() => texts().length === 2);
 
-    writeFileSync(copied, "x".repeat(1024 * 1024 + 1));
+    copy("x".repeat(1024 * 1024 + 1));
     await waitFor(() => seen.some((m) => m.type === "clipboard/too-big"));
     assert.equal(texts().length, 2);
 
     send(input.socket, "C 0\n");
     await waitFor(() => lines("watch").includes("off") && lines("watch").includes("let go"));
-    writeFileSync(copied, "copied after");
+    copy("copied after");
     await sleep(100);
     assert.equal(texts().length, 2);
     input.socket.destroy();
