@@ -1,0 +1,121 @@
+namespace unreal
+
+fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+fn home() -> str needs { std.sys.Env } fails { kit.Failed } {
+    let .Some(path) = setting("HOME") else { fail kit.failed("HOME is not set") }
+    path
+}
+
+fn expand_home(path: str) -> str needs { std.sys.Env } fails { kit.Failed } {
+    if path == "~" { return home()? }
+    if path.starts_with("~/") { "${home()?}${path[1..path.len()]}" } else { path.clone() }
+}
+
+/// `path` with its links followed. The end may be missing.
+fn physical(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.resolve(path) catch { e => fail kit.failed("cannot follow $path: ${e.kind.message()}") }
+}
+
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    if found is .Some(stat) { stat.kind is .File } else { false }
+}
+
+fn read_if_present(path: str) -> Option<str> needs { std.sys.Fs } fails { kit.Failed } {
+    let text = std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $path: ${kind.message()}"),
+        std.Malformed { .. } => fail kit.failed("$path isn't UTF-8 text"),
+    }
+    .Some(text)
+}
+
+/// The JSON object in `path`, empty when there is no such file.
+fn read_json(path: str) -> std.json.Value needs { std.sys.Fs } fails { kit.Failed } {
+    let .Some(text) = read_if_present(path)? else { return std.json.object().finish() }
+    json_object(path, text)?
+}
+
+fn json_object(name: str, text: str) -> std.json.Value fails { kit.Failed } {
+    let value = std.json.Value.parse(text) catch { _ => fail kit.failed("$name is not a JSON object") }
+    if !value.is_object() { fail kit.failed("$name is not a JSON object") }
+    value
+}
+
+fn value_at(object: std.json.Value, key: str) -> std.json.Value { object.get(key) ?? .Null }
+
+fn text_at(object: std.json.Value, key: str) -> Option<str> { value_at(object, key).as_str() }
+
+fn count_at(object: std.json.Value, key: str) -> u64 { value_at(object, key).as_u64() ?? 0 }
+
+fn items(value: std.json.Value) -> Vec<std.json.Value> {
+    if value is .List { items } { items.view_of().to_vec() } else { [] }
+}
+
+fn list(values: Vec<std.json.Value>) -> std.json.Value {
+    let items = std.buf.new<std.json.Value>()
+    for value in values { items.push(value.clone()) }
+    .List { items }
+}
+
+/// `object` with `key` set to `value`, at the end when it is new.
+fn with(object: std.json.Value, key: str, value: std.json.Value) -> std.json.Value {
+    let changed = std.json.object()
+    let found = false
+    if object is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let same = keys.get(i) == key
+            changed.push(keys.get(i), if same { value } else { values.get(i) })
+            found = found || same
+        }
+    }
+    if !found { changed.push(key, value) }
+    changed.finish()
+}
+
+fn write_json(path: str, value: std.json.Value) needs { Kernel, std.sys.Clock, std.sys.Fs } fails { kit.Failed } {
+    write(path, "${std.json.encode_pretty_with(value, std.json.PrettyOptions { escape_non_ascii: true })}\n")?
+}
+
+/// Replaces `path` in one step and keeps its mode. A file that already says `text` isn't touched.
+fn write(path: str, text: str) needs { Kernel, std.sys.Clock, std.sys.Fs } fails { kit.Failed } {
+    if read_if_present(path)? == .Some(text.clone()) { return }
+    let folder = std.path.parent(path) ?? "/"
+    make_folders(folder)?
+    let mode: u32 = 0o600
+    let existing: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    if existing is .Some(stat) { mode = stat.mode.to_u32() & 0o777 }
+    let draft = std.path.join(folder, ".unreal-${unique()}")
+    try {
+        replace(path, draft, text, mode)?
+    } catch {
+        std.sys.IoError { kind, .. } => {
+            std.sys.Fs.remove(draft) ?? ()
+            fail kit.failed("cannot write $path: ${kind.message()}")
+        },
+    }
+}
+
+fn replace(path: str, draft: str, text: str, mode: u32) needs { Kernel, std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(draft), .CreateNew, 0o600)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, std.bytes.of_str(text))?
+    if (try Kernel.chmod(std.bytes.of_str("$draft\0"), mode)) is .Err(errno) { fail std.sys.io(.Other { code: errno.code }, draft) }
+    std.sys.Fs.rename(draft, path)?
+}
+
+fn make_folders(path: str) needs { std.sys.Fs } fails { kit.Failed } {
+    if std.sys.Fs.exists(path) ?? false { return }
+    make_folders(std.path.parent(path) ?? "/")?
+    match try std.sys.Fs.create_dir(path) {
+        .Ok(_) | .Err(std.sys.IoError { kind: .Exists, .. }) => {},
+        .Err(std.sys.IoError { kind, .. }) => fail kit.failed("cannot create $path: ${kind.message()}"),
+    }
+}
+
+/// A name no other sandbox sharing the folder would pick.
+fn unique() -> str needs { std.sys.Clock } { "${std.time.wall_ns()}" }

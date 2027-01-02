@@ -5,10 +5,8 @@
   lib,
   nodejs,
   socat,
-  unzip,
   util-linux,
   xz,
-  zip,
 }:
 buildNpmPackage (finalAttrs: {
   pname = "agent-sandbox-node";
@@ -23,7 +21,7 @@ buildNpmPackage (finalAttrs: {
       ./tsconfig.json
     ];
   };
-  npmDepsHash = "sha256-bKtBp4SdSi3tD99Yp88xXqhAPJroHNCMkdwThPrN1yU=";
+  npmDepsHash = "sha256-b0x6BzIO5wTO5pIG+cjVYgt4YSne8bQh3XStH3r0dek=";
   inherit nodejs;
   postBuild = ''
     $CC -shared -fPIC -O2 -Wall -Wextra -Werror \
@@ -34,10 +32,8 @@ buildNpmPackage (finalAttrs: {
     nativeCheckInputs = [
       bzip2
       socat
-      unzip
       util-linux
       xz
-      zip
     ];
     checkPhase = ''
       runHook preCheck
@@ -57,7 +53,6 @@ buildNpmPackage (finalAttrs: {
       runHook preInstallCheck
       node -- "$out/lib/agent-sandbox/dist/runner.js" --help
       node -- "$out/lib/agent-sandbox/dist/orca-relay.js" --help
-      node -- "$out/lib/agent-sandbox/dist/unreal-sandbox.js" --help
       if node -- "$out/lib/agent-sandbox/dist/hook-proxy.js" 2> usage; then
         exit 1
       fi

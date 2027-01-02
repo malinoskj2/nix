@@ -1,0 +1,8 @@
+Package {
+    name: "unreal-sandbox"
+    entry: "unreal.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Process]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }, Dep { name: "toml", source: .Blood }]
+    ffi: Ffi { symbols: ["chmod"] }
+}

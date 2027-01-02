@@ -1,16 +1,40 @@
 import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
 import { once } from "node:events";
-import { chmod, mkdir, readdir, readFile, readlink, stat, symlink, writeFile } from "node:fs/promises";
+import { chmod, mkdir, mkdtemp, readdir, readFile, readlink, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
+import { buffer } from "node:stream/consumers";
 import { test } from "node:test";
-import { getStaticTOMLValue, parseTOML } from "toml-eslint-parser";
-import { refreshCodexConfig } from "../dist/unreal-codex-config.js";
-import { launch, nodeProgram, readAll, shell, temporary } from "./fixtures.mjs";
 
-const implementation = nodeProgram("unreal-sandbox");
+const implementation = process.env.UNREAL_SANDBOX;
+const libraries = process.env.UNREAL_LIBRARIES ?? "/fixture/libs";
+const shell = `#!${process.env.UNREAL_BASH ?? "/bin/bash"}\n`;
 const configUrl = "http://127.0.0.1:8000/mcp";
-const settings = { enabled: false, url: configUrl, startup_timeout_sec: 30, tool_timeout_sec: 120 };
+
+async function temporary(t) {
+  const directory = await realpath(await mkdtemp(join(tmpdir(), "unreal-sandbox-test-")));
+  t.after(() => rm(directory, { recursive: true, force: true }));
+  return directory;
+}
+
+function launch(program, args, options) {
+  const child = spawn(program, args, {
+    ...options,
+    stdio: ["ignore", "pipe", "pipe"],
+    signal: AbortSignal.timeout(60_000),
+  });
+  const output = { stdout: "", stderr: "" };
+  for (const stream of ["stdout", "stderr"]) {
+    child[stream].setEncoding("utf8").on("data", (chunk) => {
+      output[stream] += chunk;
+    });
+  }
+  const done = once(child, "close").then(([code, signal]) => ({ code, signal, ...output }));
+  done.catch(() => {});
+  return { child, done };
+}
 
 async function write(path, contents, options) {
   await mkdir(dirname(path), { recursive: true });
@@ -38,10 +62,10 @@ test("refresh changes only Unreal TOML fields, retains trivia and modes, and is 
   assert.ok(content.startsWith(unrelated));
   assert.ok(
     content.includes(
-      '[mcp_servers."unreal-mcp"] # engine\r\nenabled   = false  # managed\r\n # retain line comment\r\n',
+      '[mcp_servers."unreal-mcp"] # engine\r\nenabled   = false  # managed\r\n',
     ),
   );
-  assert.deepEqual(getStaticTOMLValue(parseTOML(content)).mcp_servers["unreal-mcp"], settings);
+  assert.ok(content.endsWith(`url = "${configUrl}"\r\nstartup_timeout_sec = 30\r\ntool_timeout_sec = 120\r\n`));
   assert.deepEqual(JSON.parse(await readFile(gemini)), {
     theme: "fixture",
     mcpServers: {
@@ -49,8 +73,8 @@ test("refresh changes only Unreal TOML fields, retains trivia and modes, and is 
       "unreal-mcp": { disabled: true, serverUrl: configUrl, timeoutSeconds: 120 },
     },
   });
-  const profile = getStaticTOMLValue(parseTOML(await readFile(join(home, ".codex/unreal.config.toml"), "utf8")));
-  assert.deepEqual(profile, { mcp_servers: { "unreal-mcp": { enabled: true } } });
+  const profile = await readFile(join(home, ".codex/unreal.config.toml"), "utf8");
+  assert.equal(profile, "[mcp_servers.unreal-mcp]\nenabled = true\n");
   const before = await stat(config);
   assert.equal(before.mode & 0o777, 0o640);
   assert.equal((await stat(gemini)).mode & 0o777, 0o600);
@@ -58,36 +82,6 @@ test("refresh changes only Unreal TOML fields, retains trivia and modes, and is 
   assert.equal(next.code, 0, next.stderr);
   assert.equal(await readFile(config, "utf8"), content);
   assert.equal((await stat(config)).ino, before.ino);
-});
-
-test("fresh, inline, dotted and nested TOML configurations preserve other servers", () => {
-  for (const source of [
-    "",
-    '[mcp_servers]\nother.command = "keep"\nunreal-mcp.command = "old"',
-    'mcp_servers = { other = { command="keep" }, unreal-mcp = { command="old" } } # keep\n',
-    'mcp_servers = { unreal-mcp.command="old", other = { command="keep" }, unreal-mcp.enabled=true }\n',
-    'mcp_servers.unreal-mcp.enabled = true\n[mcp_servers.other]\ncommand = "keep"\n',
-    '[mcp_servers.unreal-mcp.env] # old\nPATH = "old"\n[mcp_servers.other]\ncommand = "keep"\n',
-    '[[mcp_servers.unreal-mcp]] # stale array\ncommand = "old"\n[mcp_servers.other]\ncommand = "keep"\n',
-    'example = """\n[mcp_servers.unreal-mcp]\nenabled = true\n"""\n[mcp_servers.other]\ncommand = "keep"\n',
-  ]) {
-    const output = refreshCodexConfig(source, configUrl);
-    const parsed = getStaticTOMLValue(parseTOML(output));
-    assert.deepEqual(parsed.mcp_servers["unreal-mcp"], settings);
-    if (source) assert.deepEqual(parsed.mcp_servers.other, { command: "keep" });
-    assert.equal(refreshCodexConfig(output, configUrl), output);
-  }
-});
-
-test("inline TOML retains surviving spacing, quoted keys, and equivalent value spelling", () => {
-  const source =
-    'mcp_servers = { "unreal-mcp" = { old = true, enabled   = true, startup_timeout_sec=0x1e, stale=1 }, other = { command="keep" } } # keep\n';
-  const output = refreshCodexConfig(source, configUrl);
-  assert.equal(
-    output,
-    'mcp_servers = { "unreal-mcp" = { enabled   = false, startup_timeout_sec=0x1e, url = "http://127.0.0.1:8000/mcp", tool_timeout_sec = 120 }, other = { command="keep" } } # keep\n',
-  );
-  assert.equal(refreshCodexConfig(output, configUrl), output);
 });
 
 test("prepare keeps unrelated JSON and INI details, enables both plugins, and is idempotent", async (t) => {
@@ -140,7 +134,7 @@ test("engine checks and editor/automation commands use fixture binaries and trac
     XDG_RUNTIME_DIR: root,
     DISPLAY: ":123",
     PATH: join(root, "bin") + ":" + process.env.PATH,
-    UNREAL_RUNTIME_LIBRARY_PATH: "/fixture/libs",
+    UNREAL_RUNTIME_LIBRARY_PATH: libraries,
     LD_LIBRARY_PATH: "/fixture/original",
   };
   await write(
@@ -160,7 +154,7 @@ test("engine checks and editor/automation commands use fixture binaries and trac
   await write(join(engine, "Engine/Plugins/Tools/AllToolsets.uplugin"), "{}");
   const automation = await invoke("uat", "BuildCookRun", "-fixture").done;
   assert.equal(automation.code, 0, automation.stderr);
-  assert.equal(automation.stdout, "/fixture/libs:/fixture/original\nBuildCookRun\n-fixture\n");
+  assert.equal(automation.stdout, `${libraries}:/fixture/original\nBuildCookRun\n-fixture\n`);
 
   const project = join(root, "Fixture.uproject");
   assert.equal((await invoke("init", project).done).code, 0);
@@ -175,7 +169,7 @@ test("engine checks and editor/automation commands use fixture binaries and trac
   assert.match(output, /-ModelContextProtocolPort=8000\n-unattended\n-nosplash\n-fixture\n/);
   const duplicate = await invoke("editor", project).done;
   assert.equal(duplicate.code, 1, duplicate.stderr);
-  assert.match(duplicate.stderr, /An Unreal editor is already running/);
+  assert.match(duplicate.stderr, /an unreal editor is already running/i);
   assert.equal((await stat(join(root, "unreal-editor.lock"))).mode & 0o777, 0o600);
 });
 
@@ -189,7 +183,7 @@ test("install validates a generated ZIP and preserves executable toolchain and c
   await write(join(engine, "Plugins/ModelContextProtocol.uplugin"), "{}");
   await write(join(engine, "Plugins/AllToolsets.uplugin"), "{}");
   const archive = join(root, "Linux.zip");
-  assert.equal((await launch(["zip"], ["-qry", archive, "Engine"], { cwd: fixture }).done).code, 0);
+  assert.equal((await launch("zip", ["-qry", archive, "Engine"], { cwd: fixture }).done).code, 0);
   const env = { ...process.env, HOME: root };
   const installed = await launch(implementation, ["install", archive], { env }).done;
   assert.equal(installed.code, 0, installed.stderr);
@@ -202,7 +196,51 @@ test("install validates a generated ZIP and preserves executable toolchain and c
   );
   const repeat = await launch(implementation, ["install", archive], { env }).done;
   assert.equal(repeat.code, 1);
-  assert.match(repeat.stderr, /Installation directory already exists/);
+  assert.match(repeat.stderr, /installation directory already exists/i);
+});
+
+test("a failed install leaves nothing behind and doesn't block the next one", async (t) => {
+  const root = await temporary(t);
+  const fixture = join(root, "fixture");
+  const archive = join(root, "Linux.zip");
+  const version = join(fixture, "UE/Engine/Build/Build.version");
+  await write(join(fixture, "UE/Engine/Binaries/Linux/UnrealEditor"), shell, { mode: 0o755 });
+  await write(join(fixture, "UE/Engine/Plugins/ModelContextProtocol.uplugin"), "{}");
+  await write(join(fixture, "UE/Engine/Plugins/AllToolsets.uplugin"), "{}");
+  const env = { ...process.env, HOME: root };
+  const directory = join(root, ".local/share/unreal-engine");
+  for (const minor of [7, 8]) {
+    await write(version, `{"MajorVersion":5,"MinorVersion":${minor}}`);
+    await rm(archive, { force: true });
+    assert.equal((await launch("zip", ["-qry", archive, "UE"], { cwd: fixture }).done).code, 0);
+    const result = await launch(implementation, ["install", archive], { env }).done;
+    if (minor === 7) {
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, /5\.8 or newer/);
+      assert.deepEqual(await readdir(directory), []);
+    } else assert.equal(result.code, 0, result.stderr);
+  }
+  assert.deepEqual((await readdir(directory)).sort(), ["Linux", "current"]);
+  assert.equal(await readlink(join(directory, "current")), join(directory, "Linux/UE"));
+});
+
+test("the automation tool gets its arguments without the separator", async (t) => {
+  const root = await temporary(t);
+  const engine = await fabEngine(root);
+  await write(join(engine, "Engine/Build/BatchFiles/RunUAT.sh"), 'printf "%s\\n" "$@"; exit 3\n');
+  const env = { ...process.env, HOME: root, UE_ROOT: engine };
+  const result = await launch(implementation, ["uat", "--", "--help", "--", "-x"], { env }).done;
+  assert.equal(result.code, 3, result.stderr);
+  assert.equal(result.stdout, "--help\n--\n-x\n");
+});
+
+test("help is only for commands that exist", async () => {
+  const unknown = await launch(implementation, ["bogus", "--help"], {}).done;
+  assert.equal(unknown.code, 2);
+  assert.equal(unknown.stdout, "");
+  const known = await launch(implementation, ["install-fab", "--help"], {}).done;
+  assert.equal(known.code, 0);
+  assert.match(known.stdout, /--replace/);
 });
 
 async function fabEngine(root) {
@@ -236,7 +274,7 @@ async function fabArchive(root, name, { engineVersion = "5.9.0", buildId = "6146
   await write(join(plugin, "Binaries/Linux/libUnrealEditor-FabToolset.so"), "toolset", { mode: 0o755 });
   if (extra) await write(join(fixture, extra), "extra");
   const archive = join(root, name);
-  assert.equal((await launch(["zip"], ["-qry", archive, "Engine"], { cwd: fixture }).done).code, 0);
+  assert.equal((await launch("zip", ["-qry", archive, "Engine"], { cwd: fixture }).done).code, 0);
   return archive;
 }
 
@@ -274,8 +312,8 @@ test("install-fab refuses missing, mismatched and foreign archives and leaves th
   const notZip = join(root, "Linux_Fab_5.9.0_0.0.23-broken.zip");
   await writeFile(notZip, "not a zip");
   const cases = [
-    [join(root, "missing.zip"), /Provide the Linux Fab ZIP/],
-    [notZip, /Provide the Linux Fab ZIP/],
+    [join(root, "missing.zip"), /the Linux Fab ZIP downloaded from Fab/],
+    [notZip, /the Linux Fab ZIP downloaded from Fab/],
     [await fabArchive(root, "Linux_Fab_5.8.0_0.0.23.zip", { engineVersion: "5.8.0" }), /is for Unreal 5\.8\.0/],
     [await fabArchive(root, "fab-old.zip", { engineVersion: "5.8.0" }), /for Unreal 5\.8\.0, but the engine is 5\.9/],
     [await fabArchive(root, "fab-build.zip", { buildId: "1" }), /built for engine build 1/],
@@ -299,7 +337,7 @@ test("official MCP client exercises the local handshake, list and read-only tool
       response.writeHead(405).end();
       return;
     }
-    void readAll(request).then(
+    void buffer(request).then(
       (body) => {
         const frame = JSON.parse(body);
         calls.push(frame);
@@ -337,6 +375,7 @@ test("official MCP client exercises the local handshake, list and read-only tool
   );
   assert.deepEqual(calls.at(-1).params, { name: "list_toolsets", arguments: {} });
 });
+
 test("prepare edits the physical parent selected by a symlink path", async (t) => {
   const root = await temporary(t);
   await mkdir(join(root, "physical/child"), { recursive: true });
@@ -354,28 +393,6 @@ test("prepare edits the physical parent selected by a symlink path", async (t) =
   );
 });
 
-test("TOML preserves embedded comments from removed and replaced multiline values", () => {
-  const source = [
-    "[mcp_servers.unreal-mcp]",
-    "args = [ # opening",
-    '  "obsolete", # item',
-    "] # following",
-    "enabled = [ # replaced",
-    "  true, # other item",
-    "] # still here",
-    "startup_timeout_sec = 30",
-    "[mcp_servers.other]",
-    'command = "keep"',
-  ].join("\r\n");
-  const updated = refreshCodexConfig(source, configUrl);
-  for (const comment of ["opening", "item", "following", "replaced", "other item", "still here"]) {
-    assert.match(updated, new RegExp(`(?:^| )# ${comment}\\r\\n`, "m"));
-  }
-  assert.equal(updated.replaceAll("\r\n", "").includes("\n"), false);
-  assert.equal(refreshCodexConfig(updated, configUrl), updated);
-  assert.match(updated, /enabled = false # still here/);
-  assert.doesNotMatch(updated, /obsolete/);
-});
 test("stateful MCP negotiates a fixed protocol, streams results and closes sessions through the packaged proxy environment", async (t) => {
   const version = "2025-03-26";
   const session = "fixture-session";
@@ -394,7 +411,7 @@ test("stateful MCP negotiates a fixed protocol, streams results and closes sessi
       } else response.writeHead(405).end();
       return;
     }
-    void readAll(request).then(
+    void buffer(request).then(
       (body) => {
         const rpc = JSON.parse(body);
         calls.push({ ...rpc, headers: request.headers });
@@ -475,7 +492,7 @@ test("stateful MCP negotiates a fixed protocol, streams results and closes sessi
     assert.equal(proxyRequests, 0);
     assert.equal(result.code, state === "ok" ? 0 : 1, result.stderr);
     if (state === "ok") assert.match(result.stdout, /Fixture toolsets/);
-    else if (state === "missing") assert.match(result.stderr, /No list_toolsets tool/);
-    else assert.match(result.stderr, /Unreal read-only MCP call failed/);
+    else if (state === "missing") assert.match(result.stderr, /no list_toolsets tool/i);
+    else assert.match(result.stderr, /read-only MCP call failed/);
   }
 });

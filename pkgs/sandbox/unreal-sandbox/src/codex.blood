@@ -1,0 +1,98 @@
+namespace unreal
+
+const SERVERS: str = "mcp_servers"
+const SERVER: str = "unreal-mcp"
+const SETTINGS: [str; 4] = ["enabled", "url", "startup_timeout_sec", "tool_timeout_sec"]
+
+/// Codex's configuration with our server's entry holding these settings alone. Everything else,
+/// comments included, stays as it is.
+fn refresh_codex(source: str, url: str) -> str fails { kit.Failed } {
+    let before = parsed(source)?
+    let servers = member(before, SERVERS)
+    if servers is .Some(value) && !(value is .Table) { fail kit.failed("$SERVERS in Codex's configuration must be a TOML table") }
+    let wanted: Vec<(str, str)> = [
+        ("enabled", "false"), ("url", toml.format_toml_string(url)), ("startup_timeout_sec", "30"), ("tool_timeout_sec", "120"),
+    ]
+    let entry = "$SERVERS.$SERVER"
+    let edits: Vec<toml.EditOp> = []
+    let current: Vec<toml.Entry> = []
+    let ours: Option<toml.Value> = if servers is .Some(table) { member(table, SERVER) } else { .None }
+    match ours {
+        .Some(.Table { entries }) => {
+            current = entries.clone()
+            for field in entries {
+                if !SETTINGS.to_vec().contains(field.key) {
+                    edits.push(.Del { path: "$entry.${segment(field.key)}", if_exists: true })
+                }
+            }
+        },
+        .Some(_) => edits.push(.Del { path: entry.clone(), if_exists: true }),
+        .None => {},
+    }
+    for (name, literal) in wanted {
+        if !holds(current, name, literal)? { edits.push(.Set { path: "$entry.$name", raw_value: literal.clone(), as_string: false }) }
+    }
+    if edits.is_empty() { return source.clone() }
+    let after = toml.edit_with(without_sections(source)?, edits, .V1_1) catch { _ => fail kit.failed("cannot add $SERVER to Codex's configuration; remove its $entry entry and try again") }
+    if without_ours(parsed(after)?) != without_ours(before) {
+        fail kit.failed("adding $SERVER would change other settings in Codex's configuration; remove its $entry entry and try again")
+    }
+    after
+}
+
+/// `source` without the sections under our entry. `toml` would also take the comments after them,
+/// which belong to whatever comes next.
+fn without_sections(source: str) -> str fails { kit.Failed } {
+    let document = toml.parse_cst_bytes_with(source, .V1_1) catch {
+        toml.Error { line, msg, .. } => fail kit.failed("Codex's configuration isn't valid TOML at line $line: $msg"),
+    }
+    let kept = ""
+    let from: u64 = 0
+    for section in document.sections {
+        let keys = section.header_keys
+        if keys.len() < 2 || keys[0].name != SERVERS || keys[1].name != SERVER { continue }
+        if keys.len() == 2 && section.kind is .Table { continue }
+        kept = "$kept${source[from..section.header_line_span.start]}"
+        from = section.header_line_span.end
+        for item in section.items { if item is .Entry { entry } { from = entry.line_span.end } }
+    }
+    "$kept${source[from..source.len()]}"
+}
+
+fn parsed(text: str) -> toml.Value fails { kit.Failed } {
+    toml.parse_with(text, .V1_1) catch {
+        toml.Error { line, msg, .. } => fail kit.failed("Codex's configuration isn't valid TOML at line $line: $msg"),
+    }
+}
+
+fn member(table: toml.Value, name: str) -> Option<toml.Value> {
+    if table is .Table { entries } { for entry in entries { if entry.key == name { return .Some(entry.value.clone()) } } }
+    .None
+}
+
+fn holds(entries: Vec<toml.Entry>, name: str, literal: str) -> bool fails { kit.Failed } {
+    let .Some(wanted) = member(parsed("v = $literal")?, "v") else { return false }
+    for entry in entries { if entry.key == name { return toml.encode_json(entry.value, true) == toml.encode_json(wanted, true) } }
+    false
+}
+
+/// Every setting but ours, to compare.
+fn without_ours(document: toml.Value) -> Vec<(str, str)> {
+    let kept: Vec<(str, str)> = []
+    let .Table { entries } = document else { return kept }
+    for entry in entries {
+        if entry.key != SERVERS {
+            kept.push((entry.key.clone(), toml.encode_json(entry.value, true)))
+            continue
+        }
+        if entry.value is .Table { entries: servers } {
+            for server in servers {
+                if server.key != SERVER { kept.push(("$SERVERS ${server.key}", toml.encode_json(server.value, true))) }
+            }
+        }
+    }
+    kept.sort()
+    kept
+}
+
+fn segment(name: str) -> str { if toml.is_valid_bare_key(name) { name.clone() } else { toml.format_toml_string(name) } }

@@ -1,0 +1,91 @@
+namespace unreal
+
+const SERVER_URL: str = "http://127.0.0.1:8000/mcp"
+const ENTRY: str = "{\"enabled\":false,\"url\":\"http://127.0.0.1:8000/mcp\",\"startup_timeout_sec\":30,\"tool_timeout_sec\":120}"
+
+fn ours_in(text: str) -> std.json.Value fails { std.json.Bad, kit.Failed } {
+    value_at(value_at(std.json.Value.parse(toml.encode_json(parsed(text)?, false))?, SERVERS), SERVER)
+}
+
+test "the managed entry ends up with our settings alone, however it was written" {
+    let sources: Vec<str> = [
+        "", "model = \"x\"", "[mcp_servers]\nother.command = \"keep\"\nunreal-mcp.command = \"old\"",
+        "mcp_servers = { other = { command=\"keep\" }, unreal-mcp = { command=\"old\" } } # keep\n",
+        "mcp_servers = { unreal-mcp.command=\"old\", other = { command=\"keep\" }, unreal-mcp.enabled=true }\n",
+        "mcp_servers.unreal-mcp.enabled = true\n[mcp_servers.other]\ncommand = \"keep\"\n",
+        "[mcp_servers.unreal-mcp.env] # old\nPATH = \"old\"\n[mcp_servers.other]\ncommand = \"keep\"\n",
+        "[[mcp_servers.unreal-mcp]]\ncommand = \"old\"\n[mcp_servers.other]\ncommand = \"keep\"\n",
+        "mcp_servers.unreal-mcp = 3\n", "mcp_servers = {}\n",
+        "[mcp_servers.unreal-mcp]\nenabled = false\n\"a.b\" = 1\n[mcp_servers.unreal-mcp.\"x y\"]\nz = 1\n",
+        "text = \"\"\"\n[mcp_servers.unreal-mcp]\nenabled = true\n\"\"\"\n",
+    ]
+    let wanted = std.json.Value.parse(ENTRY)?
+    for source in sources {
+        let once = refresh_codex(source, SERVER_URL)?
+        let found = ours_in(once)?
+        assert found.len() == 4
+        for name in SETTINGS { assert value_at(found, name).encode() == value_at(wanted, name).encode() }
+        assert without_ours(parsed(once)?) == without_ours(parsed(source)?)
+        assert refresh_codex(once, SERVER_URL)? == once
+    }
+}
+
+test "values that already hold keep their spelling" {
+    let source = "mcp_servers = { \"unreal-mcp\" = { old = true, enabled   = true, startup_timeout_sec=0x1e, stale=1 }, other = { command=\"keep\" } } # keep\n"
+    assert refresh_codex(source, SERVER_URL)?
+        == "mcp_servers = { \"unreal-mcp\" = { enabled   = false, startup_timeout_sec=0x1e, url = \"http://127.0.0.1:8000/mcp\", tool_timeout_sec = 120 }, other = { command=\"keep\" } } # keep\n"
+}
+
+test "comments about other settings outlive what they follow" {
+    let source = "a = 1 # one\n[mcp_servers.unreal-mcp]\ncommand = \"old\"\n\n# tools\n[mcp_servers.unreal-mcp.tools.a]\nx = [1, # two\n 2]\n\n# next\n\n# features\n[features]\ny = 1\n"
+    let after = refresh_codex(source, SERVER_URL)?
+    for comment in ["a = 1 # one\n", "\n# tools\n", "\n# next\n\n# features\n[features]\ny = 1\n"] { assert after.contains(comment) }
+    assert !after.contains("# two")
+}
+
+test "a configuration that can't hold the entry is refused" {
+    for source in ["mcp_servers = 3\n", "bad = \n", "[[mcp_servers]]\n"] { assert (try refresh_codex(source, SERVER_URL)) is .Err(_) }
+}
+
+test "the editor's preferences keep everything but our settings" {
+    assert with_server("") == "\n$SECTION\nbAutoStartServer=True\nServerPortNumber=8000\nServerUrlPath=/mcp\n"
+    let before = "[Other]\r\nServerPortNumber=1\r\n$SECTION\r\nServerPortNumber = 9\r\nMine=1\r\n[After]\r\nx=1\r\n"
+    let after = "[Other]\nServerPortNumber=1\n$SECTION\nMine=1\nbAutoStartServer=True\nServerPortNumber=8000\nServerUrlPath=/mcp\n[After]\nx=1\n"
+    assert with_server(before) == after
+    assert with_server(after) == after
+}
+
+test "the editor's display is sway's, whatever else runs" {
+    provide { std.sys.MemFs } {
+        for folder in ["/t", "/t/.X11-unix", "/p", "/p/7", "/p/8"] { std.sys.Fs.create_dir(folder)? }
+        for name in ["X0", "X1", "X2", "lock"] { std.sys.write_text("/t/.X11-unix/$name", "")? }
+        assert sway_display("/t", "/p") == .None
+        std.sys.write_text("/t/.X0-lock", "         7\n")?
+        std.sys.write_text("/p/7/comm", "Hyprland\n")?
+        std.sys.write_text("/t/.X1-lock", "         8\n\0")?
+        std.sys.write_text("/p/8/comm", "sway\n")?
+        assert sway_display("/t", "/p") == .Some(":1")
+        std.sys.write_text("/p/7/comm", "sway\n")?
+        assert sway_display("/t", "/p") == .None
+    }
+}
+
+test "an answer is found in JSON and in a stream of events" {
+    assert answer_to(2, "{\"id\":2,\"result\":{}}").is_some()
+    assert answer_to(2, "{\"id\":3,\"result\":{}}").is_none()
+    let events = "event: message\r\ndata: {\"method\":\"progress\"}\r\n\r\ndata: {\"id\":2,\r\ndata: \"result\":{\"a\":1}}\r\n\r\n"
+    let .Some(answer) = answer_to(2, events) else { assert false; return }
+    assert value_at(answer, "result").encode() == "{\"a\":1}"
+    assert answer_to(2, "data: {\"id\":2}").is_some()
+}
+
+test "only names that stay inside the folder are safe to extract" {
+    for name in ["Engine/", "Engine/a..b", "..a/b"] { assert is_safe(name) }
+    for name in ["", "/etc/x", "a/../b", "..", "a\\b"] { assert !is_safe(name) }
+}
+
+test "a version is its first two numbers" {
+    assert version_of("5.9.0") == .Some((5, 9))
+    assert version_of("5.9_x") == .Some((5, 9))
+    for text in ["", "5", "5.", "x.9"] { assert version_of(text) == .None }
+}

@@ -178,6 +178,7 @@
   ts-lints,
   tzdata,
   unrar,
+  unreal-sandbox,
   unzip,
   usbutils,
   uv,
@@ -225,7 +226,6 @@ let
   # Where an FHS distribution keeps the loader prebuilt binaries name.
   fhsLoader = if isx86_64 then "lib64/${dynamicLinker}" else "lib/${dynamicLinker}";
   nodeTools = callPackage ./node/package.nix { };
-  unreal = callPackage ./unreal.nix { inherit nodeTools; };
   unrealMcp = import ./unreal-mcp.nix;
   mcpClients = import ../../mcp/agent-mcp-clients.nix { inherit lib; };
   mcpServers =
@@ -611,7 +611,7 @@ let
     ]
     # The Unreal editor's set is general GUI libraries (Mesa, Vulkan, X11, Wayland), so the work
     # variant keeps it without the editor.
-    + ":${unreal.libraryPath}";
+    + ":${unreal-sandbox.libraryPath}";
   sandboxSteamPython = python3.withPackages (ps: [ ps.vdf ]);
   sandboxSteam = pythonScript "sandbox-steam" sandboxSteamPython ./sandbox-steam.py;
   sandboxSteamGame = runCommandCC "sandbox-steam-game" { buildInputs = [ glibc.static ]; } ''
@@ -851,7 +851,7 @@ let
       soulseek-rs
       source2viewer-cli
       tiktok-search
-      unreal.tools
+      unreal-sandbox.tools
       youtube-captions
       yt-dlp
     ]
@@ -1350,7 +1350,6 @@ symlinkJoin {
           node --test test-claude-login.mjs
           touch $out
         '';
-    unrealTools = unreal.tools;
     nodeTests = nodeTools.tests.unit;
     displayTests =
       runCommand "sandbox-display-tests"
@@ -1465,7 +1464,7 @@ symlinkJoin {
     syncCredentials
     renewClaudeLogin
   ]
-  ++ lib.optional full unreal.installer;
+  ++ lib.optional full unreal-sandbox.installer;
   meta = {
     description = "Run Claude Code, Codex, Antigravity or OpenCode in a Docker sandbox with the GPU and a headless Wayland session";
     mainProgram = "agent-sandbox";

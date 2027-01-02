@@ -1,0 +1,52 @@
+namespace unreal
+
+const ENGINE_ZIP: str = "the Linux installed-build ZIP downloaded from Epic"
+
+/// Extracts an engine beside the others and points `current` at it. Nothing takes its final name
+/// until the engine has passed its checks.
+fn install(archive: str)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let source = physical(archive)?
+    let folder = builds()?
+    let target = std.path.join(folder, stem(source))
+    if std.sys.Fs.exists(target) ?? false { fail kit.failed("the installation directory already exists: $target; remove it to install that build again") }
+    let _ = entries_of(source, ENGINE_ZIP)?
+    make_folders(folder)?
+    let staging = std.path.join(folder, ".install-${unique()}")
+    make_folders(staging)?
+    defer std.sys.Fs.remove_tree(staging) ?? ()
+    extract(source, staging)?
+    let inside = engine_within(staging)?
+    let _ = checked_engine(std.path.join(staging, inside))?
+    std.sys.Fs.rename(staging, target) catch { e => fail kit.failed("cannot move the engine to $target: ${e.kind.message()}") }
+    let root = physical(std.path.join(target, inside))?
+    let current = std.path.join(folder, "current")
+    point(current, root) catch { e => fail kit.failed("installed $root, but cannot point $current at it: ${e.kind.message()}") }
+    kit.print("Installed $root; default build: $current\n")?
+}
+
+fn stem(path: str) -> str {
+    let name = std.path.file_name(path) ?? ""
+    std.text.strip_suffix(name, ".zip") ?? name
+}
+
+/// The folder in `staging` that holds the editor: `staging` itself as ".", or the one folder deep
+/// that some ZIPs add.
+fn engine_within(staging: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    if is_file(std.path.join(staging, EDITOR)) { return "." }
+    for entry in std.sys.Fs.list(staging) ?? [] {
+        if entry.kind is .Dir && is_file(std.path.join(std.path.join(staging, entry.name), EDITOR)) { return entry.name.clone() }
+    }
+    fail kit.failed("the ZIP has no Linux UnrealEditor; give $ENGINE_ZIP")
+}
+
+fn point(link: str, root: str) needs { std.sys.Clock, std.sys.Fs } fails { std.sys.IoError } {
+    let draft = std.path.join(std.path.parent(link) ?? "/", ".current-${unique()}")
+    std.sys.Fs.symlink(root, draft)?
+    std.sys.Fs.rename(draft, link) catch { e => {
+        std.sys.Fs.remove(draft) ?? ()
+        fail e
+    } }
+}

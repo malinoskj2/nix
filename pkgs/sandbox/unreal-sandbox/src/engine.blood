@@ -1,0 +1,55 @@
+namespace unreal
+
+const EDITOR: str = "Engine/Binaries/Linux/UnrealEditor"
+const VERSION: str = "Engine/Build/Build.version"
+const PLUGINS: [str; 2] = ["ModelContextProtocol", "AllToolsets"]
+
+/// Where engine builds are shared with every sandbox.
+fn builds() -> str needs { std.sys.Env } fails { kit.Failed } { std.path.join(home()?, ".local/share/unreal-engine") }
+
+fn engine_root() -> str needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let chosen = setting("UE_ROOT") ?? std.path.join(builds()?, "current")
+    checked_engine(physical(expand_home(chosen)?)?)?
+}
+
+/// `root` with its links followed, once it holds an editor that can serve MCP.
+fn checked_engine(root: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let editor = std.path.join(root, EDITOR)
+    if !is_file(editor) {
+        fail kit.failed("no UnrealEditor at $editor; install Epic's UE 5.8+ Linux ZIP with '$TOOL install /path/to/Linux.zip', or set UE_ROOT to an extracted build inside a shared directory")
+    }
+    let version = read_json(std.path.join(root, VERSION))?
+    let (major, minor) = (count_at(version, "MajorVersion"), count_at(version, "MinorVersion"))
+    if major < 5 || (major == 5 && minor < 8) {
+        fail kit.failed("Epic's native MCP requires Unreal Engine 5.8 or newer, and the engine at $root is $major.$minor")
+    }
+    for plugin in PLUGINS {
+        if !holds_file(std.path.join(root, "Engine/Plugins"), "$plugin.uplugin") {
+            fail kit.failed("the engine at $root is missing the $plugin plugin")
+        }
+    }
+    physical(root)?
+}
+
+/// Whether a file called `name` is anywhere under `folder`.
+fn holds_file(folder: str, name: str) -> bool needs { std.sys.Fs } {
+    let pending: Vec<str> = [folder.clone()]
+    while (try pending.pop()) is .Ok(next) {
+        for entry in std.sys.Fs.list(next) ?? [] {
+            if entry.name == name { return true }
+            if entry.kind is .Dir { pending.push(std.path.join(next, entry.name)) }
+        }
+    }
+    false
+}
+
+/// The environment the engine's own binaries need.
+fn runtime_env() -> std.OrderedMap<str, str> needs { std.sys.Env, std.sys.Fs } {
+    let env = std.OrderedMap<str, str>.new()
+    for (name, value) in std.sys.Env.vars() { env.insert(name.clone(), value.clone()) }
+    let libraries = setting("UNREAL_RUNTIME_LIBRARY_PATH") ?? ""
+    env.insert("LD_LIBRARY_PATH", "$libraries:${setting("LD_LIBRARY_PATH") ?? ""}")
+    let driver = "/run/opengl-driver/share/vulkan/icd.d/nvidia_icd.json"
+    if !env.contains("VK_DRIVER_FILES") && is_file(driver) { env.insert("VK_DRIVER_FILES", driver) }
+    env
+}

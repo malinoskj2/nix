@@ -187,6 +187,8 @@
             sandbox-runner-requests = self'.packages.sandbox-runner.tests.requests;
             sandbox-video = self'.packages.sandbox-video.tests.unit;
             sandbox-video-export = self'.packages.sandbox-video.tests.export;
+            unreal-sandbox = self'.packages.unreal-sandbox.tests.unit;
+            unreal-sandbox-engine = self'.packages.unreal-sandbox.tests.engine;
             nix-health = self'.packages.nix-health.tests.sweep;
             item-close = self'.packages.item-close.tests.landing;
             item-close-unit = self'.packages.item-close.tests.unit;

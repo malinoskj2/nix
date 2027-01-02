@@ -1,0 +1,26 @@
+namespace unreal
+
+const PROFILE: str = "[mcp_servers.unreal-mcp]\nenabled = true\n"
+
+fn server_url() -> str needs { std.sys.Env } { setting("UNREAL_MCP_URL") ?? "http://127.0.0.1:$PORT$URL_PATH" }
+
+fn sync_harnesses() needs { Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let url = server_url()
+    let folder = home()?
+    let codex = std.path.join(folder, ".codex/config.toml")
+    write(codex, refresh_codex(read_if_present(codex)? ?? "", url)?)?
+    write(std.path.join(folder, ".codex/unreal.config.toml"), PROFILE)?
+
+    let gemini = std.path.join(folder, ".gemini/config/mcp_config.json")
+    let config = read_json(gemini)?
+    let servers = match config.get_view("mcpServers") {
+        .Some(given) => given.to_owned(),
+        .None => std.json.object().finish(),
+    }
+    if !servers.is_object() { fail kit.failed("mcpServers in $gemini is not a JSON object") }
+    let ours = std.json.object()
+    ours.push("disabled", .Bool { value: true })
+    ours.push("serverUrl", .Str { value: url })
+    ours.push("timeoutSeconds", std.json.Value.from_u64(120))
+    write_json(gemini, with(config, "mcpServers", with(servers, SERVER, ours.finish())))?
+}

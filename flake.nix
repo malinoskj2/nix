@@ -231,6 +231,7 @@
           "target-sweep"
           "tiktok-search"
           "tmp-sweep"
+          "unreal-sandbox"
           "venice-e2ee"
           "wallpaper-autopause"
           "wallpaper-randomize"

@@ -1,0 +1,87 @@
+namespace unreal
+
+const TOOL: str = "unreal-sandbox"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Install Unreal Engine, prepare projects and run the editor in the agent sandbox.\n\nThe engine is the one UE_ROOT names, or ~/.local/share/unreal-engine/current. The editor serves Epic's MCP at http://127.0.0.1:8000/mcp, or doctor and mcp-check use UNREAL_MCP_URL.",
+    after_help: "Exit codes:\n  0 success, 1 failure, 2 refused command line\n  editor and uat: the exit code of the editor or of RunUAT\n\nExamples:\n  unreal-sandbox install ~/.local/share/unreal-engine/downloads/Linux.zip\n  unreal-sandbox install-fab --replace ~/Downloads/Linux_Fab_5.9.0_0.0.24.zip\n  unreal-sandbox init ~/projects/MyGame/MyGame.uproject\n  unreal-sandbox editor ~/projects/MyGame/MyGame.uproject\n  unreal-sandbox uat BuildCookRun -project=/path/Game.uproject -platform=Linux -build\n  unreal-sandbox uat -- -help\n  unreal-sandbox doctor",
+)
+pub enum Args {
+    @cli.Command(help: "Add the editor's MCP server to Codex's and Gemini's settings, disabled until it is asked for")
+    SyncHarnesses
+    @cli.Command(help: "Check the engine, Fab, GPU, Vulkan, compositor and MCP")
+    Doctor
+    @cli.Command(help: "Connect to the running editor's MCP server and list its toolsets")
+    McpCheck
+    @cli.Command(help: "Install an engine build and make it the current one")
+    Install {
+        @cli.Command(positional: true, value_name: "ARCHIVE", help: "Epic's UE 5.8+ Linux ZIP")
+        archive: str
+    }
+    @cli.Command(help: "Install the Fab plugin into the engine")
+    InstallFab {
+        @cli.Command(help: "Move an installed Fab to fab-previous and install this one")
+        replace: bool
+        @cli.Command(positional: true, value_name: "ARCHIVE", help: "Epic's Linux Fab ZIP for this engine")
+        archive: str
+    }
+    @cli.Command(help: "Create a content-only project, or prepare one that exists")
+    Init {
+        @cli.Command(positional: true, value_name: "PROJECT", help: "The .uproject file")
+        project: str
+    }
+    @cli.Command(help: "Enable the MCP plugins and server in a project")
+    Prepare {
+        @cli.Command(positional: true, value_name: "PROJECT", help: "The .uproject file")
+        project: str
+    }
+    @cli.Command(help: "Prepare a project and open it on the sandbox's display")
+    Editor {
+        @cli.Command(positional: true, value_name: "PROJECT", help: "The .uproject file")
+        project: str
+        @cli.Command(positional: true, trailing_var_arg: true, allow_hyphen_values: true, value_name: "ARGS", help: "More arguments for the editor")
+        args: Vec<str>
+    }
+    @cli.Command(help: "Run the engine's automation tool, RunUAT")
+    Uat {
+        @cli.Command(positional: true, trailing_var_arg: true, allow_hyphen_values: true, value_name: "ARGS", help: "Its arguments, after -- when the first is an option")
+        args: Vec<str>
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    provide { Kernel, std.sys.ProcSys } {
+    kit.run<Args>(TOOL) { args =>
+        match args {
+            .SyncHarnesses => try sync_harnesses(),
+            .Doctor => try doctor(),
+            .McpCheck => try check_mcp(server_url()),
+            .Install { archive } => try install(archive),
+            .InstallFab { replace, archive } => try install_fab(archive, replace),
+            .Init { project } => try ready(project, .Create),
+            .Prepare { project } => try ready(project, .Existing),
+            .Editor { project, args: more } => try edit(project, more),
+            .Uat { args: more } => try automate(more),
+        }
+    }
+    }
+}
+
+fn ready(project: str, start: Start)
+    needs { Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let _ = prepare(project, start)?
+}
+
+fn doctor() needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let root = engine_root()?
+    kit.print("Engine: $root\n")?
+    kit.print("Fab: ${installed_fab(root)?}\n")?
+    let env = runtime_env()
+    shown(["nvidia-smi"], .Some(env.clone()))?
+    shown(["vulkaninfo", "--summary"], .Some(env.clone()))?
+    shown(["swaymsg", "-t", "get_version"], .Some(env))?
+    check_mcp(server_url())?
+}

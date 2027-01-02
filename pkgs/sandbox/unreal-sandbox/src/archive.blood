@@ -1,0 +1,31 @@
+namespace unreal
+
+const LISTING_SECONDS: u64 = 600
+
+/// The names in the ZIP at `path`, all of them safe to extract. `what` says which ZIP was expected.
+fn entries_of(path: str, what: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    if !is_file(path) { fail kit.failed("$path is not a file; give $what") }
+    let listing = kit.outcome(["unzip", "-Z1", path.clone()], LISTING_SECONDS)?
+    if !(listing.status is .Code(0)) { fail kit.failed("$path is not a readable ZIP; give $what") }
+    let names = listing.stdout.lines()
+    for name in names { if !is_safe(name) { fail kit.failed("$path holds the unsafe path $name") } }
+    names
+}
+
+fn is_safe(name: str) -> bool {
+    !name.is_empty() && !name.starts_with("/") && !name.contains("\\") && !name.split("/").contains("..")
+}
+
+/// The symbolic links in the ZIP at `path`, each as `unzip` describes it.
+fn links_in(path: str) -> Vec<str> needs { std.sys.Process } fails { kit.Failed } {
+    let links: Vec<str> = []
+    for line in kit.capture(["unzip", "-Z", "-s", path.clone()], LISTING_SECONDS)?.lines() {
+        if line.starts_with("l") { links.push(line.clone()) }
+    }
+    links
+}
+
+/// Extracts the ZIP at `path` into `folder`. `unzip` keeps modes and links.
+fn extract(path: str, folder: str) needs { std.sys.Process } fails { kit.Failed } {
+    shown(["unzip", "-q", path.clone(), "-d", folder.clone()], .None)?
+}

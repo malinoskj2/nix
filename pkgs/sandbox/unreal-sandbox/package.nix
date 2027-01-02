@@ -3,9 +3,12 @@
   at-spi2-atk,
   at-spi2-core,
   atk,
+  bash,
+  blood-kit,
   cairo,
   coreutils,
   cups,
+  curl,
   dbus,
   expat,
   fontconfig,
@@ -39,12 +42,12 @@
   libxtst,
   mesa,
   ncurses,
-  nodejs,
-  nodeTools,
+  nodejs-slim,
   nspr,
   nss,
   openssl,
   pango,
+  runCommand,
   stdenv,
   symlinkJoin,
   systemd,
@@ -53,6 +56,7 @@
   vulkan-loader,
   wayland,
   writeShellScriptBin,
+  zip,
   zlib,
 }:
 let
@@ -108,24 +112,43 @@ let
     libxtst
   ];
   libraryPath = lib.makeLibraryPath (libraries ++ x11Libraries) + ":/run/opengl-driver/lib";
-  tool = writeShellScriptBin "unreal-sandbox" ''
-    export UNREAL_RUNTIME_LIBRARY_PATH=${lib.escapeShellArg libraryPath}
-    export PATH=${
-      lib.makeBinPath [
-        coreutils
-        unzip
-        util-linux
-      ]
-    }:"$PATH"
-    exec ${lib.getExe nodejs} -- ${nodeTools}/lib/agent-sandbox/dist/unreal-sandbox.js "$@"
-  '';
+  tool = blood-kit.buildTool {
+    pname = "unreal-sandbox";
+    directory = ./.;
+    description = "Install Unreal Engine, prepare projects and run the editor in the agent sandbox";
+    packages = [ "toml" ];
+    runtimeEnv.UNREAL_RUNTIME_LIBRARY_PATH = libraryPath;
+    runtimeInputs = [
+      coreutils
+      curl
+      unzip
+      util-linux
+    ];
+    tests = built: {
+      engine =
+        runCommand "unreal-sandbox-engine-tests"
+          {
+            nativeBuildInputs = [
+              nodejs-slim
+              zip
+            ];
+            UNREAL_SANDBOX = "${built}/bin/unreal-sandbox";
+            UNREAL_LIBRARIES = libraryPath;
+            UNREAL_BASH = lib.getExe bash;
+          }
+          ''
+            node --test ${./test.mjs}
+            touch "$out"
+          '';
+    };
+  };
   subcommand =
     name: command:
     writeShellScriptBin name ''
       exec ${lib.getExe tool} ${command} "$@"
     '';
 in
-{
+lib.extendDerivation true {
   inherit libraryPath;
   installer = symlinkJoin {
     name = "unreal-sandbox-installers";
@@ -139,7 +162,7 @@ in
     paths = [
       tool
       (subcommand "UnrealEditor" "editor")
-      (subcommand "RunUAT" "uat")
+      (subcommand "RunUAT" "uat --")
     ];
   };
-}
+} tool
