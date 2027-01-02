@@ -57,8 +57,9 @@ pub struct Status {
 pub struct Upkeep { pub seconds: u64, pub processor_ms: u64, pub memory: u64, pub wakes: Wakes }
 
 /// Answers one request line. A sandbox learns nothing private about a job and can't set the number.
-fn Service.answer(mut s: Service, line: str, side: Side, now: u64) -> str
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+/// `from` names the sandbox that asks.
+fn Service.answer(mut s: Service, line: str, side: Side, from: str, now: u64) -> str
+    needs { Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
 {
     let .Some(ask) = (try std.json.decode<Ask>(line)).ok() else {
         return std.json.encode(Answer { error: .Some("the request is not one line of JSON") })
@@ -68,7 +69,7 @@ fn Service.answer(mut s: Service, line: str, side: Side, now: u64) -> str
         "events" => Answer { events: .Some(read_events(s.settings.folder, std.time.Timestamp { ns: ask.since }, std.num.min(ask.most, MOST_EVENTS))) },
         "limit" if side == .Sandbox => Answer { error: .Some("only the host can change how many jobs may run; 'agent-memory status' shows the number") },
         "limit" => Answer { limit: .Some(s.limit(ask.jobs, now)) },
-        "ready" => Answer { turn: .Some(s.ready(ask.kind, now)) },
+        "ready" => Answer { turn: .Some(s.ready(from, ask.kind, now)) },
         other => Answer { error: .Some("the service does not know '$other'; it may be older than this command") },
     }
     std.json.encode(if side == .Host { answer } else { answer.for_sandboxes() })
@@ -90,7 +91,7 @@ priv fn Event.for_sandboxes(e: Event) -> Event {
 }
 
 priv fn Service.status(mut s: Service, now: u64) -> Status
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
 {
     s.look(now, false)
     s.list(now, STATUS_LASTS)
@@ -132,11 +133,11 @@ priv fn Service.limit(mut s: Service, jobs: u64, now: u64) -> JobLimit needs { s
     JobLimit { allowed: s.governor.allowed, full: s.governor.full }
 }
 
-priv fn Service.ready(mut s: Service, kind: str, now: u64) -> Turn
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+priv fn Service.ready(mut s: Service, from: str, kind: str, now: u64) -> Turn
+    needs { Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
 {
     s.look(now, false)
     s.list(now, LIST_LASTS)
-    let why = s.governor.may_start(s.jobs, kind, now)
+    let why = s.governor.may_start(s.jobs, from, plain(kind), now)
     Turn { start: why.is_none(), reason: why ?? "" }
 }

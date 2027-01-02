@@ -6,6 +6,7 @@ const PATIENCE: u64 = 2_000
 const FROM_HOST: std.sys.Token = std.sys.Token { raw: 2 }
 const FROM_SANDBOX: std.sys.Token = std.sys.Token { raw: 3 }
 const FIRST_CALLER: u64 = 16
+const UNKNOWN: str = "unknown"
 
 /// Which socket a request came through. Sandboxes can only reach their own, and it tells and does less.
 @derive(Copy, Eq)
@@ -14,6 +15,7 @@ pub enum Side { Host, Sandbox }
 /// Someone connected who still has to finish a request or take the answer.
 linear struct Caller {
     side: Side
+    from: str
     fd: std.os.Fd
     token: std.sys.Token
     until: u64
@@ -68,7 +70,7 @@ fn Desk.rest(d: Desk, now: u64) -> Option<u64> {
 /// Lets in one new caller from each side and attends to one of those already there, so that the
 /// service looks at memory again after each answer.
 fn Desk.serve(mut d: Desk, mut s: Service, events: [std.sys.PollEvent], now: u64)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio }
+    needs { Signals, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
 {
     for e in events {
         let .Some(i) = d.place_of(e.token) else { continue }
@@ -91,7 +93,7 @@ priv fn Desk.place_of(d: Desk, token: std.sys.Token) -> Option<u64> {
 }
 
 /// Lets one caller in. When its side is full, the one that has been there longest has to go.
-priv fn Desk.welcome(mut d: Desk, side: Side, now: u64) needs { std.sys.Net, std.sys.Poll } {
+priv fn Desk.welcome(mut d: Desk, side: Side, now: u64) needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix } {
     let oldest: Option<u64> = .None
     let there: u64 = 0
     for i in 0..d.callers.len() {
@@ -110,7 +112,7 @@ priv fn Desk.welcome(mut d: Desk, side: Side, now: u64) needs { std.sys.Net, std
 }
 
 priv fn meet(mut poller: std.sys.Poller, listener: std.os.Fd, side: Side, token: std.sys.Token, until: u64) -> Caller from {}
-    needs { std.sys.Net, std.sys.Poll }
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
     fails { std.sys.IoError }
 {
     let fd: std.os.Fd = std.sys.Net.accept_nonblocking(listener)?
@@ -118,7 +120,21 @@ priv fn meet(mut poller: std.sys.Poller, listener: std.os.Fd, side: Side, token:
         std.sys.Net.close_quiet(move fd)
         fail e
     } }
-    Caller { side, fd: move fd, token, until, heard: std.bytes.Bytes.new(), answer: std.bytes.Bytes.new() }
+    let from = if side == .Host { "" } else { sandbox_at(fd) }
+    Caller { side, from, fd: move fd, token, until, heard: std.bytes.Bytes.new(), answer: std.bytes.Bytes.new() }
+}
+
+/// The group of the sandbox at the other end, which the kernel knows and the caller can't choose.
+/// Callers that are gone already share one name.
+priv fn sandbox_at(fd: std.os.Fd) -> str needs { std.sys.Fs, std.sys.Unix } {
+    let peer: Option<std.os.UnixPeer> = try std.sys.Unix.peer(fd)
+    let .Some(pid) = peer.and_then({ move p => p.pid() }) else { return UNKNOWN }
+    sandbox_of(text_of("/proc/$pid/cgroup").trim())
+}
+
+fn sandbox_of(group: str) -> str {
+    let .Ok(inside) = try std.text.strip_prefix(group, "0::/$SANDBOXES/") else { return UNKNOWN }
+    "$SANDBOXES/${inside.split("/")[0]}"
 }
 
 priv fn Desk.dismiss(mut d: Desk, i: u64) needs { std.sys.Net, std.sys.Poll } {
@@ -135,14 +151,14 @@ priv fn Caller.hang_up(move c: Caller) needs { std.sys.Net } {
 
 /// Takes what a caller sent, or sends more of its answer, and says whether it is done.
 priv fn Caller.go_on(mut c: Caller, mut s: Service, mut poller: std.sys.Poller, now: u64) -> bool
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio }
+    needs { Signals, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio }
     fails { std.sys.IoError }
 {
     if c.answer.len() == 0 {
         if std.sys.Net.recv_upto(c.fd, mut c.heard, MOST_REQUEST)? == 0 || c.heard.len() > MOST_REQUEST { return true }
         if c.heard.byte(c.heard.len() - 1) != 10 { return false }
         let line = std.text.from_utf8_lossy(c.heard.view_of()).trim().clone()
-        c.answer.push_str("${s.answer(line, c.side, now)}\n")
+        c.answer.push_str("${s.answer(line, c.side, c.from, now)}\n")
         c.until = now + PATIENCE
     }
     c.sent += std.sys.Net.send_from(c.fd, c.answer, c.sent)?

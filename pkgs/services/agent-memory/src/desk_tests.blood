@@ -49,7 +49,7 @@ test "silent callers on both sockets hold up neither a closing nor an answer" {
         }
         let asking = ask_at(r.host, "{\"what\":\"ready\"}\n")?
         defer std.sys.Net.close_quiet(move asking)
-        provide { std.sys.MemFs, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
+        provide { std.sys.MemFs, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
             let s = started(true)?
             let got = std.bytes.Bytes.new()
             let events: Vec<std.sys.PollEvent> = []
@@ -74,7 +74,7 @@ test "silent callers on both sockets hold up neither a closing nor an answer" {
 
 /// Attends to everyone at a desk until nobody moves any more.
 priv fn settle(mut desk: Desk, mut s: Service, now: u64)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio }
+    needs { Signals, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
     fails { std.sys.IoError }
 {
     let events: Vec<std.sys.PollEvent> = []
@@ -90,7 +90,7 @@ test "a crowd on one socket only pushes out its own" {
         defer r.close()
         let crowd: Vec<std.os.Fd> = Vec.new_linear()
         defer for fd in move crowd { std.sys.Net.close_quiet(move fd) }
-        provide { std.sys.MemFs, std.sys.Stdio.Null, kit.Scripted([]) } {
+        provide { std.sys.MemFs, std.sys.Stdio.Null } { provide { Killer([], [], 0) } {
             let s = started(true)?
             crowd.push(ask_at(r.host, "")?)
             for _batch in 0..5u64 {
@@ -102,7 +102,30 @@ test "a crowd on one socket only pushes out its own" {
             assert r.desk.rest(500) == .Some(PATIENCE - 500)
             r.desk.serve(mut s, [], PATIENCE)
             assert r.desk.callers.is_empty() && r.desk.rest(PATIENCE).is_none()
-        }
+        } }
+    }
+}
+
+test "a caller is known by the sandbox the kernel finds it in" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live, std.sys.SystemProcess } {
+        let r = rig()?
+        defer r.close()
+        let own = std.sys.Process.pid()
+        let callers: Vec<std.os.Fd> = Vec.new_linear()
+        defer for fd in move callers { std.sys.Net.close_quiet(move fd) }
+        provide { std.sys.MemFs, std.sys.Stdio.Null } { provide { Killer([], [], 0) } {
+            let s = started(true)?
+            for name in ["aa", "bb"] {
+                put("/proc/$own/cgroup", "0::/$SANDBOXES/docker-$name.scope/inner\n")?
+                callers.push(ask_at(r.sandbox, "{\"what\":\"ready\",\"kind\":\"game\"}\n")?)
+                settle(mut r.desk, mut s, 0)?
+            }
+            put("/proc/$own/cgroup", "0::/user.slice\n")?
+            callers.push(ask_at(r.sandbox, "{\"what\":\"ready\"}\n")?)
+            callers.push(ask_at(r.host, "{\"what\":\"ready\"}\n")?)
+            settle(mut r.desk, mut s, 0)?
+            assert listed([start.from.clone() for start in s.governor.starts]) == "$SANDBOXES/docker-aa.scope, , unknown"
+        } }
     }
 }
 
@@ -114,7 +137,7 @@ test "a long answer waits for a slow reader without holding up anyone" {
         defer std.sys.Net.close_quiet(move slow)
         let quick = ask_at(r.host, "{\"what\":\"limit\"}\n")?
         defer std.sys.Net.close_quiet(move quick)
-        provide { std.sys.MemFs, std.sys.Stdio.Null, kit.Scripted([]) } {
+        provide { std.sys.MemFs, std.sys.Stdio.Null } { provide { Killer([], [], 0) } {
             let s = started(true)?
             let long = ""
             for _i in 0..400u64 { long = "${long}0123456789" }
@@ -136,7 +159,7 @@ test "a long answer waits for a slow reader without holding up anyone" {
             assert got.len() > 800_000
             let answer = std.json.decode<Answer>(std.text.from_utf8_lossy(got.view_of()))?
             assert answer.events is .Some(events) && events.len() == 200
-        }
+        } }
     }
 }
 

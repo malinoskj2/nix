@@ -3,9 +3,9 @@ namespace memory
 const WINDOW: u64 = 2_000
 const WINDOW_STALL: u64 = 50_000
 
-/// One recorded look: memory as the service reads it and the jobs at that moment.
+/// One recorded look: memory as the service reads it, and the jobs and sandboxes at that moment.
 @derive(std.Json)
-struct Record { at: u64, places: Vec<Place>, jobs: Vec<Job> = [] }
+struct Record { at: u64, places: Vec<Place>, jobs: Vec<Job> = [], sandboxes: Vec<Sandbox> = [] }
 
 /// A job the rules would have closed, or a raise of the number of jobs.
 @derive(std.Json)
@@ -47,12 +47,14 @@ fn replay(path: str, full: u64) -> Findings needs { std.sys.Fs } fails { kit.Fai
             .Raised => found.add(now.at, "room", g.allowance(), g.allowed, .None),
             .Close(short) => {
                 found.lists += 1
-                if g.pick(now.jobs, short.place.name, now.at) is .Some(job) {
+                let sandboxes = if now.sandboxes.is_empty() { sandboxes_of(now.jobs) } else { now.sandboxes.clone() }
+                let choice = g.pick(now.jobs, sandboxes, short.place.name, now.at)
+                if choice is .Close(job) {
                     g.phantoms.push(job.clone())
                     found.add(now.at, "would-close", "${job.title()}: ${short.words()}", g.allowed, .Some(job.clone()))
                 } else if complained_at.is_none() || now.at - (complained_at ?? 0) >= QUIET {
                     complained_at = .Some(now.at)
-                    found.add(now.at, "nothing-to-close", short.words(), g.allowed, .None)
+                    found.add(now.at, "nothing-to-close", "${short.words()}, ${choice.why_none(short.place.name)}", g.allowed, .None)
                 }
             },
         }

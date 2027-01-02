@@ -39,7 +39,7 @@ pub enum Args {
         @cli.Command(help: "Print the answer as JSON")
         json: bool
     }
-    @cli.Command(help: "Run a command as a job that is costly to lose, so it is closed last")
+    @cli.Command(help: "Run a command as a job that is costly to lose, so it is closed after the other jobs of its sandbox")
     Keep {
         @cli.Command(positional: true, trailing_var_arg: true, allow_hyphen_values: true, value_name: "COMMAND", help: "The command and its arguments, after --")
         command: Vec<str>
@@ -62,7 +62,7 @@ pub enum Args {
     }
     @cli.Command(help: "Run recorded memory readings through the rules and print what they would do")
     Replay {
-        @cli.Command(positional: true, value_name: "FILE", help: "One JSON reading per line: at (milliseconds), places (name, free, stalled) and jobs")
+        @cli.Command(positional: true, value_name: "FILE", help: "One JSON reading per line: at (milliseconds), places (name, free, stalled), jobs and sandboxes")
         file: str
         @cli.Command(value_name: "JOBS", default: "16", help: "From this number on, the number of jobs stops counting again after memory ran out, from 1 to 64")
         jobs: u64
@@ -74,11 +74,11 @@ pub enum Args {
 pub fn main() -> u8
     needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
 {
-    provide { MemoryLock, std.sys.ProcSys } { kit.run<Args>(TOOL) { args => try run(args) } }
+    provide { MemoryLock, PidFd, std.sys.ProcSys } { provide { Descriptors } { kit.run<Args>(TOOL) { args => try run(args) } } }
 }
 
 fn run(args: Args)
-    needs { MemoryLock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    needs { MemoryLock, Signals, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Stdio, std.sys.Unix }
     fails { kit.Failed }
 {
     match args {
@@ -137,7 +137,7 @@ priv fn show_events(since: str, limit: u64, json: bool)
         return
     }
     if events.is_empty() { kit.print("nothing happened\n")? }
-    for event in events { kit.print("${event.at}  ${event.kind}  ${event.message}\n")? }
+    for event in events { kit.print("${event.at}  ${event.kind}  ${plain(event.message)}\n")? }
 }
 
 priv fn show_limit(jobs: Option<u64>, json: bool)

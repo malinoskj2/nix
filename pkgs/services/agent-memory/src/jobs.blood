@@ -14,22 +14,33 @@ pub struct Roster { details: Vec<Details> = [], owners: Vec<(str, Owner)> = [] }
 @derive(Copy)
 struct Build { client: u64, memory: u64 = 0, swap: u64 = 0 }
 
+/// The heavy jobs, and every sandbox with all it holds.
+pub struct Listing { jobs: Vec<Job> = [], sandboxes: Vec<Sandbox> = [] }
+
 /// Lists the jobs that hold at least `heavy`: each session in a worker's sandbox except the one
-/// its agent runs in, and each Nix build started elsewhere.
-fn Roster.list(mut r: Roster, heavy: u64) -> Vec<Job> needs { std.sys.Fs } {
+/// its agent runs in, and each Nix build started elsewhere. What a job holds is what closing it
+/// would free.
+fn Roster.list(mut r: Roster, heavy: u64) -> Listing needs { std.sys.Fs } {
     let now = ticks_now()
     let builds = running_builds()
     let jobs: Vec<Job> = []
+    let sandboxes: Vec<Sandbox> = []
     let details: Vec<Details> = []
     let owners: Vec<(str, Owner)> = []
     for scope in groups_in(SANDBOXES) {
         let group = "$SANDBOXES/$scope"
         let tasks = tasks_in(group)
         let .Some(first) = oldest(tasks) else { continue }
+        let owner = r.owner_of(group, first.pid)
+        let waited_for: u64 = 0
+        for b in builds { if tasks.any({ t => t.pid == b.client }) { waited_for += b.memory } }
+        sandboxes.push(Sandbox { group: group.clone(), name: owner.name.clone(), memory: held_in(group), builds: waited_for })
+        owners.push((group.clone(), owner.clone()))
         let sessions: Vec<u64> = []
         for t in tasks { if t.session != first.session && !sessions.contains(t.session) { sessions.push(t.session) } }
         for id in sessions {
-            let members = [t.clone() for t in tasks if t.session == id]
+            let members = [t.clone() for t in tasks if t.session == id && !is_supervisor(t)]
+            if members.is_empty() { continue }
             let used = usage_of(members)
             let built = Build { client: id }
             builds.retain { b =>
@@ -40,30 +51,36 @@ fn Roster.list(mut r: Roster, heavy: u64) -> Vec<Job> needs { std.sys.Fs } {
             if used.memory + built.memory < heavy { continue }
             let biggest = biggest_of(members)
             let known = r.details_of(biggest)
-            let owner = r.owner_of(group, first.pid)
             let started = (oldest(members) ?? biggest).started
             jobs.push(Job {
                 id
                 started
                 seconds: (now - std.num.min(now, started)) / 100
-                kind: if built.memory > used.memory { "nix build" } else { biggest.name.clone() }
+                kind: if built.memory > used.memory { "nix build" } else { plain(biggest.name) }
                 command: known.command.clone()
                 memory: used.memory + built.memory
                 swap: used.swap + built.swap
                 builds: built.memory
                 costly: known.costly
-                spared: if members.any({ t => is_agent(t) }) { "an agent runs in it" } else { "" }
+                spared: spared_for(members)
                 group: group.clone()
                 owner: owner.clone()
             })
             details.push(known)
-            if !owners.any({ o => o.0 == group }) { owners.push((group.clone(), owner)) }
         }
     }
     for b in builds { if b.memory >= heavy { jobs.push(outside(b, now)) } }
     r.details = details
     r.owners = owners
-    jobs
+    Listing { jobs, sandboxes }
+}
+
+priv fn spared_for(members: [Task]) -> str needs { std.sys.Fs } {
+    for t in members {
+        let note = agent_note(t)
+        if !note.is_empty() { return note }
+    }
+    ""
 }
 
 /// A build whose client isn't a job in a sandbox.
@@ -110,7 +127,7 @@ priv fn Roster.details_of(r: Roster, t: Task) -> Details needs { std.sys.Fs } {
     Details {
         pid: t.pid
         started: t.started
-        command: shortened(command_line(t.pid), COMMAND_LENGTH)
+        command: shortened(plain(command_line(t.pid)), COMMAND_LENGTH)
         costly: variable(variables(t.pid), KEEP) == "1"
     }
 }
@@ -122,16 +139,16 @@ priv fn shortened(text: str, most: u64) -> str {
 /// Names the owner after the folder the sandbox started in: an Orca worktree, a bot or a project.
 priv fn Roster.owner_of(r: Roster, group: str, init: u64) -> Owner needs { std.sys.Fs } {
     for o in r.owners { if o.0 == group { return o.1.clone() } }
-    let folder = std.sys.Fs.read_link("/proc/$init/cwd") ?? ""
+    let folder = plain(std.sys.Fs.read_link("/proc/$init/cwd") ?? "")
     let env = variables(init)
-    let sandbox = variable(env, "AGENT_SANDBOX_INSTANCE")
+    let sandbox = plain(variable(env, "AGENT_SANDBOX_INSTANCE"))
     let name = worker_name(folder)
     Owner {
         name: if !name.is_empty() { name } else if !sandbox.is_empty() { sandbox.clone() } else { "an unnamed sandbox" }
         folder
         sandbox
-        session: variable(env, "ORCA_AGENT_SESSION_ID")
-        terminal: variable(env, "ORCA_TERMINAL_HANDLE")
+        session: plain(variable(env, "ORCA_AGENT_SESSION_ID"))
+        terminal: plain(variable(env, "ORCA_TERMINAL_HANDLE"))
     }
 }
 
@@ -146,7 +163,7 @@ fn worker_name(folder: str) -> str {
 
 /// The builds the Nix daemon runs, by client. Each client has its own worker process below the
 /// daemon, named after the client's number, and its builders are that worker's descendants.
-priv fn running_builds() -> Vec<Build> needs { std.sys.Fs } {
+fn running_builds() -> Vec<Build> needs { std.sys.Fs } {
     let builds: Vec<Build> = []
     let tasks = tasks_in(BUILDS)
     let .Some(daemon) = oldest(tasks) else { return builds }

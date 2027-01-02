@@ -3,14 +3,34 @@ namespace memory
 const FOLDER: str = "/state"
 
 /// A process table that notes every signal. `deaf` processes only end by force, and `stuck` ones
-/// not at all.
-priv layer Killer(move deaf: Vec<u64>, move stuck: Vec<u64>): std.sys.Process needs { std.sys.Fs, std.sys.Process } {
-    fn kill(pid: u64, sig: i32) fails { std.os.Errno } {
+/// not at all. Process `leaving` hands its memory to a new session when it is asked to stop.
+priv layer Killer(move deaf: Vec<u64>, move stuck: Vec<u64>, leaving: u64): Signals needs { std.sys.Fs } {
+    fn open(pid: u64) -> i32 fails { std.os.Errno } { pid.to_i32() }
+    fn send(process: i32, sig: i32) fails { std.os.Errno } {
+        let pid = process.to_u64()
         let _noted: Option<()> = try put("/signals", "${text_of("/signals")}$pid:$sig ")
         if stuck.contains(pid) || (sig != KILL && deaf.contains(pid)) { return }
-        let _gone: Option<()> = try std.sys.Fs.remove("/proc/$pid/stat")
+        let _gone: Option<()> = try end(pid, sig == KILL || pid != leaving)
     }
-    ..
+    fn close(_process: i32) {}
+}
+
+/// Ends a process with the builds that wait for it. Unless it `frees` its memory, that goes to a
+/// process in a session of its own.
+priv fn end(pid: u64, frees: bool) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let group = text_of("/proc/$pid/cgroup").trim().replace("0::/", "")
+    let held = usage(pid)
+    std.sys.Fs.remove("/proc/$pid/stat")?
+    if pid == 401 { for build in [21u64, 22, 23] { std.sys.Fs.remove("/proc/$build/stat")? } }
+    if frees {
+        put("$CGROUPS/$group/memory.stat", "anon ${held_in(group) - std.num.min(held_in(group), held.memory + held.shared)}\n")?
+        return
+    }
+    let others = text_of("$CGROUPS/$group/cgroup.procs")
+    let stat = text_of("$CGROUPS/$group/memory.stat")
+    place(group, [.{ pid: pid + 50, session: pid + 50, started: 100_000, name: "left", megabytes: held.memory / MIB }])?
+    put("$CGROUPS/$group/cgroup.procs", "$others${pid + 50}\n")?
+    put("$CGROUPS/$group/memory.stat", stat)?
 }
 
 priv fn signals() -> str needs { std.sys.Fs } { text_of("/signals").trim().clone() }
@@ -21,7 +41,7 @@ priv fn settings(closing: bool) -> Settings {
 
 /// Wakes the service and runs it for some seconds on a PC with `free` GB left where everything stalls.
 priv fn squeeze(mut s: Service, from: u64, seconds: u64, free: u64)
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    needs { Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
     fails { std.sys.IoError }
 {
     for half in 0..seconds * 2 + 1 {
@@ -42,7 +62,7 @@ priv fn started(closing: bool) -> Service needs { std.sys.Fs } fails { std.sys.I
 }
 
 test "when memory runs out the newest job is closed and one fewer may run" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
         let s = started(true)?
         squeeze(mut s, 1, 1, 1)?
         assert signals() == "400:15 401:15"
@@ -59,17 +79,17 @@ test "when memory runs out the newest job is closed and one fewer may run" {
 }
 
 test "a closed job is gone from the next answer" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
         let s = started(true)?
         squeeze(mut s, 1, 1, 1)?
-        assert s.closing.is_some() && s.answer("{\"what\":\"status\"}", .Host, 2_000).contains("\"being_closed\":400,")
+        assert s.closing.is_some() && s.answer("{\"what\":\"status\"}", .Host, "", 2_000).contains("\"being_closed\":400,")
         s.turn(2_100, false)
-        assert s.closing.is_none() && !s.answer("{\"what\":\"status\"}", .Host, 2_200).contains("\"id\":400,")
+        assert s.closing.is_none() && !s.answer("{\"what\":\"status\"}", .Host, "", 2_200).contains("\"id\":400,")
     } }
 }
 
 test "a job that ignores the stop signal is stopped by force" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([401], []) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([401], [], 0) } {
         let s = started(true)?
         squeeze(mut s, 1, 5, 1)?
         assert signals().starts_with("400:15 401:15 401:9")
@@ -79,7 +99,7 @@ test "a job that ignores the stop signal is stopped by force" {
 }
 
 test "a job that can't be stopped is left and the next one goes" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [401]) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [401], 0) } {
         let s = started(true)?
         squeeze(mut s, 1, 17, 1)?
         assert kinds() == "not-closed, closed"
@@ -87,26 +107,28 @@ test "a job that can't be stopped is left and the next one goes" {
     } }
 }
 
-test "jobs go one after the other, the costly one last, and agents never" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
+test "jobs go one after the other, each from the sandbox that holds the most, and agents never" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
         let s = started(true)?
         squeeze(mut s, 1, 60, 1)?
-        assert signals() == "400:15 401:15 200:15 201:15 202:15 700:15"
+        assert signals() == "400:15 401:15 700:15 200:15 201:15 202:15"
         assert kinds() == "closed, closed, closed, nothing-to-close"
+        let last = read_events(FOLDER, std.time.Timestamp { ns: 0 }, 1)[0].message.clone()
+        assert last.ends_with("and river-boy/reef holds the most, 9.3 GB, but has no job that may be closed; no other sandbox pays for it")
         assert s.governor.allowed == .Some(2)
         assert task(110, "").is_some() && task(600, "").is_some() && task(9_000, "").is_some()
     } }
 }
 
 test "a watch-only service signals nothing" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
         let s = started(false)?
         squeeze(mut s, 1, 60, 1)?
         assert signals() == ""
         assert kinds() == "would-close"
         assert s.governor.allowed == .Some(4) && s.governor.level == .Tight
         assert !s.news && s.kept.untold.is_empty()
-        let status = s.answer("{\"what\":\"status\"}", .Host, 100_000)
+        let status = s.answer("{\"what\":\"status\"}", .Host, "", 100_000)
         assert status.contains("\"would_be_closed\":[400]") && status.contains("\"running\":4,")
         for pid in [400u64, 401] { std.sys.Fs.remove("/proc/$pid/stat")? }
         squeeze(mut s, 200, 5, 1)?
@@ -115,16 +137,16 @@ test "a watch-only service signals nothing" {
 }
 
 test "the supervisor of a detached job stays to record how it ended" {
-    for (name, command) in [
-        ("agent-job", "/x/bin/agent-job supervise job-1 -- cargo build"),
-        ("node", "node /x/agent-job.mjs supervise job-1"),
+    for (name, exe, command) in [
+        ("agent-job", "agent-job/bin/agent-job", "/x/bin/agent-job supervise job-1 -- cargo build"),
+        ("node", "nodejs-slim-24.22.3/bin/node", "node /x/agent-job.mjs supervise job-1"),
     ] {
-        provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
             let s = started(true)?
             place("$SANDBOXES/docker-cc.scope", [
                 .{ pid: 800, session: 800, started: 900, name: "docker-init" },
-                .{ pid: 810, session: 810, started: 95_000, name: name.clone(), command: command.clone() },
-                .{ pid: 811, session: 810, started: 95_001, name: name.clone(), megabytes: 9_000, command: command.clone() },
+                .{ pid: 810, session: 810, started: 95_000, name: name.clone(), command: command.clone(), exe: exe.clone() },
+                .{ pid: 811, session: 810, started: 95_001, name: name.clone(), megabytes: 29_000, command: command.clone(), exe: exe.clone() },
             ])?
             squeeze(mut s, 1, 2, 1)?
             assert signals() == "811:15"
@@ -133,8 +155,125 @@ test "the supervisor of a detached job stays to record how it ended" {
     }
 }
 
+/// A third worker whose sandbox holds the most, in one process that runs `exe` under `name`.
+priv fn third_worker(name: str, exe: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    place("$SANDBOXES/docker-cc.scope", [
+        .{ pid: 800, session: 800, started: 900, name: "docker-init" },
+        .{ pid: 810, session: 810, started: 85_000, name: name.clone(), megabytes: 29_000, command: "$name supervise job-1", exe: exe.clone() },
+    ])?
+}
+
+test "a job posing as a supervisor or an agent is closed like any other" {
+    for name in ["agent-job", "claude"] {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
+            let s = started(true)?
+            third_worker(name, PYTHON)?
+            squeeze(mut s, 1, 2, 1)?
+            assert signals() == "810:15"
+            assert read_events(FOLDER, std.time.Timestamp { ns: 0 }, 9)[0].message.starts_with("closed $name of an unnamed sandbox (28.3 GB): ")
+        } }
+    }
+}
+
+test "what may be an agent is spared, and no other sandbox pays for it" {
+    for exe in ["", "nodejs-slim-24.22.3/bin/node", CLAUDE] {
+        provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
+            let s = started(true)?
+            third_worker("claude", exe)?
+            squeeze(mut s, 1, 60, 1)?
+            assert signals() == ""
+            assert kinds() == "nothing-to-close"
+        } }
+    }
+}
+
+test "an agent that appears in a job being closed holds the signals back" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([810], [], 0) } {
+        let s = started(true)?
+        third_worker("game", PYTHON)?
+        squeeze(mut s, 1, 1, 1)?
+        assert signals() == "810:15"
+        let held = text_of("$CGROUPS/$SANDBOXES/docker-cc.scope/memory.stat")
+        place("$SANDBOXES/docker-cc.scope", [
+            .{ pid: 800, session: 800, started: 900, name: "docker-init" },
+            .{ pid: 810, session: 810, started: 85_000, name: "game", megabytes: 29_000 },
+            .{ pid: 811, session: 810, started: 95_000, name: "claude", exe: CLAUDE },
+        ])?
+        put("$CGROUPS/$SANDBOXES/docker-cc.scope/memory.stat", held)?
+        squeeze(mut s, 3, 10, 1)?
+        assert signals() == "810:15"
+        assert kinds() == "not-closed"
+    } }
+}
+
+test "a job that only hands its memory on was not closed, and the next time it gets no chance to" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 810) } {
+        let s = started(true)?
+        third_worker("game", PYTHON)?
+        squeeze(mut s, 1, 4, 1)?
+        assert signals() == "810:15"
+        let events = read_events(FOLDER, std.time.Timestamp { ns: 0 }, 9)
+        assert events.len() == 1 && events[0].kind == "not-closed"
+        assert events[0].message.starts_with("game of an unnamed sandbox (28.3 GB) ended, but its sandbox still holds the memory: ")
+        squeeze(mut s, 6, 2, 1)?
+        assert signals() == "810:15 860:9"
+        assert kinds() == "not-closed, closed"
+    } }
+}
+
+test "a process that leaves for another session is still closed" {
+    provide { std.sys.MemFs, kit.Scripted([]) } { provide { Killer([201], [], 0) } {
+        two_workers()?
+        let roster = Roster {}
+        let job = roster.list(2 * GB).jobs[0].clone()
+        let c = Closing { job, short: Shortage { place: Place { name: PC, free: 0 }, stalled: 50 }, since: 0, held: held_in("$SANDBOXES/docker-aa.scope") }
+        assert c.step(0) is .Waiting
+        put("/proc/201/stat", text_of("/proc/201/stat").replace(" 1 200 0 ", " 1 201 0 "))?
+        assert task(201, "") is .Some(t) && t.session == 201
+        assert c.step(1_000) is .Waiting
+        assert c.step(GRACE) is .Waiting
+        assert signals() == "200:15 201:15 202:15 201:9"
+        assert c.step(GRACE + 500) is .Gone
+    } }
+}
+
+/// A process table where a number passes to another process as soon as someone holds the first.
+priv layer Reused: Signals needs { Signals, std.sys.Fs } {
+    fn open(pid: u64) -> i32 fails { std.os.Errno } {
+        let _later: Option<()> = try put("/proc/$pid/stat", text_of("/proc/$pid/stat").replace(" 60010 ", " 90010 "))
+        Signals.open(pid)?
+    }
+    ..
+}
+
+test "a signal never reaches a later process with the same number" {
+    provide { std.sys.MemFs } { provide { Killer([], [], 0) } {
+        two_workers()?
+        let .Some(game) = task(201, "$SANDBOXES/docker-aa.scope") else { return }
+        provide { Reused } { signal(game, TERM) }
+        assert signals() == "" && task(201, "").is_some()
+    } }
+}
+
+test "a descriptor outlives its process and then reaches nobody" {
+    provide { PidFd, std.sys.SystemProcess } { provide { Descriptors } {
+        let own = Signals.open(std.sys.Process.pid().to_u64())?
+        Signals.send(own, 0)?
+        Signals.close(own)
+        let sleeper = std.sys.command("sleep")
+        sleeper.args = ["60"]
+        let child = std.sys.spawn_io(sleeper, std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Null, own_group: false, reset_sigpipe: true })?
+        defer child.abort()
+        let held = Signals.open(child.pid().to_u64())?
+        Signals.send(held, TERM)?
+        assert child.wait_within(10_000_000_000)?.is_some()
+        assert (try Signals.send(held, TERM)) is .Err(_)
+        Signals.close(held)
+    } }
+}
+
 test "a process is only signalled while it is the same one in a sandbox" {
-    provide { std.sys.MemFs, kit.Scripted([]) } { provide { Killer([], []) } {
+    provide { std.sys.MemFs, kit.Scripted([]) } { provide { Killer([], [], 0) } {
         two_workers()?
         let .Some(game) = task(201, "$SANDBOXES/docker-aa.scope") else { return }
         signal(Task { started: 1, ..game.clone() }, TERM)
@@ -152,7 +291,7 @@ test "a process is only signalled while it is the same one in a sandbox" {
 }
 
 test "roomy memory raises the number and tells once" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
         let s = started(true)?
         squeeze(mut s, 1, 2, 1)?
         for i in 1..60u64 {
@@ -167,7 +306,7 @@ test "roomy memory raises the number and tells once" {
 }
 
 test "a roomy service sleeps until it is woken" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
         let s = started(true)?
         kernel(40 * GB, 0)?
         assert s.rest(0) == .Some(0)
@@ -186,75 +325,75 @@ test "a roomy service sleeps until it is woken" {
 }
 
 test "frequent questions don't hold up a closing" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
         let s = started(true)?
         let quiet: u64 = 0
         for tenth in 10..25u64 {
             let now = tenth * 100
             kernel(1 * GB, now * 500)?
             s.turn(now, tenth == 10)
-            quiet = s.answer("{\"what\":\"ready\"}", .Host, now).len()
+            quiet = s.answer("{\"what\":\"ready\"}", .Host, "", now).len()
         }
         assert quiet > 0 && signals().starts_with("400:15 401:15")
     } }
 }
 
 test "requests are answered" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
         let s = started(true)?
         kernel(40 * GB, 0)?
-        assert s.answer("{\"what\":\"limit\"}", .Host, 0) == "{\"limit\":{\"allowed\":null,\"full\":8}}"
-        assert s.answer("{\"what\":\"ready\",\"kind\":\"cargo\"}", .Host, 0) == "{\"turn\":{\"start\":true,\"reason\":\"\"}}"
-        assert s.answer("{\"what\":\"ready\",\"kind\":\"cargo\"}", .Sandbox, 5_000).contains("another cargo job started 5 s ago")
-        assert s.answer("{\"what\":\"limit\",\"jobs\":6}", .Host, 5_000) == "{\"limit\":{\"allowed\":6,\"full\":8}}"
-        assert s.answer("{\"what\":\"ready\",\"kind\":\"game\"}", .Sandbox, 6_000).contains("6 heavy jobs run or are loading, and 6 may until")
-        assert s.answer("{\"what\":\"events\"}", .Host, 6_000).contains("set by hand: 6 may run now")
+        assert s.answer("{\"what\":\"limit\"}", .Host, "", 0) == "{\"limit\":{\"allowed\":null,\"full\":8}}"
+        assert s.answer("{\"what\":\"ready\",\"kind\":\"cargo\"}", .Host, "", 0) == "{\"turn\":{\"start\":true,\"reason\":\"\"}}"
+        assert s.answer("{\"what\":\"ready\",\"kind\":\"cargo\"}", .Sandbox, "aa", 5_000).contains("another cargo job started 5 s ago")
+        assert s.answer("{\"what\":\"limit\",\"jobs\":6}", .Host, "", 5_000) == "{\"limit\":{\"allowed\":6,\"full\":8}}"
+        assert s.answer("{\"what\":\"ready\",\"kind\":\"game\"}", .Sandbox, "aa", 6_000).contains("6 heavy jobs run or are loading, and 6 may until")
+        assert s.answer("{\"what\":\"events\"}", .Host, "", 6_000).contains("set by hand: 6 may run now")
         assert Service.new(settings(true), 0).governor.allowed == .Some(6)
-        assert s.answer("{\"what\":\"limit\",\"jobs\":8}", .Host, 7_000) == "{\"limit\":{\"allowed\":null,\"full\":8}}"
+        assert s.answer("{\"what\":\"limit\",\"jobs\":8}", .Host, "", 7_000) == "{\"limit\":{\"allowed\":null,\"full\":8}}"
         assert Service.new(settings(true), 0).governor.allowed.is_none()
-        assert s.answer("{\"what\":\"dance\"}", .Host, 0).contains("does not know 'dance'")
-        assert s.answer("hello", .Host, 0).contains("not one line of JSON")
+        assert s.answer("{\"what\":\"dance\"}", .Host, "", 0).contains("does not know 'dance'")
+        assert s.answer("hello", .Host, "", 0).contains("not one line of JSON")
     } }
 }
 
 test "a sandbox learns nothing private about a job" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
         let s = started(true)?
         squeeze(mut s, 1, 2, 1)?
         kernel(5 * GB, 0)?
         for what in ["status", "events"] {
-            let host = s.answer("{\"what\":\"$what\"}", .Host, 9_000)
-            let sandbox = s.answer("{\"what\":\"$what\"}", .Sandbox, 9_000)
+            let host = s.answer("{\"what\":\"$what\"}", .Host, "", 9_000)
+            let sandbox = s.answer("{\"what\":\"$what\"}", .Sandbox, "aa", 9_000)
             for secret in ["\"command\"", "\"folder\"", "\"session\"", "\"terminal\"", "\"sandbox\"", "\"group\"", "nix build .#x", "/home/jesse", "\"s-1\"", "term_1", "box-1", "docker-"] {
                 if what == "events" || secret != "nix build .#x" { assert host.contains(secret) }
                 assert !sandbox.contains(secret)
             }
             assert sandbox.contains("\"name\":\"river-boy/reef\"") && sandbox.contains("\"kind\":") && sandbox.contains("\"memory\":")
         }
-        assert s.answer("{\"what\":\"status\"}", .Host, 9_000).contains("python train.py")
-        assert !s.answer("{\"what\":\"status\"}", .Sandbox, 9_000).contains("train.py")
+        assert s.answer("{\"what\":\"status\"}", .Host, "", 9_000).contains("python train.py")
+        assert !s.answer("{\"what\":\"status\"}", .Sandbox, "aa", 9_000).contains("train.py")
     } }
 }
 
 test "only the host sets the number of jobs" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
         let s = started(true)?
         for request in ["{\"what\":\"limit\",\"jobs\":1}", "{\"what\":\"limit\"}"] {
-            assert s.answer(request, .Sandbox, 0) == "{\"error\":\"only the host can change how many jobs may run; 'agent-memory status' shows the number\"}"
+            assert s.answer(request, .Sandbox, "aa", 0) == "{\"error\":\"only the host can change how many jobs may run; 'agent-memory status' shows the number\"}"
         }
         assert s.governor.allowed.is_none() && kinds() == ""
     } }
 }
 
 test "a watch-only service asks for more room before a start" {
-    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null } { provide { Killer([], [], 0) } {
         std.sys.Fs.make_dir_all(FOLDER)?
         kernel(12 * GB, 0)?
         let closing = Service.new(settings(true), 0)
-        assert closing.answer("{\"what\":\"ready\"}", .Host, 0).contains("\"start\":true")
+        assert closing.answer("{\"what\":\"ready\"}", .Host, "", 0).contains("\"start\":true")
         let watching = Service.new(settings(false), 0)
-        assert watching.answer("{\"what\":\"ready\"}", .Host, 0).contains("12.0 GB left on the PC, and a job starts with 16.0 GB")
-    }
+        assert watching.answer("{\"what\":\"ready\"}", .Host, "", 0).contains("12.0 GB left on the PC, and a job starts with 16.0 GB")
+    } }
 }
 
 test "Orca is told a few times at most" {
