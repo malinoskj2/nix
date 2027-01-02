@@ -47,6 +47,7 @@ run() {
           for name in token broker elsewhere app-env/app/old/GONE; do echo "$generation" >"/run/secrets.d/$generation/$name"; done
         done
         ln -s /run/secrets.d/2 /run/secrets
+        echo x >/run/secrets.d/age-keys.txt
         echo x >/run/secrets-agents/token
         echo x >/run/secrets-agents/.hidden
       fi
@@ -74,6 +75,11 @@ compare() {
     head -n 20 out/*/stderr >&2
     exit 1
   }
+  # Only a store that stays deployed keeps what was there before.
+  if [[ $name != 'check: '* || $(grep ^exit out/blood/log) == 'exit 1' ]] && grep 'secrets.d/age-keys' out/*/log >&2; then
+    printf 'FAIL %s: a copy of the host key was left behind\n' "$name" >&2
+    exit 1
+  fi
   printf 'ok %s (%s)\n' "$name" "$(grep ^exit out/blood/log)"
 }
 

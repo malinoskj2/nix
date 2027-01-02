@@ -14,6 +14,8 @@ let
   withdrawLib = ''
     manifest=${manifest}
     file=${lib.escapeShellArg file}
+    # sops-install-secrets puts a plain copy of the host key here and never deletes it.
+    key_copy=/run/secrets.d/age-keys.txt
 
     # Deletes the named secrets from every sops-nix generation and stops their consumers.
     withdraw() {
@@ -65,6 +67,7 @@ let
       [[ -s $file ]] || problem="no encrypted file at $file"
       if [[ -n $problem ]]; then
         echo "secrets: $problem; every secret is withdrawn and its consumers stopped" >&2
+        rm -f -- "$key_copy"
         mapfile -t names < <(store_names)
         withdraw "''${names[@]}"
         withdraw_app_env
@@ -111,7 +114,7 @@ let
         withdraw "''${missing[@]}"
       fi
       dir=$(mktemp -d /run/secrets-manifest.XXXXXX)
-      trap 'rm -rf "$dir"' EXIT
+      trap 'rm -rf "$dir" "$key_copy"' EXIT
       jq --arg file "$file" --argjson present "$present" --argjson entries "$entries" \
         '.secrets |= map(select(.sopsFile != $file or (.key as $k | $present | index($k)))) + $entries' \
         "$manifest" >"$dir/manifest.json"
@@ -119,7 +122,7 @@ let
       current=$(readlink -f /run/secrets)
       # Earlier generations would keep variables removed since.
       for generation in /run/secrets.d/*; do
-        [[ $generation == "$current" ]] || rm -rf -- "$generation/app-env"
+        [[ $generation == "$current" || $generation == "$key_copy" ]] || rm -rf -- "$generation/app-env"
       done
       # sops-install-secrets makes parent directories root:keys 0751, which the owner can't list.
       if [[ -d $current/app-env ]]; then

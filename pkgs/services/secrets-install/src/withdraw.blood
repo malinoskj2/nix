@@ -1,6 +1,8 @@
 namespace deploy
 
 const GENERATIONS: str = "/run/secrets.d"
+/// Where sops-install-secrets puts a plain copy of the host key, which it never deletes.
+const KEY_COPY: str = "/run/secrets.d/age-keys.txt"
 
 @derive(std.Json)
 @std.Json(rename_all: "camelCase")
@@ -31,6 +33,9 @@ fn withdraw(secrets: [Secret]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdi
     remove("-f", files)?
 }
 
+/// Deletes the copy of the host key, which would outlive locking the store.
+fn forget_key() needs { std.sys.Process } fails { kit.Failed } { remove("-f", [KEY_COPY])? }
+
 /// Deletes the app env variables of every generation but `kept`.
 fn withdraw_app_env(kept: Option<str>) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
     let folders: Vec<str> = []
@@ -47,7 +52,7 @@ fn empty_mirror(dir: str) needs { std.sys.Fs, std.sys.Process } fails { kit.Fail
 
 fn generations() -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {
     if !(std.sys.Fs.exists(GENERATIONS) ?? true) { return [] }
-    ["$GENERATIONS/$name" for name in names_in(GENERATIONS)? if !name.starts_with(".")]
+    ["$GENERATIONS/$name" for name in names_in(GENERATIONS)? if "$GENERATIONS/$name" != KEY_COPY && !name.starts_with(".")]
 }
 
 priv fn names_in(dir: str) -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {

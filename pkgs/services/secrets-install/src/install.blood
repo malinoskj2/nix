@@ -112,7 +112,7 @@ priv fn run_installer(installer: str, manifest: str) needs { std.sys.Fs, std.sys
             stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
         })?.close_exit()?
     }
-    let _ = kit.capture(["rm", "-rf", "--", dir], 30)?
+    let _ = kit.capture(["rm", "-rf", "--", dir, KEY_COPY.clone()], 30)?
     match ended {
         .Ok(.Code(0)) => {},
         .Ok(.Code(code)) => fail kit.Failed { kind: "failed", message: "sops-install-secrets exited with status $code", code },
