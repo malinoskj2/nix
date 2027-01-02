@@ -3,12 +3,14 @@
   betterleaks-push-gate,
   blood-kit,
   broker-client,
+  curl,
   esbuild,
   fetchurl,
   gh,
   git,
   lib,
   nodejs-slim,
+  openssl,
   runCommand,
   safe-git,
   stdenv,
@@ -47,7 +49,7 @@ let
 
   programs = runCommand "agent-github-programs" { nativeBuildInputs = [ esbuild ]; } ''
     cd ${programsSource}
-    ${bundle} broker.ts setup.ts --outdir="$out"
+    ${bundle} broker.ts --outdir="$out"
   '';
 
   # graphql-js and GitHub's published schema, which only the tests load, at the lockfile's versions.
@@ -74,8 +76,6 @@ let
       ]
     );
 
-  unsetNode = "unset NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE NODE_V8_COVERAGE NODE_CHANNEL_FD NODE_CHANNEL_SERIALIZATION_MODE NODE_REDIRECT_WARNINGS";
-
   broker = writeShellApplication {
     name = "agent-github-broker";
     runtimeInputs = [
@@ -83,7 +83,7 @@ let
       git
     ];
     text = ''
-      ${unsetNode} NODE_USE_ENV_PROXY
+      unset NODE_OPTIONS NODE_PATH NODE_COMPILE_CACHE NODE_V8_COVERAGE NODE_CHANNEL_FD NODE_CHANNEL_SERIALIZATION_MODE NODE_REDIRECT_WARNINGS NODE_USE_ENV_PROXY
       export AGENT_GITHUB_BETTERLEAKS_CONFIG=${betterleaks-push-gate.config}
       exec ${lib.getExe nodejs-slim} --jitless --use-openssl-ca ${programs}/broker.mjs "$@"
     '';
@@ -109,12 +109,16 @@ let
     ];
   };
 
-  setup = writeShellApplication {
-    name = "agent-github-setup";
-    text = ''
-      ${unsetNode}
-      exec ${lib.getExe nodejs-slim} --use-openssl-ca ${programs}/setup.mjs "$@"
-    '';
+  setup = blood-kit.buildTool {
+    pname = "agent-github-setup";
+    directory = ./agent-github-setup;
+    description = "Create the bots' GitHub Apps and store their private keys";
+    libraries = [ broker-client ];
+    runtimeInputs = [
+      curl
+      openssl
+    ];
+    runtimeEnv.AGENT_GITHUB_MANIFESTS = ./manifests;
   };
 in
 symlinkJoin {
@@ -128,6 +132,7 @@ symlinkJoin {
     inherit client setup;
     tests.unit = client.tests.unit;
     tests.push-unit = pushClient.tests.unit;
+    tests.setup-unit = setup.tests.unit;
     tests.github =
       runCommand "agent-github-tests"
         {

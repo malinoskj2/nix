@@ -1,0 +1,97 @@
+namespace setup
+
+const TOOL: str = "agent-github-setup"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Create the bots' GitHub Apps and store their private keys. Run it on the host, never in a sandbox.\n\nServes http://127.0.0.1:PORT/ with one button per bot. Each button registers that bot's GitHub App from its manifest. The App's private key goes straight into 'secret add github-app-<bot>-key' and is never written to disk. The App IDs, bot user IDs and installation IDs land in --out, and /nix shows the Nix to paste. A bot whose key is already in 'secret' is skipped unless --rotate is given.\n\n--import adopts an App created by hand on github.com: it checks the App against the bot's manifest with the private key in --key-file, stores that key the same way, and then serves the page to install the App.",
+    after_help: "Exit codes:\n  0 success, 1 failure or an App that doesn't match its manifest, 2 refused command line\n\nExamples:\n  agent-github-setup --owner-id 1234567\n  agent-github-setup --bot kanna --rotate\n  agent-github-setup --owner-id 1234567 --import chad --app-id 42 --key-file chad.pem",
+)
+pub struct Args {
+    @cli.Command(default: "8099", help: "The port on 127.0.0.1")
+    port: u16
+    @cli.Command(value_name: "FILE", help: "Where the IDs are recorded [default: ~/.local/state/agent-github-setup/apps.json]")
+    out: Option<str>
+    @cli.Command(value_name: "NAME", help: "Show only this bot (repeatable) [default: all]")
+    bot: Vec<str>
+    @cli.Command(value_name: "ID", help: "The GitHub user ID that must own every App")
+    owner_id: Option<u64>
+    @cli.Command(help: "Replace keys that are already stored")
+    rotate: bool
+    @cli.Command(value_name: "BOT", help: "Adopt an App you created by hand for this bot, with --app-id and --key-file")
+    import: Option<str>
+    @cli.Command(value_name: "ID", help: "The ID of the App to adopt")
+    app_id: Option<u64>
+    @cli.Command(value_name: "PEM", help: "The file with a private key of the App to adopt")
+    key_file: Option<str>
+}
+
+/// An App the owner made by hand.
+@derive(Eq, Show)
+struct Adoption { bot: str, app_id: u64, key_file: str }
+
+pub fn main() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio }
+{
+    kit.run<Args>(TOOL) { args => try work(args) }
+}
+
+fn work(args: Args)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let adoption = adoption_of(args)?
+    let bots = bots_of(args.bot, adoption)?
+    if args.owner_id is .Some(0) { fail kit.usage("--owner-id must be a positive integer") }
+    if std.sys.Env.var("AGENT_SANDBOX_INSTANCE") is .Some {
+        fail kit.failed("run $TOOL on the host, never in a sandbox: it handles the Apps' private keys")
+    }
+    let manifests = read_manifests()?
+    let out = args.out ?? std.path.join(std.sys.Env.var("HOME") ?? "", ".local/state/$TOOL/apps.json")
+    let record = Record.load(out)?
+    let pem = if adoption is .Some(wanted) { read_key_file(wanted.key_file)? } else { "" }
+    let listener = listen(args.port)?
+    defer std.sys.Net.close_quiet(move listener)
+    let port = std.sys.Net.local_port(listener) catch { e => fail kit.failed("cannot tell the port: ${e.kind.message()}") }
+    let desk = Desk {
+        host: "127.0.0.1:$port",
+        web: broker.setting("AGENT_GITHUB_WEB") ?? "https://github.com",
+        bots,
+        manifests,
+        rotate: args.rotate,
+        owner: args.owner_id,
+        out: out.clone(),
+        record,
+        stored: stored_secrets()?,
+        states: Map.new(),
+        held: [],
+        finished: [],
+    }
+    if adoption is .Some(wanted) {
+        desk.adopt(wanted, pem)?
+    }
+    kit.print("open http://${desk.host}/ on this host; results go to ${desk.out}\n")?
+    serve(listener, mut desk)?
+}
+
+fn adoption_of(args: Args) -> Option<Adoption> fails { kit.Failed } {
+    if args.import is .None && args.app_id is .None && args.key_file is .None { return .None }
+    let .Some(bot) = args.import else { fail kit.usage("--app-id and --key-file need --import") }
+    let .Some(app_id) = args.app_id else { fail kit.usage("--import needs --app-id and --key-file") }
+    let .Some(key_file) = args.key_file else { fail kit.usage("--import needs --app-id and --key-file") }
+    if !is_bot(bot) { fail unknown_bot("--import", bot) }
+    if app_id == 0 { fail kit.usage("--app-id must be a positive integer") }
+    .Some(Adoption { bot: bot.clone(), app_id, key_file: key_file.clone() })
+}
+
+/// The bots to show, in the order they were named, with the one to adopt.
+fn bots_of(named: [str], adoption: Option<Adoption>) -> Vec<str> fails { kit.Failed } {
+    let bots: Vec<str> = []
+    for bot in named {
+        if !is_bot(bot) { fail unknown_bot("--bot", bot) }
+        if !bots.any({ other => other == bot }) { bots.push(bot.clone()) }
+    }
+    if bots.is_empty() { bots = BOTS.to_vec() }
+    if adoption is .Some(wanted) && !bots.any({ bot => bot == wanted.bot }) { bots.push(wanted.bot.clone()) }
+    bots
+}

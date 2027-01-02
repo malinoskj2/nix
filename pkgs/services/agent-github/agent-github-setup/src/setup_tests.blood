@@ -1,0 +1,90 @@
+namespace setup
+
+const MANIFEST: str = "{\"name\":\"kanna-bot\",\"default_permissions\":{\"contents\":\"read\",\"checks\":\"write\"}}"
+const CREATED: str = "{\"id\":555,\"slug\":\"kanna-bot\",\"pem\":\"-----BEGIN RSA PRIVATE KEY-----\",\"owner\":{\"id\":1001,\"type\":\"User\"},\"permissions\":{\"contents\":\"read\",\"checks\":\"write\",\"metadata\":\"read\"},\"events\":[]}"
+
+priv fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? std.json.Value.Null }
+
+test "a request gives its method, path, query and first Host" {
+    let .Some(request) = request_of("GET /created/kanna?code=a%2Bb+c&state=1&code=2 HTTP/1.1\r\nhOsT: 127.0.0.1:8099\r\nHost: other\r\n\r\n") else {
+        assert false
+        return
+    }
+    assert request.method == "GET"
+    assert request.path == "/created/kanna"
+    assert request.host == "127.0.0.1:8099"
+    assert request.param("code") == .Some("a+b c")
+    assert request.param("state") == .Some("1")
+    assert request.param("token") == .None
+}
+
+test "what isn't an HTTP request is refused" {
+    for text in ["", "GET /", "GET http://127.0.0.1/ HTTP/1.1\r\n\r\n", "\u{16}\u{3}\u{1}\r\n\r\n"] {
+        assert request_of(text) is .None
+    }
+}
+
+test "text from elsewhere can't leave its place in the page" {
+    assert escaped("<a href=\"x\">'&amp;'") == "&lt;a href=&quot;x&quot;&gt;&#39;&amp;amp;&#39;"
+}
+
+test "only the App that was asked for is accepted" {
+    let manifest = json(MANIFEST)
+    assert conversion_problem(manifest, json(CREATED), .Some(1001)) == .None
+    assert conversion_problem(manifest, json(CREATED), .None) == .None
+    assert conversion_problem(manifest, json(CREATED), .Some(7)) == .Some("the App belongs to user 1001, not 7")
+    for change in [
+        ("slug", "\"kanna-bot-2\"", "GitHub created kanna-bot-2, not kanna-bot"),
+        ("id", "0", "GitHub's reply has no App ID"),
+        ("pem", "\"none\"", "GitHub's reply has no private key"),
+        ("public", "true", "the App is public"),
+        ("owner", "{\"id\":1001,\"type\":\"Organization\"}", "the App isn't owned by a user account"),
+        ("permissions", "{\"contents\":\"write\",\"checks\":\"write\",\"metadata\":\"read\"}", "the App's permission contents: have write, want read"),
+        ("events", "[\"push\"]", "the App subscribes to webhook events"),
+    ] {
+        let changed = broker.with(json(CREATED), change.0, json(change.1))
+        assert conversion_problem(manifest, changed, .Some(1001)) == .Some(change.2.clone())
+    }
+}
+
+test "an App made by hand gets every problem named" {
+    let app = json("{\"id\":9,\"slug\":\"Bad Slug\",\"public\":true,\"owner\":{\"id\":5,\"type\":\"Organization\"},\"permissions\":{\"contents\":\"read\",\"issues\":\"write\"},\"events\":[\"push\",7]}")
+    assert adoption_problems(json(MANIFEST), app, 8, 1001) == [
+        "GitHub answered for App 9, not 8",
+        "GitHub's reply has no usable slug",
+        "Advanced → Danger zone: make the App private (only on this account)",
+        "the App belongs to Organization 5, not user 1001: transfer it to your account (Advanced → Transfer ownership) or create it there",
+        "Permissions & events → checks: have no access, want write",
+        "Permissions & events → issues: have write, want no access",
+        "Permissions & events → metadata: have no access, want read",
+        "Permissions & events → Subscribe to events: untick push, ?",
+    ]
+}
+
+test "a record keeps what it knows and drops what it can't use" {
+    let text = "{\"ownerUserId\":1001,\"ownerLogin\":\"someone\",\"bots\":{\"kanna\":{\"appId\":5,\"slug\":\"x\\\"; evil\",\"clientId\":\"Iv1\",\"botUserId\":6,\"installationId\":7},\"lucoa\":{\"appId\":-1}}}"
+    let record = Record.of(json(text))
+    assert record.to_json().encode() == "{\"ownerUserId\":1001,\"ownerLogin\":\"someone\",\"bots\":{\"kanna\":{\"appId\":5,\"clientId\":\"Iv1\",\"botUserId\":6,\"installationId\":7},\"lucoa\":{}}}"
+    let manifests = json("{\"kanna\":$MANIFEST}")
+    assert record.nix(manifests) == "agentBroker.github = {\n  enable = true;\n  ownerUserId = 1001;\n  bots = {\n    kanna = { appId = 5; installationId = 7; botUserId = 6; repos = [ ]; };\n    lucoa = { repos = [ ]; };\n  };\n};"
+}
+
+test "the claims GitHub asks for, in URL-safe Base64" {
+    let parts = app_claims(42, 1_700_000_000).split(".")
+    assert parts.len() == 2
+    assert std.text.from_utf8_lossy(std.enc.base64_decode_vec(parts[0], .UrlNoPad)?) == "{\"alg\":\"RS256\",\"typ\":\"JWT\"}"
+    assert std.text.from_utf8_lossy(std.enc.base64_decode_vec(parts[1], .UrlNoPad)?) == "{\"iat\":1699999940,\"exp\":1700000540,\"iss\":\"42\"}"
+}
+
+test "--import comes with its App and key, and only for a bot" {
+    let args = Args { port: 8099, out: .None, bot: ["kanna"], owner_id: .None, rotate: false, import: .Some("chad"), app_id: .Some(4), key_file: .Some("k.pem") }
+    let adoption = adoption_of(args)?
+    assert adoption == .Some(Adoption { bot: "chad", app_id: 4, key_file: "k.pem" })
+    assert bots_of(args.bot, adoption)? == ["kanna", "chad"]
+    args.app_id = .None
+    assert (try adoption_of(args)) is .Err(_)
+    args.app_id = .Some(4)
+    args.import = .Some("nobody")
+    assert (try adoption_of(args)) is .Err(_)
+    assert (try bots_of(["kana"], .None)) is .Err(_)
+}
