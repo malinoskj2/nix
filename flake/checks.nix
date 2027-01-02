@@ -556,6 +556,8 @@
           }
           // lib.optionalAttrs (self'.packages ? host-switch) {
             host-switch = self'.packages.host-switch.tests.protocol;
+            host-switch-bash = self'.packages.host-switch.tests.bash;
+            host-switch-unit = self'.packages.host-switch.tests.unit;
           };
         };
     };

@@ -1,0 +1,146 @@
+namespace hostswitch
+
+const NS_PER_SECOND: u64 = 1_000_000_000
+const WRITABLE: i32 = 2
+const READABLE: i32 = 4
+
+/// Checks that the installed service can take every kind of request.
+fn check_service() needs { landing.World } fails { kit.Failed } {
+    let dir = std.os.DirFd.open_dir(SERVICE) catch { std.os.Errno { .. } => fail not_deployed() }
+    defer dir.close_quiet()
+    if !dir.access_bytes("inbox", WRITABLE) || !dir.access_bytes("client.lock", READABLE) { fail not_deployed() }
+    let marker: Option<std.sys.Stat> = try { std.sys.Fs.stat(std.sys.Fs.resolve(MARKER)?)? }
+    if !(marker is .Some(stat)) || !(stat.kind is .File) {
+        fail kit.failed("the installed service is older than this command and cannot check an expected derivation; use the one in /run/current-system/sw/bin")
+    }
+}
+
+fn not_deployed() -> kit.Failed { kit.failed("$SERVICE is missing; the host-switch service is not deployed") }
+
+/// Hands the service one request and waits for its answer.
+fn ask(mut s: landing.Session, request: Request) needs { landing.World } fails { kit.Failed, landing.Stopped } {
+    check_service()?
+    let timeout = timeout_seconds()?
+    let deadline = std.sys.Clock.now() + timeout * NS_PER_SECOND
+    let lock = landing.Lock.existing("$SERVICE/client.lock") catch {
+        e => fail kit.failed("cannot open $SERVICE/client.lock: ${e.message()}"),
+    }
+    defer lock.close()
+    if !lock.take_within(mut s, "$timeout")? { fail kit.failed("timed out waiting for the previous client") }
+    lock.keep_private()
+
+    let commit = match request {
+        .Commit { sha } | .Prepare { sha, .. } | .Activate { sha, .. } => sha.clone(),
+        .Main | .Supported => head_of_main(mut s, deadline)?,
+    }
+    let (mode, subject) = match request {
+        .Prepare { derivation, .. } => ("prepare", derivation.clone()),
+        .Activate { id, .. } => ("activate", id.clone()),
+        .Commit { .. } | .Main | .Supported => ("switch", evaluate(mut s, commit, deadline)?),
+    }
+    let id = submit(commit, mode, subject, deadline)?
+    std.sys.Stdio.eprintln("$TOOL: requested $commit ($id)")
+    s.progress = "the service already has the request and may still carry it out; "
+
+    while std.sys.Clock.now() < deadline {
+        let status = read_line("$SERVICE/status") ?? ""
+        if answer_in(status, id, commit) is .Some(answer) { return report(answer, commit, mode, id)? }
+        s.pause_ms(POLL_MS, "while waiting for the service")?
+    }
+    fail kit.failed("no result for $id after ${timeout}s. See journalctl -u host-switch.service")
+}
+
+fn report(answer: Answer, commit: str, mode: str, id: str) needs { std.sys.Stdio } fails { kit.Failed } {
+    match answer {
+        .Done if mode != "prepare" => kit.print("$TOOL: switched to $commit\n")?,
+        .Prepared if mode == "prepare" => kit.print("$id\n")?,
+        .Done | .Prepared => fail kit.failed("the service answered '$answer' to a request to $mode $commit"),
+        .Failed(code) => fail kit.failed("switch failed (exit $code). See journalctl -u host-switch.service"),
+        .Refused(code) => fail kit.failed(refusal(code, commit)),
+    }
+}
+
+fn timeout_seconds() -> u64 needs { landing.World } fails { kit.Failed } {
+    let given = std.sys.Env.var_non_empty("HOST_SWITCH_TIMEOUT")
+    let (text, source) = if given is .Some(value) { (value.clone(), "HOST_SWITCH_TIMEOUT") } else {
+        let value = read_line(TIMEOUT_FILE) catch { e => fail kit.failed("cannot read $TIMEOUT_FILE: ${e.kind.message()}") }
+        (value, TIMEOUT_FILE)
+    }
+    if !landing.is_number(text) || text.starts_with("0") || text.len() > 9 {
+        fail kit.usage("$source must be a positive number of seconds")
+    }
+    std.text.parse_u64(text) catch { _ => fail kit.usage("$source must be a positive number of seconds") }
+}
+
+fn head_of_main(mut s: landing.Session, deadline: u64) -> str needs { landing.World } fails { kit.Failed, landing.Stopped } {
+    let head = s.run(within(landing.git(landing.SAFE_GIT, REPO, ["rev-parse", "refs/heads/main"]), deadline))?.text()
+    if head is .Some(sha) && landing.is_sha1(sha) { return sha.clone() }
+    fail kit.failed("cannot resolve the head of main in $REPO")
+}
+
+/// The derivation of `commit`, evaluated in a clone of its own. The fetch checks the hash of every
+/// object, and the service compares its own derivation with this one.
+fn evaluate(mut s: landing.Session, commit: str, deadline: u64) -> str
+    needs { landing.World }
+    fails { kit.Failed, landing.Stopped }
+{
+    std.sys.Stdio.eprintln("$TOOL: evaluating $commit")
+    let clone = s.private_dir(TOOL) catch {
+        e => fail kit.failed("cannot create a temporary clone in ${e.path}: ${e.kind.message()}"),
+    }
+    let wanted = "nixosConfigurations.home.config.system.build.toplevel.drvPath"
+    let steps = [
+        landing.git(landing.SAFE_GIT, "", ["init", "--quiet", "--template=", clone.clone()]),
+        landing.git(landing.SAFE_GIT, clone, ["fetch", "--quiet", "--no-tags", REPO.clone(), "$commit:refs/heads/source"]),
+        landing.Call {
+            argv: ["nix", "eval", "--raw", "--pure-eval", "git+file://$clone?ref=refs/heads/source&rev=$commit#$wanted"],
+            name: "nix eval",
+            cwd: clone.clone(),
+        },
+    ]
+    let derivation: Option<str> = .None
+    for step in steps {
+        derivation = s.run(within(step, deadline))?.text()
+        if derivation.is_none() { break }
+    }
+    if derivation is .Some(path) && landing.is_derivation(path, STORE, HASH_LETTERS) { return path.clone() }
+    fail kit.failed("cannot evaluate $commit in a clone of $REPO")
+}
+
+fn within(call: landing.Call, deadline: u64) -> landing.Call {
+    let bounded = call.clone()
+    bounded.deadline = .Some(deadline)
+    bounded.own_group = true
+    bounded
+}
+
+/// Puts the request in the service's inbox in one step and answers its ID.
+fn submit(commit: str, mode: str, subject: str, deadline: u64) -> str needs { landing.World } fails { kit.Failed } {
+    let id = read_line("/proc/sys/kernel/random/uuid") catch { e => fail kit.failed("cannot make a request ID: ${e.kind.message()}") }
+    let staged = "$SERVICE/inbox/.request.$id"
+    let sent = try {
+        let file = std.sys.Fs.open(staged, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, "$id $commit $mode $subject\n")?
+    }
+    if sent is .Err(e) {
+        std.sys.Fs.remove(staged) ?? ()
+        fail kit.failed("cannot write a request in $SERVICE/inbox: ${e.kind.message()}")
+    }
+    if std.sys.Clock.now() >= deadline {
+        std.sys.Fs.remove(staged) ?? ()
+        fail kit.failed("timed out before submitting $commit")
+    }
+    std.sys.Fs.rename(staged, "$SERVICE/inbox/request") catch {
+        e => {
+            std.sys.Fs.remove(staged) ?? ()
+            fail kit.failed("cannot submit the request: ${e.kind.message()}")
+        },
+    }
+    id
+}
+
+fn read_line(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let bytes = std.sys.Fs.read(path)?
+    std.text.from_utf8_lossy(bytes).lines().get(0) ?? ""
+}

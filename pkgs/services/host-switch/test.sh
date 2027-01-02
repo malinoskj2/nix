@@ -3,6 +3,8 @@ set -euo pipefail
 
 src=$(cd -- "$(dirname -- "$0")" && pwd)
 budget=${1:-$src/../nix-land/build-budget.sh}
+# A Blood workspace holding the client's sources in host-switch/, or nothing for the Bash client.
+workspace=${2:-}
 fixture=$(mktemp -d)
 trap 'rm -rf -- "$fixture"' EXIT
 fail() {
@@ -55,17 +57,30 @@ set_memory() {
 }
 set_memory
 
-sed -e "s|^dir=/run/host-switch$|dir='$runtime'|" -e "s|^repo=/home/jesse/nix$|repo='$repo'|" \
-  -e "s|^marker=.*|marker='$runtime/marker'|" -e "s|^store=/nix/store$|store='$TEST_STORE'|" \
-  -e 's|^  sleep 2$|  sleep .2|' \
-  "$src/host-switch.sh" >"$fixture/client"
+if [[ -n $workspace ]]; then
+  cp -r --no-preserve=mode -- "$workspace" "$fixture/workspace"
+  paths=$fixture/workspace/host-switch/src/paths.blood
+  sed -i -e "s|\"/home/jesse/nix\"|\"$repo\"|" -e "s|\"/run/host-switch\"|\"$runtime\"|" \
+    -e "s|\"/etc/host-switch/expected-derivation-v1\"|\"$runtime/marker\"|" \
+    -e "s|\"/nix/store\"|\"$TEST_STORE\"|" -e 's|= 2000$|= 200|' "$paths"
+  for value in "$repo" "$runtime" "$runtime/marker" "$TEST_STORE"; do
+    grep -Fq "\"$value\"" "$paths" || fail "client did not get $value"
+  done
+  (cd "$fixture/workspace/host-switch" && blood build -o "$fixture/client-program") >&2
+  printf 'exec %q "$@"\n' "$fixture/client-program" >"$fixture/client"
+else
+  sed -e "s|^dir=/run/host-switch$|dir='$runtime'|" -e "s|^repo=/home/jesse/nix$|repo='$repo'|" \
+    -e "s|^marker=.*|marker='$runtime/marker'|" -e "s|^store=/nix/store$|store='$TEST_STORE'|" \
+    -e 's|^  sleep 2$|  sleep .2|' \
+    "$src/host-switch.sh" >"$fixture/client"
+  for line in "dir='$runtime'" "repo='$repo'" "marker='$runtime/marker'" "store='$TEST_STORE'"; do
+    grep -Fxq "$line" "$fixture/client" || fail "client did not get $line"
+  done
+fi
 {
   cat "$budget"
   sed "s|^store=/nix/store$|store='$TEST_STORE'|" "$src/service.sh"
 } >"$fixture/service"
-for line in "dir='$runtime'" "repo='$repo'" "marker='$runtime/marker'" "store='$TEST_STORE'"; do
-  grep -Fxq "$line" "$fixture/client" || fail "client did not get $line"
-done
 cat >"$fixture/stubs/runuser" <<'STUB'
 #!/usr/bin/env bash
 [[ $1 == -u && $2 == jesse && $3 == -- ]] || exit 99
@@ -230,12 +245,22 @@ grep -q 'cannot check an expected derivation' "$fixture/client.log" || fail "$(c
 touch "$runtime/marker"
 bash "$fixture/client" --supports-prepare
 
+# Without an option, or with a wrong one, nothing is asked of the service.
+for refused in '' '--expect' "--expect ${commit:0:12}" "--main --expect $commit" "$commit" "--prepare $commit" \
+  "--prepare $commit $TEST_STORE/short-home.drv" "--activate-prepared $commit 0"; do
+  client_rc=0
+  # shellcheck disable=SC2086 # the words are the arguments
+  HOST_SWITCH_TIMEOUT=5 bash "$fixture/client" $refused >"$fixture/client.log" 2>"$fixture/client.err" || client_rc=$?
+  [[ $client_rc == 2 && ! -s $fixture/client.log && -s $fixture/client.err && ! -e $runtime/inbox/request ]] ||
+    fail "the client took '$refused' with exit $client_rc: $(cat "$fixture/client.err")"
+done
+
 # A blocked Git must release the client lock and leave the inbox empty.
 mkdir "$fixture/blocked-git"
 printf '#!%s\ntrap "" TERM\nexec sleep 60\n' "$BASH" >"$fixture/blocked-git/git"
 chmod +x "$fixture/blocked-git/git"
 client_rc=0
-PATH="$fixture/blocked-git:$PATH" HOST_SWITCH_TIMEOUT=1 timeout -k 1 30 bash "$fixture/client" \
+PATH="$fixture/blocked-git:$PATH" HOST_SWITCH_TIMEOUT=1 timeout -k 1 30 bash "$fixture/client" --main \
   >"$fixture/client.log" 2>&1 || client_rc=$?
 [[ $client_rc == 1 && ! -e "$runtime/inbox/request" ]] ||
   fail "blocked Git returned $client_rc and may have published a request"
@@ -297,7 +322,7 @@ wait_for_file() {
 }
 
 # Two clients for the same SHA must both receive their own result.
-HOST_SWITCH_TIMEOUT=60 timeout 90 bash "$fixture/client" >"$fixture/first.log" 2>&1 &
+HOST_SWITCH_TIMEOUT=60 timeout 90 bash "$fixture/client" --main >"$fixture/first.log" 2>&1 &
 first=$!
 wait_for_file "$runtime/inbox/request"
 read -r first_id _ <"$runtime/inbox/request"

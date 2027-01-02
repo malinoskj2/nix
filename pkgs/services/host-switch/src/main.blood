@@ -1,0 +1,82 @@
+namespace hostswitch
+
+const TOOL: str = "host-switch"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Ask this PC's host-switch service to build a commit of the nix repository and switch to it.\n\nThe commit has to be the head of main, both locally and on GitHub. It is evaluated in a temporary clone first, and the service refuses to build any other derivation. Without an option nothing is switched.\n\nnix-land uses --prepare to build home before it pushes, and --activate-prepared to switch to that build afterwards.",
+    after_help: "Environment:\n  HOST_SWITCH_TIMEOUT  Seconds to wait for the service, queue included\n                       [default: the number in /etc/host-switch/client-timeout]\n\nExit codes:\n  0 success, 1 failure or refusal by the service, 2 refused command line,\n  129, 130 or 143 stopped by a signal\n\nThe service's own log: journalctl -u host-switch.service\n\nExamples:\n  host-switch --main\n  host-switch --expect 0123456789abcdef0123456789abcdef01234567",
+)
+pub struct Args {
+    @cli.Command(help: "Switch to the head of main")
+    main: bool
+    @cli.Command(value_name: "SHA", help: "Switch to this full commit ID, refused when it is not the head of main")
+    expect: Option<str>
+    @cli.Command(value_name: "SHA DERIVATION", help: "Build a commit that isn't on main yet, without switching, and print the ID of the build")
+    prepare: Option<(str, str)>
+    @cli.Command(value_name: "SHA ID", help: "Switch to a commit built by --prepare")
+    activate_prepared: Option<(str, str)>
+    @cli.Command(help: "Exit 0 when the installed service can do all of this, and 1 when it can't")
+    supports_prepare: bool
+}
+
+/// What to ask the service for. An ID belongs to an earlier preparation.
+@derive(Eq, Show)
+pub enum Request {
+    Main,
+    Commit { sha: str },
+    Prepare { sha: str, derivation: str },
+    Activate { sha: str, id: str },
+    Supported,
+}
+
+pub fn main() -> u8 needs { landing.World } { kit.run<Args>(TOOL) { args => try carry_out(args) } }
+
+fn carry_out(args: Args) needs { landing.World } fails { kit.Failed } {
+    let request = requested(args)?
+    if request is .Supported { return check_service()? }
+    let s = landing.Session.open(TOOL) catch { e => fail stopped(e) }
+    defer s.close()
+    try { ask(mut s, request)? } catch {
+        landing.Stopped { stage, reason, code } => fail stopped(landing.Stopped { stage, reason, code }),
+        kit.Failed { kind, message, code } => fail kit.Failed { kind, message, code },
+    }
+}
+
+fn stopped(why: landing.Stopped) -> kit.Failed {
+    kit.Failed { kind: "failed", message: why.reason.clone(), code: why.code }
+}
+
+fn requested(args: Args) -> Request fails { kit.Failed } {
+    let found: Vec<Request> = []
+    if args.main { found.push(.Main) }
+    if args.expect is .Some(sha) {
+        check_commit("--expect", sha)?
+        found.push(.Commit { sha: sha.clone() })
+    }
+    if args.prepare is .Some(pair) {
+        check_commit("--prepare", pair.0)?
+        if !landing.is_derivation(pair.1, STORE, HASH_LETTERS) {
+            fail kit.usage("--prepare needs a derivation in $STORE after the commit, not '${pair.1}'")
+        }
+        found.push(.Prepare { sha: pair.0.clone(), derivation: pair.1.clone() })
+    }
+    if args.activate_prepared is .Some(pair) {
+        check_commit("--activate-prepared", pair.0)?
+        if !landing.is_uuid(pair.1) {
+            fail kit.usage("--activate-prepared needs the ID that --prepare printed after the commit, not '${pair.1}'")
+        }
+        found.push(.Activate { sha: pair.0.clone(), id: pair.1.clone() })
+    }
+    if args.supports_prepare { found.push(.Supported) }
+    if found.len() != 1 {
+        fail kit.usage("nothing was switched: give one of --main, --expect SHA, --prepare, --activate-prepared or --supports-prepare")
+    }
+    found[0].clone()
+}
+
+fn check_commit(option: str, sha: str) fails { kit.Failed } {
+    if !landing.is_sha1(sha) { fail kit.usage("$option needs a full commit ID of 40 lowercase hex digits, not '$sha'") }
+}
+
+const HASH_LETTERS: str = "0123456789abcdfghijklmnpqrsvwxyz"

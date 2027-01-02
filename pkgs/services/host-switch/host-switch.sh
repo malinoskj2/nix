@@ -22,8 +22,8 @@ elif (($# == 3)) && [[ $1 == --prepare && $2 =~ ^[0-9a-f]{40}$ && $3 =~ $drv_pat
   expect=$2 mode=prepare drv=$3
 elif (($# == 3)) && [[ $1 == --activate-prepared && $2 =~ ^[0-9a-f]{40}$ && $3 =~ ^$uuid$ ]]; then
   expect=$2 mode=activate preparation=$3
-elif (($# != 0)); then
-  echo 'Usage: host-switch [--expect SHA | --prepare SHA DERIVATION | --activate-prepared SHA ID]' >&2
+elif (($# != 1)) || [[ $1 != --main ]]; then
+  echo 'Usage: host-switch [--main | --expect SHA | --prepare SHA DERIVATION | --activate-prepared SHA ID]' >&2
   exit 2
 fi
 if [[ ! -w "$dir/inbox" || ! -r "$dir/client.lock" ]]; then
