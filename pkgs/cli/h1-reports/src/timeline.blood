@@ -1,0 +1,87 @@
+namespace h1
+
+priv fn add_activity(mut out: Vec<str>, activity: std.json.Value, attachments: [Attachment]) {
+    let kind = text(activity, "__typename")
+    let when = format_date(text(activity, "created_at"))
+    out.push("### $when — ${activity_label(kind)} — ${actor_link(at(activity, "actor"))}")
+    out.push("")
+    if at(activity, "internal").as_bool() ?? false { add(mut out, "_Internal activity._") }
+    let details = details_of(activity, std.text.strip_prefix(kind, "Activities") ?? kind)
+    if !details.is_empty() { add(mut out, std.text.join(["- $detail" for detail in details], "\n")) }
+    let message = text(activity, "message")
+    if !is_blank(message) {
+        add(mut out, quote(body(message, attachments, 3)))
+    } else if kind == "ActivitiesComment" && activity.get_first_view("message") is .Some(given) && given.is_null() {
+        add(mut out, "_Comment text not disclosed._")
+    }
+    add_attachments(mut out, [attachment_of(a) for a in items(activity, "attachments")])
+}
+
+priv fn add_attachments(mut out: Vec<str>, attachments: [Attachment]) {
+    if attachments.len == 0 { return }
+    add(mut out, "**Attachments:**")
+    add(mut out, std.text.join([attachment_line(a) for a in attachments], "\n"))
+}
+
+/// The amount under `awarded`, or under `plain` when the award isn't given.
+priv fn awarded(bounty: std.json.Value, awarded: str, plain: str) -> std.json.Value {
+    let value = at(bounty, awarded)
+    if value.is_null() { at(bounty, plain) } else { value }
+}
+
+priv fn is_positive(value: std.json.Value) -> bool { (number_of(value) ?? 0.0) > 0.0 }
+
+priv fn details_of(activity: std.json.Value, kind: str) -> Vec<str> {
+    let lines: Vec<str> = []
+    let bounty = at(activity, "bounty")
+    if bounty.is_object() {
+        let currency = maybe(bounty, "awarded_currency")
+        if money(awarded(bounty, "awarded_amount", "amount"), currency) is .Some(amount) { lines.push("Bounty: **$amount**") }
+        let bonus = awarded(bounty, "awarded_bonus_amount", "bonus_amount")
+        if is_positive(bonus) { if money(bonus, currency) is .Some(amount) { lines.push("Bonus: **$amount**") } }
+    }
+    if kind == "BountySuggested" {
+        if money(at(activity, "bounty_amount"), .None) is .Some(amount) { lines.push("Suggested bounty: $amount") }
+        let bonus = at(activity, "bonus_amount")
+        if is_positive(bonus) { if money(bonus, .None) is .Some(amount) { lines.push("Suggested bonus: $amount") } }
+    }
+    if changed(activity, "severity") {
+        lines.push("Severity: ${severity_text(at(activity, "old_severity"))} → ${severity_text(at(activity, "new_severity"))}")
+    }
+    let original = original_of(activity)
+    if original != "" { lines.push("Duplicate of: ${link("#$original", "$SITE/reports/$original")}") }
+    if text(activity, "old_title") != "" || text(activity, "new_title") != "" {
+        lines.push("Title: \"${escape_inline(text(activity, "old_title"))}\" → \"${escape_inline(text(activity, "new_title"))}\"")
+    }
+    if cve_ids(activity) is .Some(ids) { lines.push("CVE IDs: $ids") }
+    let reference = text(activity, "reference")
+    if reference != "" { lines.push("Reference: ${link(reference, text(activity, "reference_url"))}") }
+    if changed(activity, "scope") { lines.push("Scope: ${change_of(activity, "scope", "asset_identifier")}") }
+    if changed(activity, "weakness") { lines.push("Weakness: ${change_of(activity, "weakness", "name")}") }
+    let assignee = text(at(activity, "assigned_user"), "username")
+    if assignee != "" { lines.push("Assignee: @${escape_inline(assignee)}") }
+    let group = text(at(activity, "assigned_group"), "name")
+    if group != "" { lines.push("Assignee group: ${escape_inline(group)}") }
+    lines
+}
+
+priv fn changed(activity: std.json.Value, what: str) -> bool {
+    !at(activity, "old_$what").is_null() || !at(activity, "new_$what").is_null()
+}
+
+priv fn change_of(activity: std.json.Value, what: str, key: str) -> str {
+    let old = escape_inline(text(at(activity, "old_$what"), key))
+    let new = escape_inline(text(at(activity, "new_$what"), key))
+    "${if old == "" { "none" } else { old }} → ${if new == "" { "none" } else { new }}"
+}
+
+/// The ID of the report this duplicates, or nothing.
+pub fn original_of(value: std.json.Value) -> str {
+    let id = at(value, "original_report_id")
+    if id.is_null() || shown(id) == "0" { "" } else { shown(id) }
+}
+
+pub fn cve_ids(value: std.json.Value) -> Option<str> {
+    let ids = [escape_inline(shown(id)) for id in items(value, "cve_ids")]
+    if ids.is_empty() { .None } else { .Some(std.text.join(ids, ", ")) }
+}

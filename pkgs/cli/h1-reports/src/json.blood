@@ -1,0 +1,58 @@
+namespace h1
+
+/// The member called `key`, or null.
+pub fn at(value: std.json.Value, key: str) -> std.json.Value { value.get(key) ?? .Null }
+
+/// The text at `key`, unless it's missing or null.
+pub fn maybe(value: std.json.Value, key: str) -> Option<str> { at(value, key).as_str() }
+
+pub fn text(value: std.json.Value, key: str) -> str { maybe(value, key) ?? "" }
+
+pub fn items(value: std.json.Value, key: str) -> Vec<std.json.Value> {
+    match at(value, key) {
+        .List { items } => [items[i].clone() for i in 0..items.len()],
+        _ => [],
+    }
+}
+
+/// A number or text as it reads in a sentence. `5.0` is `5`.
+pub fn shown(given: std.json.Value) -> str {
+    match given {
+        .Str { value } => value.clone(),
+        .Number { value } => plain(value.text),
+        _ => given.encode(),
+    }
+}
+
+priv fn plain(number: str) -> str {
+    if !number.contains(".") && !number.contains("e") && !number.contains("E") { return number.clone() }
+    let parsed: std.json.Value = .Number { value: std.json.Number { text: number.clone() } }
+    let .Some(value) = parsed.as_f64() else { return number.clone() }
+    let short = ""
+    short.push_f64_shortest(value)
+    std.text.strip_suffix(short, ".0") ?? short
+}
+
+/// `given` with every number written as `shown` writes it.
+pub fn tidy(given: std.json.Value) -> std.json.Value {
+    match given {
+        .Number { value } => .Number { value: std.json.Number { text: plain(value.text) } },
+        .List { items } => {
+            let tidied: buf<std.json.Value> = std.buf.new()
+            for i in 0..items.len() { tidied.push(tidy(items[i])) }
+            .List { items: tidied }
+        },
+        .Object { keys, values } => {
+            let object = std.json.object()
+            for i in 0..keys.len() { object.push(keys[i], tidy(values[i])) }
+            std.json.ObjectBuilder.finish(move object)
+        },
+        _ => given.clone(),
+    }
+}
+
+pub fn words(value: str) -> std.json.Value { .Str { value: value.clone() } }
+
+pub fn or_null(value: Option<str>) -> std.json.Value {
+    if value is .Some(found) { words(found) } else { .Null }
+}

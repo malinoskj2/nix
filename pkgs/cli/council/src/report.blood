@@ -1,0 +1,50 @@
+namespace council
+
+const STDOUT_BYTES: u64 = 9000
+
+priv struct Section { head: str, body: str, notice: str }
+
+/// Writes every answer in full to council.md and prints as much as fits.
+pub fn report(results: [Outcome], folder: str) needs { std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    let path = "$folder/council.md"
+    let status = [
+        "- ${result.member.label()}: ${result.status} in ${result.seconds}s, answer ${result.answer}, log ${result.log}"
+        for result in results
+    ]
+    let sections = [section(result) for result in results]
+    let full: Vec<str> = ["# Council: $folder\n", std.text.join(status, "\n")]
+    for part in sections { full.push("${part.head}\n\n${part.body}") }
+    write_private(path, "${std.text.join(full, "\n\n")}\n")?
+    kit.print(summary("Council output: $path\n${std.text.join(status, "\n")}", sections))?
+}
+
+priv fn section(result: Outcome) -> Section needs { std.sys.Fs } {
+    let body = text_if_any(result.answer) ?? ""
+    if result.status != "ok" {
+        let answer = if body.trim() == "" { "" } else { "$body\n\n" }
+        body = "${answer}Log tail:\n\n${if result.log_tail == "" { "(empty)" } else { result.log_tail }}"
+    }
+    Section {
+        head: "## ${result.member.label()} (${result.status})",
+        body: body.trim().clone(),
+        notice: "\n[truncated; full text in ${result.answer}]",
+    }
+}
+
+fn summary(header: str, sections: [Section]) -> str {
+    let fixed = header.len + 1
+    for part in sections { fixed += part.head.len + part.notice.len + 4 }
+    let share = if fixed < STDOUT_BYTES { (STDOUT_BYTES - fixed) / sections.len } else { 0 }
+    let text = header.clone()
+    for part in sections {
+        text.push("\n\n${part.head}\n\n")
+        text.push(clipped(part.body, share))
+        if part.body.len > share { text.push(part.notice) }
+    }
+    text.push("\n")
+    clipped(text, STDOUT_BYTES)
+}
+
+fn clipped(text: str, limit: u64) -> str {
+    if text.len <= limit { text.clone() } else { text[0..std.text.floor_char_boundary(text, limit)].clone() }
+}

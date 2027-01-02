@@ -1,0 +1,48 @@
+namespace kit
+
+test "the request reaches curl as quoted config lines" {
+    let config = curl_config(.{
+        url: "https://example.com/a?b=c",
+        method: "POST",
+        headers: [.{ name: "Cookie", value: "a=\"b\\c\"" }],
+        body: .Some("one\ntwo"),
+        follow: true,
+    })
+    assert config.starts_with("url = \"https://example.com/a?b=c\"\nrequest = \"POST\"\nheader = \"Cookie: a=\\\"b\\\\c\\\"\"\ndata-raw = \"one\\ntwo\"\n")
+    assert config.ends_with("location\n")
+}
+
+priv fn reported(transfer: str, headers: str) -> Result<Response, Unanswered> {
+    let body = std.bytes.Bytes.new()
+    body.push_str("body")
+    try read_report("noise$MARK$transfer$MARK$headers", move body)
+}
+
+test "curl's report becomes the response" {
+    let .Ok(answer) = reported(
+        r#"{"exitcode":0,"response_code":429,"url_effective":"https://example.com/b"}"#,
+        r#"{"retry-after":["7"],"set-cookie":["a=1","b=2"]}"#,
+    ) else { assert false; return }
+    assert answer.status == 429
+    assert answer.url == "https://example.com/b"
+    assert answer.text() == "body"
+    assert answer.header("retry-after") == .Some("7")
+    assert answer.header("absent") == .None
+    assert [h.value.clone() for h in answer.headers if h.name == "set-cookie"] == ["a=1", "b=2"]
+    assert !answer.truncated
+}
+
+test "a transfer without an answer says why" {
+    assert reported(r#"{"exitcode":28,"errormsg":"slow"}"#, "{}") is .Err(.TimedOut)
+    assert reported(r#"{"exitcode":6,"errormsg":"no such host"}"#, "{}") is .Err(.Broken(reason)) && reason == "no such host"
+    assert reported(r#"{"exitcode":63,"response_code":200}"#, "{}") is .Ok(answer) && answer.truncated
+    assert (try read_report("curl: bad option", std.bytes.Bytes.new())) is .Err(.Broken(reason)) && reason == "curl gave no report: curl: bad option"
+}
+
+test "a recorded exchange checks what was asked" {
+    provide { Recorded([.{ request: "GET https://a/", sends: ["X: 1"], status: 404 }]) } {
+        let request = Request { url: "https://a/", headers: [.{ name: "X", value: "1" }] }
+        assert Http.send(request)?.status == 404
+        assert (try Http.send(request)) is .Err(.Broken(reason)) && reason == "unexpected request GET https://a/"
+    }
+}

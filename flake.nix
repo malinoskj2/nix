@@ -138,6 +138,7 @@
         };
         exportedPackages = [
           "colab-cli"
+          "codex-image"
           "council"
           "agent-sandbox"
           "arxiv-mcp-server"
@@ -229,6 +230,8 @@
           "wallpaper-randomize"
           "web-mcp"
           "worktree-closeout"
+          "youtube-captions"
+          "youtube-shorts"
           "zsh-claude-command"
           "zword"
         ];

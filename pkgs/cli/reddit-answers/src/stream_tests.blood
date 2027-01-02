@@ -1,0 +1,70 @@
+namespace answers
+
+priv fn patched(state: str, operations: str) -> str {
+    match try apply_patch(std.json.Value.parse(state) ?? .Null, std.json.Value.parse(operations) ?? .Null) {
+        .Ok(value) => value.encode(),
+        .Err(trouble) => trouble.message.replace("Reddit Answers sent a patch this client cannot apply: ", "! "),
+    }
+}
+
+test "events are split, their data lines joined and comments skipped" {
+    let events = events_in(": hello\r\nid: 1\r\nevent: patch\r\ndata: [1,\r\ndata: 2]\r\n\r\nevent: success\ndata: {}\n\ndata: tail")
+    assert ["${event.name} ${event.data}" for event in events] == ["patch [1,\n2]", "success {}", "message tail"]
+}
+
+test "a patch adds, replaces, moves, copies, removes and tests" {
+    let operations = r#"[
+        {"op":"replace","path":"","value":{"list":["a","b"],"obj":{"k":1}}},
+        {"op":"add","path":"/list/-","value":"c"},{"op":"add","path":"/list/0","value":"z"},
+        {"op":"move","from":"/list/3","path":"/list/1"},{"op":"copy","from":"/obj","path":"/copy"},
+        {"op":"replace","path":"/obj/k","value":2},{"op":"remove","path":"/list/0"},
+        {"op":"add","path":"/a~1b","value":true},{"op":"test","path":"/obj","value":{"k":2.0}},
+        {"op":"add","path":"/nothing","value":null},{"op":"test","path":"/nothing","value":null},
+        {"op":"remove","path":"/nothing"}]"#
+    assert patched("{}", operations) == r#"{"list":["c","a","b"],"obj":{"k":2},"copy":{"k":1},"a/b":true}"#
+}
+
+test "a patch that doesn't fit is refused" {
+    assert patched("{}", r#"{"op":"add"}"#) == "! patch event is not a JSON Patch array"
+    assert patched("{}", r#"[{"op":"frobnicate","path":"/x"}]"#) == "! unknown JSON Patch operation \"frobnicate\""
+    assert patched("{}", r#"[{"op":"replace","path":"/missing/x","value":1}]"#) == "! JSON Patch path \"/missing/x\" does not exist"
+    assert patched("{}", r#"[{"op":"replace","path":"/missing","value":1}]"#) == "! JSON Patch path \"/missing\" does not exist"
+    assert patched(r#"{"a":[1]}"#, r#"[{"op":"replace","path":"/a/1","value":2}]"#) == "! array index out of range in \"/a/1\""
+    assert patched(r#"{"a":[]}"#, r#"[{"op":"add","path":"/a/01","value":2}]"#) == "! invalid array index in \"/a/01\""
+    assert patched(r#"{"a":1}"#, r#"[{"op":"replace","path":"/a"}]"#) == "! JSON Patch replace operation lacks a value"
+    assert patched(r#"{"a":1}"#, r#"[{"op":"test","path":"/a","value":2}]"#) == "! JSON Patch test failed at \"/a\""
+    assert patched(r#"{"a":1}"#, r#"[{"op":"add","path":"/a/b","value":2}]"#) == "! JSON Patch path \"/a/b\" is not inside an object or array"
+}
+
+priv fn kind_of_stream(events: str) -> str {
+    let start = "event: patch\ndata: [{\"op\":\"replace\",\"path\":\"\",\"value\":{\"richtext\":{\"document\":[{\"e\":\"par\"}]}}}]\n\n"
+    match try read_stream("$start$events", { raw => raw.clone() }) {
+        .Ok(_) => "answer",
+        .Err(trouble) => trouble.kind.name(),
+    }
+}
+
+test "a stream that gives no answer says why" {
+    assert kind_of_stream("event: ping\ndata: {}\n\nevent: success\ndata: {}\n\n") == "answer"
+    assert kind_of_stream("") == "changed"
+    assert kind_of_stream("event: userQuota\ndata: {\"queriesRemaining\":0}\n\n") == "quota"
+    assert kind_of_stream("event: error\ndata: {\"message\":\"something broke\"}\n\n") == "answer_error"
+    assert kind_of_stream("event: error\ndata: {\"message\":\"over the limit\"}\n\n") == "quota"
+    assert kind_of_stream("event: patch\ndata: [\n\n") == "changed"
+    assert kind_of_stream("event: frobnicate\ndata: {}\n\nevent: success\ndata: {}\n\n") == "changed"
+}
+
+test "known secrets and anything shaped like one are hidden" {
+    assert redact("a eyJhbGciOiJub25lIn0.eyJzdWIiOiJ0In0.bm90 b", []) == "a <redacted> b"
+    assert redact("cookie: token_v2=abc; loid=def", []) == "cookie: token_v2=<redacted>; loid=<redacted>"
+    assert redact("Authorization: Bearer xyz\u{a0}y", []) == "Authorization: Bearer <redacted>\u{a0}y"
+    assert redact("value secretvalue123 here", ["secret", "secretvalue123"]) == "value <redacted> here"
+    assert redact("forbearer x, mycsv=1", []) == "forbearer x, mycsv=1"
+}
+
+test "the JavaScript check is answered only at reddit.com" {
+    let page = "<script>await(async e=>e+e)(\"0a1b2c3d4e5f6789\")</script><form hidden method=\"GET\" action=\"/answers/\"><input name=\"solution\" /><input name=\"js_challenge\" value=\"1\"/><input name=\"jsc_token\" value=\"a b\"/><input name=\"jsc_orig_r\" value=\"\"/></form>"
+    assert solve_challenge(page) == .Some("https://www.reddit.com/answers/?js_challenge=1&jsc_token=a+b&jsc_orig_r=&solution=0a1b2c3d4e5f67890a1b2c3d4e5f6789")
+    assert solve_challenge(page.replace("/answers/", "https://evil.example/")).is_none()
+    assert solve_challenge("<html>no challenge</html>").is_none()
+}

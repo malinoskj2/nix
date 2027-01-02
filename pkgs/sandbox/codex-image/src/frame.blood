@@ -1,0 +1,57 @@
+namespace images
+
+/// What a WebSocket frame carries (RFC 6455, section 5.2).
+@derive(Copy, Eq, Show)
+pub enum Opcode { More, Text, Close, Ping, Pong, Other }
+
+pub struct Frame { pub kind: Opcode, pub last: bool, pub payload: Vec<u8> }
+
+priv fn Opcode.number(kind: Opcode) -> u8 {
+    match kind { .More => 0, .Text => 1, .Other => 2, .Close => 8, .Ping => 9, .Pong => 10 }
+}
+
+priv fn opcode_of(number: u8) -> Opcode {
+    match number { 0 => .More, 1 => .Text, 8 => .Close, 9 => .Ping, 10 => .Pong, _ => .Other }
+}
+
+/// A whole frame as a client sends it, masked with the four bytes of `mask`.
+pub fn encode_frame(kind: Opcode, payload: [u8], mask: [u8]) -> std.bytes.Bytes {
+    let frame = std.bytes.Bytes.with_capacity(payload.len + 14)
+    frame.push_byte(0x80 | kind.number())
+    if payload.len < 126 {
+        frame.push_byte(0x80 | payload.len.to_u8())
+    } else if payload.len < 65_536 {
+        frame.push_byte(0x80 | 126)
+        frame.push_u16_be(payload.len.to_u16())
+    } else {
+        frame.push_byte(0x80 | 127)
+        frame.push_u64_be(payload.len)
+    }
+    frame.push_bytes(mask)
+    for i in 0..payload.len { frame.push_byte(payload[i] ^ mask[i % 4]) }
+    frame
+}
+
+/// Takes the first frame off `received`, or nothing until it has arrived whole.
+pub fn take_frame(mut received: std.bytes.Bytes) -> Option<Frame> {
+    let bytes = received.view_of()
+    if bytes.len < 2 { return .None }
+    let short = (bytes[1] & 0x7f).to_u64()
+    let sizes: u64 = match short { 126 => 2, 127 => 8, _ => 0 }
+    let start = 2 + sizes
+    if bytes.len < start { return .None }
+    let length = if sizes == 0 { short } else { 0 }
+    for i in 2..start { length = (length << 8) | bytes[i].to_u64() }
+    if bytes.len - start < length { return .None }
+    let frame = Frame {
+        kind: opcode_of(bytes[0] & 0x0f),
+        last: bytes[0] & 0x80 != 0,
+        payload: bytes[start..start + length].to_vec(),
+    }
+    received.consume(start + length)
+    .Some(frame)
+}
+
+fn close_code(payload: [u8]) -> str {
+    if payload.len < 2 { "no code" } else { "${(payload[0].to_u64() << 8) | payload[1].to_u64()}" }
+}

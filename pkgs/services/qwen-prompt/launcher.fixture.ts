@@ -1,14 +1,12 @@
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
 import { rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
-import { dirname, join, resolve } from 'node:path'
+import { join, resolve } from 'node:path'
 import type { TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 
-import { hasCode } from './processes.ts'
-import { settings } from './settings.ts'
 
 const executable = process.env['QWEN_TEST_BIN']
 export const modelFixtures = {
@@ -26,6 +24,10 @@ export const qwen4Files = [
 const forwarded = ['project-dir', '--prompt', '-h', '--uncensored']
 export const generatedPrompt = '  --literal $(touch SHOULD_NOT_EXIST) "\' \u0060echo test\u0060\nQuotes: "hello" λ\r\n\n'
 
+export function hasCode(error: unknown, code: string): boolean {
+  return error instanceof Error && 'code' in error && error.code === code
+}
+
 export function alive(pid: number): boolean {
   try {
     process.kill(pid, 0)
@@ -42,12 +44,6 @@ export async function until(predicate: () => boolean, message: () => string = ()
     assert(performance.now() < deadline, message())
     await delay(50)
   }
-}
-
-export function temp(t: TestContext): string {
-  const root = mkdtempSync(join(tmpdir(), 'qwen-test-'))
-  t.after(() => rmSync(root, { recursive: true, force: true }))
-  return root
 }
 
 interface Pipeline {
@@ -172,25 +168,4 @@ export function fixture(t: TestContext): Fixture {
   })
 
   return { root, path, read, maybeRead, json, tokens, env, pids, events, run, startInteractive, waitReady, settled }
-}
-
-interface PackFixture extends Fixture {
-  catalog: (digest: string) => void
-  config: ReturnType<typeof settings>
-  pack: string
-}
-
-export function packFixture(t: TestContext): PackFixture {
-  const f = fixture(t)
-  const alias = 'qwen4-35b-a3b-fp8'
-  mkdirSync(join(f.root, 'by-name', alias))
-  writeFileSync(f.path(`by-name/${alias}/config.json`), '{}')
-  const catalog = (digest: string) => f.json('catalog.json', { entries: { [alias]: { enabled: true, files: [
-    { target: 'config.json', size: 2, sha256: digest },
-  ] } } })
-  catalog('a'.repeat(64))
-  f.json('readiness.json', { entries: { [alias]: { status: 'ready' } } })
-  const env = { ...f.env, QWEN_BASALT_PACK_IDENTITY: 'basalt-test' }
-  const config = settings(env)
-  return { ...f, env, catalog, config, pack: join(dirname(config.cache), 'basalt', alias) }
 }

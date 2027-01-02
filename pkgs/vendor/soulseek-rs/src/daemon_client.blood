@@ -1,0 +1,124 @@
+namespace soulseek
+
+/// The daemon protocol of soulseek-rs 22.
+const PROTOCOL: u64 = 2
+
+/// How often a wait looks for a signal.
+const SLICE_NS: u64 = 200_000_000
+
+/// The signals that stop the watchdog. Once one came, `stopped` stays set.
+pub linear struct Stops { priv signals: std.sys.SignalWatcher, pub stopped: bool }
+
+pub fn Stops.watch() -> Stops needs { std.sys.Signals } fails { std.sys.IoError } {
+    Stops { signals: std.sys.Signals.open([.Hup, .Int, .Term])?, stopped: false }
+}
+
+pub fn Stops.close(move stops: Stops) needs { std.sys.Signals } {
+    let Stops { signals, .. } = move stops
+    std.sys.Signals.close(move signals) ?? ()
+}
+
+pub fn Stops.came(mut stops: Stops) -> bool needs { std.sys.Signals } {
+    if (std.sys.Signals.try_recv(stops.signals) ?? .None).is_some() { stops.stopped = true }
+    stops.stopped
+}
+
+/// Why the daemon gave no answer.
+pub struct Silence { pub reason: str }
+
+priv fn because(reason: str) -> Silence { .{ reason: reason.clone() } }
+
+/// The daemon's answers to `methods`, asked over one connection to its socket. A stop signal ends
+/// the wait, unless one came before.
+pub fn ask_daemon(socket: str, methods: [str], limit_ms: u64, mut stops: Stops) -> Vec<std.json.Value>
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Unix }
+    fails { Silence }
+{
+    let fd = std.sys.Unix.connect(socket) catch { std.sys.IoError { kind, .. } => fail because(kind.message()) }
+    let answers = try ask_over(fd, methods, limit_ms, mut stops)
+    std.sys.Net.close_quiet(move fd)
+    answers?
+}
+
+fn ask_over(fd: std.os.Fd, methods: [str], limit_ms: u64, mut stops: Stops) -> Vec<std.json.Value>
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals }
+    fails { Silence }
+{
+    let poller = std.sys.Poll.open() catch { std.sys.IoError { kind, .. } => fail because(kind.message()) }
+    let answers = try converse(fd, mut poller, methods, limit_ms, mut stops)
+    std.sys.Poll.close(mut poller) ?? ()
+    answers?
+}
+
+fn converse(fd: std.os.Fd, mut poller: std.sys.Poller, methods: [str], limit_ms: u64, mut stops: Stops) -> Vec<std.json.Value>
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals }
+    fails { Silence }
+{
+    try {
+        exchange(fd, mut poller, methods, limit_ms, mut stops)?
+    } catch {
+        std.sys.IoError { kind, .. } => fail because(kind.message()),
+        Silence { reason } => fail because(reason),
+    }
+}
+
+fn exchange(fd: std.os.Fd, mut poller: std.sys.Poller, methods: [str], limit_ms: u64, mut stops: Stops) -> Vec<std.json.Value>
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals }
+    fails { Silence, std.sys.IoError }
+{
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), .{ raw: 0 }, std.sys.Interest.of(.Readable))?
+    let timer = std.time.Timer.start()
+    let was_stopped = stops.stopped
+    let received = std.bytes.Bytes.new()
+    let answers: Vec<std.json.Value> = [.Null for _ in methods]
+    let pending = methods.len + 1
+    std.sys.Net.send(fd, call_line(0, "auth", "{\"protocol\":$PROTOCOL}"))?
+    while pending > 0 {
+        while next_line(mut received) is .Some(line) {
+            if line.trim() == "" { continue }
+            let .Ok(message) = try std.json.Value.parse(line) else { fail because("unparseable reply") }
+            let .Some(id) = (message.get("id") ?? .Null).as_u64() else { continue }
+            let error = message.get("error") ?? .Null
+            if !error.is_null() { fail because((error.get("message") ?? .Null).as_str() ?? "rpc error") }
+            let result = message.get("result") ?? .Null
+            pending -= 1
+            if id > 0 {
+                if id <= methods.len { answers[id - 1] = result }
+                continue
+            }
+            let spoken = result.get("protocol") ?? .Null
+            if spoken.as_u64() != .Some(PROTOCOL) { fail because("daemon speaks protocol ${spoken.encode()}") }
+            for i in 0..methods.len { std.sys.Net.send(fd, call_line(i + 1, methods[i], "{}"))? }
+        }
+        if pending == 0 { break }
+        if timer.elapsed_ms() >= limit_ms { fail because("timed out") }
+        if !was_stopped && stops.came() { fail because("interrupted") }
+        let events: Vec<std.sys.PollEvent> = []
+        if std.sys.Poll.wait(mut poller, mut events, .Some(SLICE_NS))? == 0 { continue }
+        if std.sys.Net.recv_upto(fd, mut received, 65_536)? == 0 { fail because("connection closed") }
+    }
+    answers
+}
+
+priv fn call_line(id: u64, method: str, params: str) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}\n"
+}
+
+priv fn next_line(mut received: std.bytes.Bytes) -> Option<str> {
+    let end = std.bytes.find_byte(received, 0, received.len(), '\n')
+    if end == received.len() { return .None }
+    let line = std.text.from_utf8_lossy(received.view_range(0, end))
+    received.consume(end + 1)
+    .Some(line)
+}
+
+/// Whether the daemon still has something to do. The watchdog's own connection is one client.
+pub fn is_busy(status: std.json.Value, downloads: std.json.Value) -> bool {
+    if ((status.get("clients") ?? .Null).as_u64() ?? 0) > 1 { return true }
+    let .List { items } = downloads.get("downloads") ?? .Null else { return false }
+    for i in 0..items.len() {
+        let state = ((items[i].get("status") ?? .Null).get("state") ?? .Null).as_str() ?? ""
+        if state == "queued" || state == "in_progress" { return true }
+    }
+    false
+}

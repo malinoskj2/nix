@@ -1,0 +1,137 @@
+namespace answers
+
+const TOOL: str = "reddit-answers"
+const MIN_QUESTION: u64 = 3
+const MAX_QUESTION: u64 = 1000
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Ask Reddit Answers (reddit.com's AI search) a question, signed out.\n\nPrints the answer with inline citations, then the threads it was generated from. Each call starts a fresh anonymous session and stores no credentials. Calls are spaced at least 10 s apart. Reddit's private web endpoints can change or block requests without notice.",
+    after_help: "With --json a failure has its kind in error.kind: challenge, blocked, rate_limited, quota, changed, answer_error, network or timeout.\n\nExamples:\n  reddit-answers 'is the framework laptop 13 good for linux'\n  reddit-answers --json 'best budget mechanical keyboard for programming'",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "QUESTION", help: "The question, in 3 to 1000 characters; several words are joined")
+    words: Vec<str>
+    @cli.Command(help: "Print the structured result as JSON")
+    json: bool
+    @cli.Command(value_name: "SECONDS", default: "120", help: "Give up after this many seconds, 10-600")
+    timeout: u64
+}
+
+@derive(std.Json)
+pub struct Found {
+    pub query: str
+    pub answer: str
+    pub citations: Vec<Citation>
+    pub threads: Vec<Thread>
+    pub followUps: Vec<str>
+    pub subreddits: Vec<str>
+    pub quota: Option<Quota>
+    pub warnings: Vec<str>
+    pub state: std.json.Value
+}
+
+@derive(std.Json)
+priv struct Refusal { kind: str, message: str, hint: str }
+
+@derive(std.Json)
+priv struct Refused { error: Refusal, fallback: str }
+
+pub fn main() -> u8 needs { kit.Http, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } { run() }
+
+fn run() -> u8 needs { kit.Http, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
+    kit.run_for_code<Args>(TOOL) { args => try { if respond(args)? { 0u8 } else { 1 } } }
+}
+
+/// Prints the answer, or why there is none, and says whether there was one.
+fn respond(args: Args) -> bool
+    needs { kit.Http, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let question = trimmed(one_spaced(std.text.join(args.words, " ")))
+    let length = question.char_count()
+    if length < MIN_QUESTION { fail kit.usage("give a question to ask; run '$TOOL --help'") }
+    if length > MAX_QUESTION { fail kit.usage("the question is longer than $MAX_QUESTION characters") }
+    if args.timeout < 10 || args.timeout > 600 { fail kit.usage("--timeout must be between 10 and 600 seconds") }
+    let limit = limit_of(args.timeout)
+    let session = session_within(limit)
+    let result: Result<Found, Trouble> = try {
+        wait_turn(state_folder(), limit)?
+        answer(question, mut session)?
+    }
+    let secrets = session.secrets()
+    match result {
+        .Ok(found) => {
+            for warning in found.warnings { std.sys.Stdio.eprintln(redact("$TOOL: warning: $warning", secrets)) }
+            let shown = if args.json { "${std.json.encode_pretty(found)}\n" } else { text_of(found) }
+            kit.print(redact(shown, secrets))?
+            true
+        },
+        .Err(trouble) => {
+            let message = redact(trouble.message, secrets)
+            let fallback = fallback_for(question)
+            std.sys.Stdio.eprintln("$TOOL: $message\n${trouble.kind.hint()}\n$fallback")
+            if args.json {
+                kit.print_json(Refused { error: .{ kind: trouble.kind.name(), message, hint: trouble.kind.hint() }, fallback })?
+            }
+            false
+        },
+    }
+}
+
+fn answer(question: str, mut session: Session) -> Found needs { kit.Http, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    open_session(mut session)?
+    take_token(mut session)?
+    let Answer { state, document, quota } = ask(mut session, question)?
+    let rendered = render_document(document)
+    if rendered.text == "" { fail changed("Reddit Answers' document had no text this client recognises") }
+    let ids = ids_in(at(state, "posts"), "t3_")
+    let warnings: Vec<str> = []
+    let cards: Vec<Thread> = []
+    if !ids.is_empty() {
+        match try thread_cards(mut session, ids) {
+            .Ok(html) => {
+                cards = threads_in(html)
+                if cards.is_empty() { warnings.push("could not read thread titles; listing thread IDs only") }
+            },
+            .Err(trouble) => warnings.push("could not look up thread titles (${trouble.message}); listing thread IDs only"),
+        }
+    }
+    Found {
+        query: question.clone(),
+        threads: threads_for(ids, cards, rendered.citations),
+        answer: rendered.text,
+        citations: rendered.citations,
+        followUps: follow_ups(at(state, "followUps")),
+        subreddits: ids_in(at(state, "subreddits"), "t5_"),
+        quota,
+        warnings,
+        state,
+    }
+}
+
+priv fn text_of(found: Found) -> str {
+    let parts: Vec<str> = [found.answer.clone()]
+    if !found.threads.is_empty() {
+        let lines: Vec<str> = ["Cited threads:"]
+        for i in 0..found.threads.len() {
+            let thread = found.threads[i]
+            let facts: Vec<str> = []
+            if thread.subreddit is .Some(name) { facts.push(name.clone()) }
+            if !thread.score.is_null() { facts.push("${thread.score.encode()} points") }
+            if !thread.comments.is_null() { facts.push("${thread.comments.encode()} comments") }
+            let about = if facts.is_empty() { "" } else { " (${std.text.join(facts, ", ")})" }
+            lines.push("${i + 1}. ${thread.title ?? thread.id}$about\n   ${thread.url}")
+        }
+        parts.push(std.text.join(lines, "\n"))
+    }
+    if !found.followUps.is_empty() {
+        parts.push("Suggested follow-ups:\n${std.text.join(["- $query" for query in found.followUps], "\n")}")
+    }
+    "${without_end(std.text.join(parts, "\n\n"))}\n"
+}
+
+priv fn fallback_for(question: str) -> str {
+    let topic = question.replace("'", "'\\''")
+    "Fall back to keyword search instead: last30days --search reddit '$topic', a web search with site:reddit.com, or $SITE/search/?q=${uri_text(question)}"
+}

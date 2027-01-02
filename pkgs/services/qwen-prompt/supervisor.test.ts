@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
+import { once } from 'node:events'
 import { rm, symlink } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
@@ -31,3 +33,17 @@ for (const scenario of ['unload', 'active']) {
     assert(f.tokens('stubborn').includes('ignored'))
   })
 }
+
+test('an interrupt reaches the server even from a shell that ignored it', {
+  timeout: 75000, skip: !launchers && 'Set QWEN_TEST_BIN',
+}, async () => {
+  assert(launchers)
+  const server = 'trap "exit 8" INT; echo up; while :; do sleep 0.05; done'
+  const child = spawn('sh', [
+    '-c', 'trap "" INT; exec "$@"', 'sh', join(launchers, 'qwen-supervise'), '--kill-after', '20', '--', 'sh', '-c', server,
+  ], { stdio: ['ignore', 'pipe', 'inherit'] })
+  await once(child.stdout, 'data')
+  assert(child.kill('SIGINT'))
+  const [code] = await once(child, 'exit')
+  assert.equal(code, 8)
+})

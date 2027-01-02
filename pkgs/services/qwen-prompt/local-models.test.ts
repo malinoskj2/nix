@@ -1,82 +1,10 @@
 import assert from 'node:assert/strict'
-import { rmSync, writeFileSync } from 'node:fs'
-import { join } from 'node:path'
 import test from 'node:test'
 
 import { fixture, modelFixtures } from './launcher.fixture.ts'
-import { localEntries, needsLocalModels } from './local-models.ts'
-import { additionalConfiguration } from './open-code.ts'
-import { settings } from './settings.ts'
 
 const timeout = 60000
 const local = { SCENARIO: 'local', OPENCODE_LOCAL_MODELS: '1', EXIT_CODE: '5' }
-
-test('only chat-shaped invocations start the local models', () => {
-  for (const argv of [[], ['--continue'], ['.'], ['/work/project'], ['run', 'hello'], ['mini'], ['serve'], ['web'], ['acp']]) {
-    assert(needsLocalModels(argv), argv.join(' '))
-  }
-  for (const argv of [['--version'], ['run', '--help'], ['auth', 'login'], ['models'], ['mcp', 'list'], ['upgrade']]) {
-    assert(!needsLocalModels(argv), argv.join(' '))
-  }
-})
-
-test('the local provider lists each model by its own name and leaves the rest of the config alone', () => {
-  const config = additionalConfiguration(1234, 2, { a: { title: 'A', context: 10, output: 5 } })
-  assert.deepEqual(Object.keys(config), ['$schema', 'providers'])
-  assert.equal(config.providers.local.name, 'Local')
-  assert.equal(config.providers.local.models['a']?.name, 'A')
-  assert.throws(() => additionalConfiguration(1234, 3, {}), /not been validated/u)
-})
-
-test('local Qwen models offer only the efforts the chat templates accept and default to xhigh', () => {
-  const config = additionalConfiguration(1, 2, {
-    a: { title: 'A', context: 10, output: 5 },
-    s: { title: 'S', context: 10, output: 5 },
-  })
-  for (const provider of Object.values(config.providers)) {
-    for (const model of Object.values(provider.models)) {
-      assert.deepEqual(model.capabilities.reasoning.effort, ['low', 'medium', 'xhigh'])
-      assert.equal(model.settings.reasoningEffort, 'xhigh')
-    }
-  }
-})
-
-test('ready models are listed with the uncensored Qwen 4 pack on Basalt', t => {
-  const f = fixture(t)
-  const { entries, skipped } = localEntries(settings(f.env))
-  assert.deepEqual(Object.keys(entries).sort(), [modelFixtures.dense.regular[0], modelFixtures.dense.uncensored[0], modelFixtures.bonsai[0]].sort())
-  assert.equal(entries[modelFixtures.bonsai[0]]?.bonsai, true)
-  const [alias, filename] = modelFixtures.dense.uncensored
-  assert.equal(entries[alias]?.model, f.path(`by-name/${alias}/${filename}`))
-  assert.equal(entries[alias]?.profile.backend.mode, 'basalt-model')
-  assert.deepEqual(skipped, [])
-})
-
-test('a model that is not ready is skipped by name', t => {
-  const f = fixture(t)
-  f.json('readiness.json', { entries: {} })
-  const { entries, skipped } = localEntries(settings(f.env))
-  assert.deepEqual(Object.keys(entries), [])
-  assert.equal(skipped.length, 3)
-})
-
-test('tiered OpenCode discovery asks the tier probe even with missing readiness and by-name paths', t => {
-  const f = fixture(t)
-  const [alias, filename] = modelFixtures.dense.regular
-  f.json('catalog.json', { cacheTiers: {}, entries: { [alias]: { files: [{ target: filename, size: 4 }] } } })
-  f.json('readiness.json', { entries: {} })
-  rmSync(f.path(`by-name/${alias}`), { recursive: true })
-  const command = `#!${process.execPath}
-const [, , verb, rootFlag, root, alias] = process.argv
-if (verb !== 'probe' || rootFlag !== '--root' || root !== process.env.FIXTURE || alias !== ${JSON.stringify(alias)}) {
-  process.exitCode = 1
-} else {
-  process.stdout.write(root + '/warm/model\\n')
-}
-`
-  writeFileSync(f.path('bin/local-models'), command, { mode: 0o755 })
-  assert.equal(localEntries(settings(f.env)).entries[alias]?.model, f.path(`by-name/${alias}/${filename}`))
-})
 
 function captured(f: ReturnType<typeof fixture>) {
   return JSON.parse(f.read('local.capture')) as { argv: string[]; path: string; config: string | null; content: string | null }

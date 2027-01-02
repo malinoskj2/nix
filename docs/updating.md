@@ -60,9 +60,9 @@ architectures in the package.
 
 `llama-cpp-cuda`, which serves Qwen 4's llama.cpp fallback, is
 `nixpkgs-unstable`'s llama.cpp built with CUDA, so any update that moves
-`nixpkgs-unstable` can move it. `checks.<system>.qwen-prompt` only builds it:
+`nixpkgs-unstable` can move it. `checks.<system>.host-home` only builds it:
 a release that renames or drops the MTP draft, `--mmproj` or Q4_0 KV cache
-arguments in [`pkgs/services/qwen-prompt/models.ts`](../pkgs/services/qwen-prompt/models.ts)
+arguments in [`pkgs/services/qwen-prompt/src/models.blood`](../pkgs/services/qwen-prompt/src/models.blood)
 fails only once Qwen 4 loads. After such an update, load it on llama.cpp with
 a one-line prompt, `qwen-prompt --llama --prompt-file <file>`, and check that
 it answers; a failed load leaves llama-server's error in the session log under
@@ -477,7 +477,7 @@ Treat a bump as a hardware change and test it on the device.
   TUI process still maps `libwayland-client`. Every `opencode` runs through
   `qwen-prompt.opencode`, whose wrapper turns a root `--model` (which OpenCode
   2's TUI refuses) into the config a private server reads, so build
-  `checks.<system>.qwen-prompt`. Orca files OpenCode 2's sessions under its
+  `checks.<system>.qwen-prompt-launchers`. Orca files OpenCode 2's sessions under its
   `opencode2` agent: `home` installs `opencode2` as another name for the same
   wrapper and routes `agentCmdOverrides.opencode2` to the sandbox's `opencode`,
   while Tohru's `hostBotCommands` names both agents so her chats run on the host.
@@ -635,7 +635,7 @@ Treat a bump as a hardware change and test it on the device.
   graphql-js must stay on a major the schema package's `dependencies` allow.
 - **soulseek-rs.** [`pkgs/vendor/soulseek-rs/`](../pkgs/vendor/soulseek-rs) installs one
   release's static musl binary for x86_64 as `soulseek-rs-unwrapped`, behind a
-  Node wrapper that seeds `config.toml` with `shared_dirs = []`, reads the
+  Blood wrapper (`src/`) that seeds `config.toml` with `shared_dirs = []`, reads the
   login from `/run/secrets-agents/soulseek-{username,password}` (the password
   through `SOULSEEK_PASSWORD_CMD`, never argv) and runs `soulseek-rs daemon`
   under a watchdog that calls `daemon.stop` after two minutes with no queued

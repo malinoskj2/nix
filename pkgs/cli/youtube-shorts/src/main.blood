@@ -1,0 +1,23 @@
+namespace shorts
+
+const TOOL: str = "youtube-shorts"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Search the first page of YouTube's Shorts-only results, without downloading media.\n\nPrints JSON: the videos found, and what the search covered.",
+    after_help: "Failures carry a kind, such as rate_limited, consent_required or layout_changed, as 'Shorts search failed [kind]'.\n\nExample:\n  youtube-shorts 'sourdough scoring' --diagnostics-dir .tmp/youtube-search/1",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "QUERY", help: "What to search for")
+    query: str
+    @cli.Command(value_name: "DIR", help: "Save the response's HTML and HTTP metadata here; use a fresh folder for each query")
+    diagnostics_dir: Option<str>
+}
+
+pub fn main() -> u8 needs { kit.Http, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    kit.run<Args>(TOOL) { args => try report(args) }
+}
+
+fn report(args: Args) needs { kit.Http, std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    kit.print_json(search(args.query, args.diagnostics_dir)?)?
+}

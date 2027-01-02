@@ -3,8 +3,7 @@ import { mkdir, readdir, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import test from 'node:test'
 
-import { dense, fixture, generatedPrompt, modelFixtures, qwen4Files, until } from './launcher.fixture.ts'
-import { hasCode } from './processes.ts'
+import { dense, fixture, generatedPrompt, hasCode, modelFixtures, qwen4Files, until } from './launcher.fixture.ts'
 
 const timeout = 75000
 const oneShot = ['--model', 'regular', '--prompt-file', 'prompt.txt']
@@ -23,14 +22,14 @@ test('the one-shot CLI rejects Bonsai', { timeout }, async t => {
   const f = fixture(t)
   const result = await f.run('qwen-prompt', ['--model', 'bonsai', '--prompt-file', 'unused']).result
   assert.equal(result.code, 2, result.stderr)
-  assert.match(result.stderr, /invalid choice: 'bonsai'/u)
+  assert.match(result.stderr, /invalid value 'bonsai'/u)
 })
 
 test('both launchers refuse the retired --moe before starting a server', { timeout }, async t => {
   const f = fixture(t)
   const prompt = await f.run('qwen-prompt', ['--model', 'uncensored', '--prompt-file', 'prompt.txt', '--moe']).result
   assert.equal(prompt.code, 2, prompt.stderr)
-  assert.match(prompt.stderr, /unrecognized arguments: --moe/u)
+  assert.match(prompt.stderr, /unexpected argument '--moe'/u)
   const chat = await f.run('qwen-opencode', ['--uncensored', '--moe']).result
   assert.equal(chat.code, 2, chat.stderr)
   assert.match(chat.stderr, /--moe is gone: use --uncensored/u)
@@ -171,11 +170,10 @@ test('the supervised launcher verifies the OpenCode version before starting a ba
 
 for (const [filename, inputTimeout, expectedTimeout] of [
   ['-draft 1', '60', '60'],
-  ['prompt.txt', '٦٠', '60'],
-  ['--draft 2', ' +१_𝟵 ', '19'],
-  ['-١', '１２', '12'],
+  ['prompt.txt', '060', '60'],
+  ['./--draft', '19', '19'],
 ] as const) {
-  test(`one-shot argparse selects ${  JSON.stringify(filename)  } with timeout ${  JSON.stringify(inputTimeout)}`, { timeout }, async t => {
+  test(`one-shot selects ${  JSON.stringify(filename)  } with timeout ${  JSON.stringify(inputTimeout)}`, { timeout }, async t => {
     const f = fixture(t)
     const prompt = `Selected generated argument fixture: ${  filename  }\n`
     await writeFile(f.path(filename), prompt)
@@ -196,17 +194,12 @@ for (const [filename, inputTimeout, expectedTimeout] of [
   })
 }
 
-test('one-shot argparse distinguishes flags and Unicode decimal integer errors', { timeout }, async t => {
+test('a timeout is a positive whole number of seconds', { timeout }, async t => {
   const f = fixture(t)
-  const cases = [
-    [['--model', 'regular', '--prompt-file', '--timeout= 1'], /argument --prompt-file: expected one argument/u],
-    [[...oneShot, '--timeout', '-١'], /--timeout must be positive/u],
-    [[...oneShot, '--timeout', '①'], /argument --timeout: invalid int value/u],
-  ] as const
-  for (const [args, message] of cases) {
-    const result = await f.run('qwen-prompt', args, { SCENARIO: 'one-shot' }).result
+  for (const value of ['0', '-1', '1.5', 'bad', '1_9', '٦٠', '']) {
+    const result = await f.run('qwen-prompt', [...oneShot, `--timeout=${value}`], { SCENARIO: 'one-shot' }).result
     assert.equal(result.code, 2, result.stderr)
-    assert.match(result.stderr, message)
+    assert.match(result.stderr, /--timeout/u)
   }
   assert.equal(f.maybeRead('supervised.json'), '')
   assert.deepEqual(f.pids(), [])
@@ -228,26 +221,20 @@ test('a parent component after a symlink selects the target directory prompt', {
   assert(f.settled())
 })
 
-test('an earlier recognized option error takes precedence over help', { timeout }, async t => {
+test('help wins over a faulty value, and an unknown option over help', { timeout }, async t => {
   const f = fixture(t)
-  const malformed = [
-    ['qwen-prompt', ['--model', 'bonsai'], /invalid choice/u],
-    ['qwen-prompt', ['--timeout', 'bad'], /invalid int value/u],
-    ['qwen-opencode', ['--idle-minutes=bad'], /invalid float value/u],
-  ] as const
-  for (const [command, args, message] of malformed) {
-    const first = await f.run(command, [...args, '--help']).result
-    assert.equal(first.code, 2, first.stderr)
-    assert.match(first.stderr, message)
-    const help = await f.run(command, ['--help', ...args]).result
+  for (const [command, args] of [
+    ['qwen-prompt', ['--timeout', 'bad', '--help']],
+    ['qwen-prompt', ['--help', '--model', 'bonsai']],
+    ['qwen-opencode', ['--idle-minutes=bad', '--help']],
+  ] as const) {
+    const help = await f.run(command, args).result
     assert.equal(help.code, 0, help.stderr)
-    assert.match(help.stdout, /^usage:/u)
+    assert.match(help.stdout, new RegExp(`^Usage: ${command} `, 'mu'))
   }
-  for (const args of [['--unknown', '--help'], ['--help', '--timeout'], ['--help', '--m']]) {
-    const help = await f.run('qwen-prompt', args).result
-    assert.equal(help.code, 0, help.stderr)
-    assert.match(help.stdout, /^usage:/u)
-  }
+  const unknown = await f.run('qwen-prompt', ['--unknown', '--help']).result
+  assert.equal(unknown.code, 2, unknown.stderr)
+  assert.match(unknown.stderr, /unexpected argument '--unknown'/u)
 })
 
 test('one-shot execution timeout stops the harness and backend', { timeout }, async t => {

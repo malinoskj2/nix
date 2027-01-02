@@ -1,0 +1,100 @@
+namespace qwen
+
+priv const SUPERVISE_USAGE: str = "usage: qwen-supervise --kill-after SECONDS -- COMMAND..."
+priv const LEFTOVER_MS: i64 = 25
+priv const WITHOUT_WAITING: i32 = 1
+
+/// `--kill-after SECONDS -- COMMAND...`: runs the command in a session of its own and ends after
+/// everything it started has.
+fn supervise(args: [str], env: std.sys.EnvMap) -> u8
+    needs { Linux, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    if args.len < 4 || args[0] != "--kill-after" || args[2] != "--" || args[3] == "" { fail kit.usage(SUPERVISE_USAGE) }
+    let seconds = finite(args[1]) ?? -1.0
+    if seconds < 0.0 || seconds > 1_000_000.0 { fail kit.usage(SUPERVISE_USAGE) }
+    Linux.prctl(SET_CHILD_SUBREAPER, 1) catch { std.os.Errno { code } => fail cannot("supervise", std.sys.io_of(code, "")) }
+
+    let stops = Stops.watch(false)?
+    let code = try run_tree(args[3..args.len].to_vec(), env, (seconds * 1000.0).to_u64(), stops)
+    Stops.close(move stops)
+    code?
+}
+
+priv fn run_tree(words: Vec<str>, env: std.sys.EnvMap, kill_after_ms: u64, stops: Stops) -> u8
+    needs { Linux, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let root = Work.start(words, env, .{
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true, detached: true,
+    })?
+    let exit = try tend(mut root, kill_after_ms, stops)
+    Work.close(move root)
+    match exit? {
+        .Code { code } => code,
+        .Signal { number } => 128 + number,
+        .Unknown => 1,
+    }
+}
+
+/// Passes stop signals on and kills what outlives the first one by `kill_after_ms`. Orphans of the
+/// command become this process's children, so none is left once it has no children.
+priv fn tend(mut root: Work, kill_after_ms: u64, stops: Stops) -> std.sys.Exit
+    needs { Linux, std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let group = Linux.syscall(PIDFD_OPEN, root.pid.to_u64(), 0, 0, 0) ?? -1
+    let ended: Option<std.sys.Exit> = .None
+    let asked: Option<std.time.Timer> = .None
+    loop {
+        if ended.is_none() { ended = root.ended_within(SLICE_NS)? }
+        while stops.next() is .Some(signal) {
+            pass_on(signal.number(), group, root.pid, ended.is_none())
+            if asked.is_none() { asked = .Some(std.time.Timer.start()) }
+        }
+        if asked is .Some(timer) && timer.elapsed_ms() >= kill_after_ms {
+            for child in children() { let _ = std.sys.ProcSys.kill(child, SIGKILL) }
+        }
+        if ended is .Some(exit) {
+            if reap_all() { return exit }
+            std.time.sleep(std.time.millis(LEFTOVER_MS))
+        } else {
+            for child in children() { if child != root.pid { reap(child) } }
+        }
+    }
+}
+
+/// Signals the command's group. Its number can't belong to anyone else while the command or a child
+/// in the group hasn't been reaped.
+priv fn pass_on(signal: i32, group: i64, root: i32, root_is_there: bool) needs { Linux, std.sys.Fs, std.sys.ProcSys } {
+    if group >= 0 && (try Linux.syscall(PIDFD_SEND_SIGNAL, group.to_u64(), signal.to_u64(), 0, PIDFD_SIGNAL_PROCESS_GROUP)).is_ok() { return }
+    let is_ours = root_is_there
+    for child in children() { if (Linux.getpgid(child) ?? 0) == root { is_ours = true } }
+    if is_ours { let _ = std.sys.ProcSys.kill(0 - root, signal) }
+}
+
+/// This process's children. Nothing else reaps them, so their pids stay theirs.
+priv fn children() -> Vec<i32> needs { std.sys.Fs } {
+    let found: Vec<i32> = []
+    for task in std.sys.Fs.list("/proc/self/task") ?? [] {
+        let listed = std.sys.Fs.read("/proc/self/task/${task.name}/children") ?? []
+        for pid in std.text.split_whitespace(std.text.from_utf8_lossy(listed)) {
+            let number = std.num.parse_i64(pid) ?? 0
+            if number > 1 { found.push(number.to_i32()) }
+        }
+    }
+    found
+}
+
+priv fn reap(pid: i32) -> i32 needs { std.sys.ProcSys } {
+    let status = std.sys.SpawnStatus { value: 0 }
+    std.sys.ProcSys.wait(pid, mut status, WITHOUT_WAITING) ?? -1
+}
+
+/// Reaps what has ended, and says whether no child is left.
+priv fn reap_all() -> bool needs { std.sys.ProcSys } {
+    loop {
+        let pid = reap(-1)
+        if pid <= 0 { return pid < 0 }
+    }
+}

@@ -1,0 +1,59 @@
+namespace captions
+
+const TOOL: str = "youtube-captions"
+const TRANSCRIPT: str = "transcript.json"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Write a YouTube video's timed captions to transcript.json in the current folder, without fetching audio or video.\n\nIt tries creator captions first and automatic captions in the spoken language next, and prints the source, the language and the transcript's path. yt-dlp's caption files stay beside the transcript, so run it in a fresh folder.",
+    after_help: "Exit codes:\n  0 success, 1 failure, 2 refused command line, 3 no usable captions\n\nExample:\n  youtube-captions 'https://www.youtube.com/watch?v=dQw4w9WgXcQ' en",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "URL", help: "One YouTube video or Short")
+    url: str
+    @cli.Command(positional: true, value_name: "LANGUAGE", help: "Language code to try first, instead of the video's own")
+    language: Option<str>
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    provide { YtDlp } { kit.run<Args>(TOOL) { args => try write_transcript(args) } }
+}
+
+fn write_transcript(args: Args) needs { Captions, std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    let path = absolute(TRANSCRIPT)?
+    if std.sys.Fs.exists(path) ?? false { fail already_there(path) }
+    let info = std.json.Value.parse(Captions.metadata(args.url)?) catch {
+        _ => fail kit.failed("yt-dlp gave no metadata for ${args.url}"),
+    }
+    if text_at(info, "extractor_key") != "Youtube" || text_at(info, "_type") == "playlist" {
+        fail kit.failed("${args.url} is not one YouTube video")
+    }
+    let .Some(found) = read_captions(info, args.language.clone() ?? text_at(info, "language")) else {
+        fail kit.Failed {
+            kind: "no_captions",
+            message: "No usable timestamped captions. Continue with audio transcription.",
+            code: 3,
+        }
+    }
+    create(path, std.json.encode_pretty(transcript_of(info, found)))?
+    kit.print("${found.source} ${found.language} $path\n")?
+}
+
+priv fn absolute(name: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    try { "${std.sys.Fs.resolve(".")?}/$name" } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read the current folder: $kind"),
+    }
+}
+
+priv fn already_there(path: str) -> kit.Failed { kit.failed("$path already exists; run it in a fresh folder") }
+
+priv fn create(path: str, text: str) needs { std.sys.Fs } fails { kit.Failed } {
+    try {
+        let file = std.sys.Fs.open(path, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, text)?
+    } catch {
+        std.sys.IoError { kind: .Exists, .. } => fail already_there(path),
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot write $path: $kind"),
+    }
+}

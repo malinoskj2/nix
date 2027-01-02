@@ -1,0 +1,190 @@
+namespace answers
+
+const ANSWERS_PAGE: str = "https://www.reddit.com/answers/"
+const USER_AGENT: str = "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/140.0.0.0 Safari/537.36"
+const FEATURES: [str; 7] = [
+    "ra:source", "ra:inline_quote", "ra:block_quote", "ra:post_sources", "ra:post_source", "ra:subreddit_sources",
+    "ra:subreddit_source",
+]
+const MAX_REDIRECTS: u64 = 3
+
+/// An anonymous visit to Reddit. It remembers every cookie and token so they can be hidden.
+pub struct Session { limit: Limit, cookies: Vec<(str, str)> = [], seen: Vec<str> = [], token: str = "" }
+
+pub fn session_within(limit: Limit) -> Session { .{ limit } }
+
+pub fn Session.secrets(session: Session) -> Vec<str> { [value.clone() for value in session.seen if value.len >= 6] }
+
+priv fn remember(mut session: Session, secret: str) {
+    if secret == "" { return }
+    session.seen.push(secret.clone())
+    let plain = ""
+    if (try std.url.decode_component(secret, mut plain)) is .Ok(_) && plain != secret { session.seen.push(plain) }
+}
+
+priv fn cookie(session: Session, name: str) -> str {
+    for (known, value) in session.cookies { if known == name { return value.clone() } }
+    ""
+}
+
+priv fn cookie_header(session: Session) -> kit.Header {
+    .{ name: "Cookie", value: std.text.join(["$name=$value" for (name, value) in session.cookies], "; ") }
+}
+
+priv fn store_cookies(mut session: Session, response: kit.Response) {
+    for header in response.headers {
+        if header.name != "set-cookie" { continue }
+        let pair = header.value.split(";")[0].clone()
+        let equals = std.text.find(pair, "=") ?? 0
+        if equals == 0 { continue }
+        let name = pair[0..equals].trim().clone()
+        let value = pair[equals + 1..pair.len].trim().clone()
+        remember(mut session, value)
+        if value == "" || is_expired(header.value) {
+            session.cookies = [known.clone() for known in session.cookies if known.0 != name]
+        } else {
+            set(mut session.cookies, name, value)
+        }
+    }
+}
+
+priv fn is_expired(cookie: str) -> bool {
+    let lower = std.text.ascii_lower_str(cookie)
+    for part in lower.split("max-age=0") { if part.len < lower.len && (part == "" || !is_word(part.byte(0))) { return true } }
+    false
+}
+
+/// Sends a request as `what`, following redirects that stay on www.reddit.com. Anything but a
+/// success is a failure.
+fn send(mut session: Session, request: kit.Request, what: str) -> kit.Response needs { kit.Http, std.sys.Clock } fails { Trouble } {
+    let next = request.clone()
+    next.headers.push(.{ name: "User-Agent", value: USER_AGENT })
+    for _ in 0..=MAX_REDIRECTS {
+        next.timeout_s = (session.limit.left_ms()? + 999) / 1000
+        let response = match try kit.Http.send(next) {
+            .Ok(response) => response,
+            .Err(.TimedOut) => fail trouble(.Timeout, "$what timed out"),
+            .Err(.Broken(reason)) => fail trouble(.Network, "$what failed ($reason)"),
+        }
+        if next.url.starts_with("$SITE/") { store_cookies(mut session, response) }
+        let location = response.header("location") ?? ""
+        if response.status < 300 || response.status >= 400 || location == "" {
+            if response.status >= 200 && response.status < 300 { return response }
+            fail refused(response.status, what)
+        }
+        let target = try std.url.resolve(next.url, location)
+        if target is .Ok(url) && url.text.starts_with("$SITE/") && next.method == "GET" { next.url = url.text.clone() } else {
+            fail changed("$what redirected somewhere unexpected")
+        }
+    }
+    fail changed("$what redirected too many times")
+}
+
+priv fn refused(status: u64, what: str) -> Trouble {
+    if status == 401 || status == 403 { return trouble(.Blocked, "$what was refused with HTTP $status") }
+    if status == 429 { return trouble(.RateLimited, "$what was rate limited (HTTP 429)") }
+    changed("$what returned unexpected HTTP $status")
+}
+
+fn page(mut session: Session, url: str, what: str) -> str needs { kit.Http, std.sys.Clock } fails { Trouble } {
+    let headers: Vec<kit.Header> = [.{ name: "Accept", value: "text/html" }, cookie_header(session)]
+    send(mut session, .{ url: url.clone(), headers }, what)?.text()
+}
+
+/// Passes the JavaScript check, which leaves the session with its cookies.
+pub fn open_session(mut session: Session) needs { kit.Http, std.sys.Clock } fails { Trouble } {
+    let html = page(mut session, ANSWERS_PAGE, "Loading reddit.com/answers")?
+    let solved = solve_challenge(html)
+    if solved is .Some(answer) { html = page(mut session, answer, "Answering Reddit's JS challenge")? }
+    if cookie(session, "csrf_token") != "" { return }
+    let lower = std.text.ascii_lower_str(html)
+    let message = if lower.contains("g-recaptcha") || lower.contains("prove your humanity") {
+        "Reddit served a CAPTCHA instead of the page"
+    } else if solved.is_none() {
+        "Reddit's anonymous session bootstrap changed (no JS challenge or csrf_token cookie)"
+    } else {
+        "Reddit did not accept the JS challenge solution"
+    }
+    fail trouble(.Challenge, message)
+}
+
+pub fn take_token(mut session: Session) needs { kit.Http, std.sys.Clock } fails { Trouble } {
+    let what = "Requesting an anonymous token"
+    let question = std.json.object()
+    question.push("csrf_token", .Str { value: cookie(session, "csrf_token") })
+    let request = kit.Request {
+        url: "$SITE/svc/shreddit/token",
+        method: "POST",
+        headers: [
+            .{ name: "Accept", value: "application/json" },
+            .{ name: "Content-Type", value: "application/json" },
+            cookie_header(session),
+            .{ name: "Origin", value: SITE },
+            .{ name: "Referer", value: ANSWERS_PAGE },
+        ],
+        body: .Some(std.json.ObjectBuilder.finish(move question).encode()),
+    }
+    let response = send(mut session, request, what)?
+    let .Ok(answer) = try std.json.Value.parse_bytes(response.body) else {
+        fail changed("$what returned something other than JSON")
+    }
+    session.token = text(answer, "token") ?? ""
+    if session.token == "" { fail changed("$what returned no token") }
+    let token = session.token.clone()
+    remember(mut session, token)
+}
+
+@derive(std.Json)
+priv struct Question { format: str, query: str, source: str, correlationId: str, supportedFeatures: Vec<str> }
+
+pub fn ask(mut session: Session, query: str) -> Answer needs { kit.Http, std.sys.Clock, std.sys.Random } fails { Trouble } {
+    let what = "Asking Reddit Answers"
+    let .Ok(uuid) = try std.Uuid.v4() else { fail changed("$what needs random numbers, and the system gave none") }
+    let id = uuid.text()
+    let request = kit.Request {
+        url: "https://answers.reddit.com/v1/answers/$id",
+        method: "POST",
+        headers: [
+            .{ name: "Accept", value: "text/event-stream" },
+            .{ name: "Authorization", value: "Bearer ${session.token}" },
+            .{ name: "Content-Type", value: "application/json" },
+            .{ name: "X-Reddit-App-Name", value: "web3x" },
+            .{ name: "Origin", value: SITE },
+            .{ name: "Referer", value: "$SITE/" },
+        ],
+        body: .Some(std.json.encode(Question {
+            format: "RTJSON",
+            query: query.clone(),
+            source: "ANSWERS",
+            correlationId: "${id}__${now_text()}",
+            supportedFeatures: [feature.clone() for feature in FEATURES],
+        })),
+    }
+    let response = send(mut session, request, what)?
+    if !(response.header("content-type") ?? "").starts_with("text/event-stream") {
+        fail changed("$what did not return an event stream")
+    }
+    let secrets = session.secrets()
+    read_stream(response.text()) { raw => redact(raw, secrets) }?
+}
+
+/// The time in milliseconds, as JavaScript writes it.
+priv fn now_text() -> str needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    let ms = "${ns / 1_000_000 % 1000 + 1000}"
+    "${std.time.format_rfc3339(.{ ns: ns - ns % 1_000_000_000 })[0..19]}.${ms[1..4]}Z"
+}
+
+/// The page with a card for each thread.
+pub fn thread_cards(mut session: Session, ids: [str]) -> str needs { kit.Http, std.sys.Clock } fails { Trouble } {
+    let list = uri_text("[${std.text.join([quoted(id) for id in ids], ",")}]")
+    page(mut session, "$SITE/svc/shreddit/guides-recommended-posts/$list?tl=en", "Looking up cited threads")?
+}
+
+/// `text` as JavaScript's `encodeURIComponent` writes it.
+pub fn uri_text(text: str) -> str {
+    let out = ""
+    std.url.encode_component(mut out, text)
+    for (code, sign) in [("%21", "!"), ("%27", "'"), ("%28", "("), ("%29", ")"), ("%2A", "*")] { out = out.replace(code, sign) }
+    out
+}

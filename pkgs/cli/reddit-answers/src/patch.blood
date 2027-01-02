@@ -1,0 +1,151 @@
+namespace answers
+
+priv enum Change { Insert { value: std.json.Value }, Replace { value: std.json.Value }, Remove }
+
+/// `state` after a JSON Patch.
+pub fn apply_patch(state: std.json.Value, operations: std.json.Value) -> std.json.Value fails { Trouble } {
+    let .List { items } = operations else { fail unpatchable("patch event is not a JSON Patch array") }
+    let next = state.clone()
+    for i in 0..items.len() { next = apply(next, items[i])? }
+    next
+}
+
+priv fn unpatchable(reason: str) -> Trouble { changed("Reddit Answers sent a patch this client cannot apply: $reason") }
+
+priv fn apply(state: std.json.Value, operation: std.json.Value) -> std.json.Value fails { Trouble } {
+    if !operation.is_object() { fail unpatchable("JSON Patch operation is not an object") }
+    let kind = field(operation, "op")?
+    let path = field(operation, "path")?
+    match kind {
+        "add" => changed_at(state, pointer(path)?, path, .Insert { value: value_of(operation, kind)? })?,
+        "replace" => changed_at(state, pointer(path)?, path, .Replace { value: value_of(operation, kind)? })?,
+        "remove" => changed_at(state, pointer(path)?, path, .Remove)?,
+        "move" => {
+            let from = field(operation, "from")?
+            if from == path { return state.clone() }
+            let value = value_at(state, from)?
+            changed_at(changed_at(state, pointer(from)?, from, .Remove)?, pointer(path)?, path, .Insert { value })?
+        },
+        "copy" => changed_at(state, pointer(path)?, path, .Insert { value: value_at(state, field(operation, "from")?)? })?,
+        "test" => {
+            let wanted = value_of(operation, kind)?
+            if !same(value_at(state, path)?, wanted) { fail unpatchable("JSON Patch test failed at ${quoted(path)}") }
+            state.clone()
+        },
+        _ => fail unpatchable("unknown JSON Patch operation ${quoted(kind)}"),
+    }
+}
+
+priv fn field(operation: std.json.Value, name: str) -> str fails { Trouble } {
+    let .Some(value) = text(operation, name) else { fail unpatchable("JSON Patch operation lacks a string $name") }
+    value
+}
+
+priv fn value_of(operation: std.json.Value, kind: str) -> std.json.Value fails { Trouble } {
+    if !has(operation, "value") { fail unpatchable("JSON Patch $kind operation lacks a value") }
+    at(operation, "value")
+}
+
+priv fn pointer(path: str) -> Vec<str> fails { Trouble } {
+    if path == "" { return [] }
+    let .Ok(rest) = try std.text.strip_prefix(path, "/") else { fail unpatchable("invalid JSON Patch path ${quoted(path)}") }
+    [part.replace("~1", "/").replace("~0", "~") for part in rest.split("/")]
+}
+
+priv fn value_at(state: std.json.Value, path: str) -> std.json.Value fails { Trouble } {
+    let value = state.clone()
+    for key in pointer(path)? { value = child(value, key, path)? }
+    value
+}
+
+priv fn child(container: std.json.Value, key: str, path: str) -> std.json.Value fails { Trouble } {
+    match container {
+        .List { items } => items[index_in(items.len(), key, path, false)?].clone(),
+        _ => {
+            if !container.is_object() || !has(container, key) { fail unpatchable("JSON Patch path ${quoted(path)} does not exist") }
+            at(container, key)
+        },
+    }
+}
+
+priv fn index_in(count: u64, key: str, path: str, insert: bool) -> u64 fails { Trouble } {
+    if insert && key == "-" { return count }
+    let digits = std.text.skip_bytes(key, 0) { b => std.text.is_ascii_digit(b) }
+    if digits == 0 || digits != key.len || (key.len > 1 && key.byte(0) == '0') {
+        fail unpatchable("invalid array index in ${quoted(path)}")
+    }
+    let index = std.text.parse_u64(key) ?? std.u64.MAX
+    if index > count || (!insert && index == count) { fail unpatchable("array index out of range in ${quoted(path)}") }
+    index
+}
+
+/// `state` with `change` made where `keys` lead. `path` is the whole path, for messages.
+priv fn changed_at(state: std.json.Value, keys: [str], path: str, change: Change) -> std.json.Value fails { Trouble } {
+    if keys.len == 0 {
+        return match change {
+            .Insert { value } => value.clone(),
+            .Replace { value } => value.clone(),
+            .Remove => fail unpatchable("JSON Patch path has no parent"),
+        }
+    }
+    let key = keys[0].clone()
+    if keys.len > 1 {
+        let inner = changed_at(child(state, key, path)?, keys[1..keys.len], path, change)?
+        return with_member(state, key, path, .Replace { value: inner })?
+    }
+    with_member(state, key, path, change)?
+}
+
+priv fn with_member(state: std.json.Value, key: str, path: str, change: Change) -> std.json.Value fails { Trouble } {
+    match state {
+        .List { items } => {
+            let index = index_in(items.len(), key, path, change is .Insert { .. })?
+            let out: buf<std.json.Value> = std.buf.new()
+            for i in 0..items.len() {
+                if i != index { out.push(items[i].clone()); continue }
+                match change {
+                    .Insert { value } => { out.push(value.clone()); out.push(items[i].clone()) },
+                    .Replace { value } => out.push(value.clone()),
+                    .Remove => {},
+                }
+            }
+            if index == items.len() && change is .Insert { value } { out.push(value.clone()) }
+            .List { items: out }
+        },
+        .Object { keys, values } => {
+            let known = has(state, key)
+            if !known && !(change is .Insert { .. }) { fail unpatchable("JSON Patch path ${quoted(path)} does not exist") }
+            let object = std.json.object()
+            for i in 0..keys.len() {
+                if keys[i] != key { object.push(keys[i], values[i]); continue }
+                match change {
+                    .Insert { value } => object.push(key, value),
+                    .Replace { value } => object.push(key, value),
+                    .Remove => {},
+                }
+            }
+            if !known && change is .Insert { value } { object.push(key, value) }
+            std.json.ObjectBuilder.finish(move object)
+        },
+        _ => fail unpatchable("JSON Patch path ${quoted(path)} is not inside an object or array"),
+    }
+}
+
+/// Whether two values are equal, whatever the order of their members.
+priv fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    match a {
+        .List { items } => {
+            let .List { items: others } = b else { return false }
+            if items.len() != others.len() { return false }
+            for i in 0..items.len() { if !same(items[i], others[i]) { return false } }
+            true
+        },
+        .Object { keys, values } => {
+            if !b.is_object() || b.len() != keys.len() { return false }
+            for i in 0..keys.len() { if !has(b, keys[i]) || !same(values[i], at(b, keys[i])) { return false } }
+            true
+        },
+        .Number { .. } => b.is_number() && a.as_f64() == b.as_f64(),
+        _ => a.encode() == b.encode(),
+    }
+}

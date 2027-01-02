@@ -1,0 +1,77 @@
+namespace soulseek
+
+/// The options of soulseek-rs that take the next argument as their value.
+const VALUED: [str; 19] = [
+    "-u", "--username", "-p", "--password", "--password-cmd", "--server", "--listener-port", "-d", "--download-dir",
+    "--shared-dir", "-c", "--max-concurrent-downloads", "--search-timeout", "--daemon", "--daemon-token", "--config",
+    "--log-file", "--bind", "--upload-slots",
+]
+
+/// The commands that log in to Soulseek.
+const NETWORK: [str; 14] = [
+    "search", "download", "transfer", "get", "browse", "wish", "room", "message", "serve", "daemon", "user", "watch",
+    "whoami", "account",
+]
+
+const DAEMON_CONTROLS: [str; 4] = ["status", "stop", "token", "help"]
+
+fn among(names: [str], name: str) -> bool {
+    for known in names { if known == name { return true } }
+    false
+}
+
+/// What the wrapper needs to know of a command line that it hands on unchanged.
+pub struct CommandLine { pub words: Vec<str>, pub options: Vec<str>, pub config: Option<str> }
+
+pub fn read_command_line(args: [str]) -> CommandLine {
+    let words: Vec<str> = []
+    let options: Vec<str> = []
+    let config: Option<str> = .None
+    let i = 0
+    while i < args.len {
+        let arg = args[i]
+        i += 1
+        if arg == "--" {
+            for word in args[i..args.len] { words.push(word.clone()) }
+            break
+        }
+        if arg == "-" || !arg.starts_with("-") { words.push(arg.clone()); continue }
+        let equals = std.text.find(arg, "=") ?? arg.len
+        let joined = arg.starts_with("--") && equals < arg.len
+        let name = if joined { arg[0..equals].clone() } else { arg.clone() }
+        let value: Option<str> = .None
+        if joined {
+            value = .Some(arg[equals + 1..arg.len].clone())
+        } else if among(VALUED, name) {
+            if i < args.len { value = .Some(args[i].clone()) }
+            i += 1
+        }
+        if name == "--config" { config = value }
+        options.push(name)
+    }
+    CommandLine { words, options, config }
+}
+
+pub fn CommandLine.has(line: CommandLine, names: [str]) -> bool {
+    for name in names { if among(line.options, name) { return true } }
+    false
+}
+
+priv fn CommandLine.word(line: CommandLine, at: u64) -> str { line.words.get(at) ?? "" }
+
+pub fn CommandLine.only_informs(line: CommandLine) -> bool {
+    line.has(["-h", "--help", "-V", "--version"]) || line.word(0) == "help"
+}
+
+priv fn CommandLine.controls_daemon(line: CommandLine) -> bool {
+    line.word(0) == "daemon" && among(DAEMON_CONTROLS, line.word(1))
+}
+
+pub fn CommandLine.starts_daemon(line: CommandLine) -> bool {
+    line.word(0) == "daemon" && !line.controls_daemon() && !line.only_informs()
+}
+
+/// Whether the command logs in by itself when no daemon does it.
+pub fn CommandLine.logs_in(line: CommandLine) -> bool {
+    among(NETWORK, line.word(0)) && !line.controls_daemon() && !line.only_informs()
+}

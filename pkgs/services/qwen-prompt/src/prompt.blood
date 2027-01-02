@@ -1,0 +1,147 @@
+namespace qwen
+
+@derive(Copy, Eq, Show, cli.Value)
+pub enum Variant { Regular, Uncensored }
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Send a prompt to local Qwen through OpenCode and print its events as JSON lines.\n\nEach run starts its own model server behind llama-swap and stops it at the end. The prompt reaches OpenCode unchanged.",
+    after_help: "Exit codes: OpenCode's own, 130 after an interruption, 2 for a refused command line, 1 for any other failure.\n\nExample:\n  qwen-prompt --prompt-file .tmp/question.md --timeout 600",
+)
+pub struct PromptArgs {
+    @cli.Command(value_name: "FILE", help: "The prompt, as UTF-8 text")
+    prompt_file: str
+    @cli.Command(default: "regular", help: "Qwen 4 35B-A3B (regular) or Qwen 4 35B-A3B Uncensored")
+    model: Variant
+    @cli.Command(help: "Run regular Qwen on llama.cpp instead of Basalt")
+    llama: bool
+    @cli.Command(value_name: "SECONDS", default: "1800", help: "How long OpenCode may take")
+    timeout: u64
+    @cli.Command(hidden: true, help: "Ignored")
+    project: Option<str>
+    @cli.Command(hidden: true, help: "The run is already under qwen-supervise")
+    supervised: bool
+}
+
+fn run_prompt(args: PromptArgs, config: Settings) -> u8
+    needs {
+        std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio,
+    }
+    fails { kit.Failed }
+{
+    if args.timeout == 0 { fail kit.usage("--timeout must be at least 1 second") }
+    if args.timeout > 1_000_000_000 { fail kit.usage("--timeout is too long") }
+    if args.llama && args.model != .Regular { fail kit.usage("--llama needs --model regular") }
+    let prompt = std.sys.Fs.read(args.prompt_file) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read ${args.prompt_file}: ${kind.message()}"),
+    }
+    if !is_prompt(prompt) { fail kit.usage("the prompt must be nonempty UTF-8 text without NUL characters") }
+    let file = std.sys.Fs.resolve(args.prompt_file) catch { e => fail cannot("find", e) }
+
+    let model: Model = if args.model == .Regular { .Regular } else { .Uncensored }
+    let source = Source { model }
+    if model == .Regular && !args.llama { source.pack = pack_or_notice(config) ?? "" }
+    require_programs(config.env, ["opencode", source.server(), SUPERVISOR, "llama-swap", "curl"])?
+    let words: Vec<str> = [
+        config.program.clone(), "--model", if model == .Regular { "regular" } else { "uncensored" }, "--prompt-file", file, "--timeout",
+        "${args.timeout}",
+    ]
+    if model == .Regular && source.pack == "" { words.push("--llama") }
+
+    let lease = if source.pack != "" { "MODEL_GENERATED_PATH" } else { "MODEL_LOAD_ROOT" }
+    if config.env.get(lease).is_none() && has_tiers(config)? {
+        let wanted: Vec<str> = if source.pack != "" { ["--generated", source.pack.clone()] } else { [model.alias()] }
+        return turn_into(leased(config, wanted, words), config.env)?
+    }
+    if source.pack == "" { source.path = resolve_model(config, model.alias(), model.file())? }
+    if args.supervised { return serve_prompt(config, source, prompt, args.timeout)? }
+    words.push("--supervised")
+    turn_into(supervised(config, words), config.env)?
+}
+
+fn is_prompt(bytes: Vec<u8>) -> bool {
+    let text = bytes.view_of().to_str() catch { std.Malformed { .. } => return false }
+    let has_text = false
+    for char in text.chars() {
+        if char == '\0' { return false }
+        if !std.text.is_whitespace(char) && !(char >= '\u{1c}' && char <= '\u{1f}') { has_text = true }
+    }
+    has_text
+}
+
+priv fn serve_prompt(config: Settings, source: Source, prompt: Vec<u8>, timeout_s: u64) -> u8
+    needs {
+        std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio,
+    }
+    fails { kit.Failed }
+{
+    check_open_code(config.env, "opencode")?
+    let stops = Stops.watch(false)?
+    let code = try {
+        let folder = private_folder("qwen-prompt", config.env)?
+        let answered = try prompt_in(config, source, folder, prompt, timeout_s, stops)
+        std.sys.Fs.remove_tree(folder) ?? ()
+        answered?
+    }
+    Stops.close(move stops)
+    code?
+}
+
+/// A new folder that only this user can read.
+fn private_folder(prefix: str, env: std.sys.EnvMap) -> str needs { std.sys.Fs, std.sys.Random } fails { kit.Failed } {
+    let parent = env.get("TMPDIR") ?? "/tmp"
+    let folder = "${if parent == "" { "/tmp" } else { parent }}/$prefix-${random_hex(8)?}"
+    std.sys.Fs.create_dir_mode(folder, 0o700) catch { e => fail cannot("create", e) }
+    folder
+}
+
+priv fn prompt_in(config: Settings, source: Source, folder: str, prompt: Vec<u8>, timeout_s: u64, stops: Stops) -> u8
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let key = random_hex(24)?
+    let plan = SwapPlan {
+        folder: folder.clone(), port: free_port()?, key: key.clone(), load_timeout_s: std.num.min(timeout_s, 300), shows_loading: false,
+    }
+    let server_port = free_port()?
+    let content = only_local(plan.port, [listed(source.model, "qwen", source.model.title())], "qwen")
+    let env = open_code_environment(config.env, content, key, .Some("$folder/opencode.json"))?
+    let server = server_command(config, source, .{ alias: "qwen", port: server_port, key, folder: folder.clone() })?
+    let served = Served { alias: "qwen", title: "Local Qwen", port: server_port, words: guarded(config, server) }
+    let swap = Swap.start(config, plan, [served], .None, stops)?
+    let code = try {
+        swap.load(config, plan.load_timeout_s, stops)?
+        harness_answer(env, prompt, timeout_s, stops)?
+    }
+    Swap.stop(move swap, config)
+    stops.check()?
+    code?
+}
+
+priv fn harness_answer(env: std.sys.EnvMap, prompt: Vec<u8>, timeout_s: u64, stops: Stops) -> u8
+    needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let words: Vec<str> = ["opencode", "run", "--standalone", "--auto", "--model", "local-qwen/qwen", "--format", "json"]
+    let harness = Work.start(words, env, .{
+        stdin: .Pipe, stdout: .Inherit, stderr: .Inherit, own_group: true, reset_sigpipe: true, detached: true,
+    })?
+    let code = try feed_and_wait(mut harness, prompt, timeout_s, stops)
+    harness.stop(10, true)
+    Work.close(move harness)
+    code?
+}
+
+priv fn feed_and_wait(mut harness: Work, prompt: Vec<u8>, timeout_s: u64, stops: Stops) -> u8
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let timer = std.time.Timer.start()
+    let sent: u64 = 0
+    loop {
+        sent = harness.feed(prompt.view_of(), sent)?
+        if harness.ended_within(SLICE_NS)? is .Some(exit) { return status_of(exit) }
+        stops.check()?
+        if timer.elapsed_ms() >= timeout_s * 1000 { fail kit.failed("OpenCode timed out after $timeout_s seconds") }
+    }
+}

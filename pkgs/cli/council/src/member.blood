@@ -1,0 +1,202 @@
+namespace council
+
+@derive(Copy, Eq, Show)
+pub enum Member { Codex, Claude, Gemini }
+
+pub struct Request {
+    pub prompt: str
+    pub prompt_file: str
+    pub folder: str
+    pub timeout_s: u64
+    pub host: Host
+}
+
+/// What the members' programs are started with.
+pub struct Host { pub home: str, pub path: Vec<str>, pub environment: Vec<str> }
+
+fn this_host() -> Host needs { std.sys.Env } {
+    let environment: Vec<str> = []
+    for entry in std.sys.Env.snapshot().entries_bytes() {
+        let name = std.text.from_utf8_lossy(entry.key)
+        if name != "CLAUDECODE" { environment.push("$name=${std.text.from_utf8_lossy(entry.value)}") }
+    }
+    Host { home: std.sys.home_dir() ?? "", path: (std.sys.Env.var("PATH") ?? "/bin:/usr/bin").split(":"), environment }
+}
+
+/// What one member did. `status` is "ok" or "failed: …".
+pub struct Outcome {
+    pub member: Member
+    pub status: str
+    pub seconds: u64
+    pub answer: str
+    pub log: str
+    pub log_tail: str
+}
+
+const LOG_TAIL: u64 = 600
+const SLICE_NS: u64 = 50_000_000
+const GRACE_MS: u64 = 5000
+
+pub fn Member.name(member: Member) -> str {
+    match member { .Codex => "codex", .Claude => "claude", .Gemini => "gemini" }
+}
+
+pub fn Member.label(member: Member) -> str {
+    match member {
+        .Codex => "Codex gpt-6.3-astra (medium)",
+        .Claude => "Claude Opus 5.5 (medium)",
+        .Gemini => "Gemini 4 Neon (high)",
+    }
+}
+
+fn command_for(member: Member, request: Request, answer: str) -> Vec<str> {
+    match member {
+        .Codex => [
+            "codex", "exec", "--model", "gpt-6.3-astra", "--effort", "medium", "--sandbox", "read-only", "--ephemeral",
+            "--skip-git-repo-check", "--color", "never", "-o", answer.clone(), "-",
+        ],
+        .Claude => [
+            "claude", "-p", "--model", "claude-opus-5-5", "--effort", "medium", "--permission-mode", "plan", "--tools",
+            "Read,Grep,Glob", "--no-session-persistence", "--output-format", "text",
+        ],
+        .Gemini => gemini_command(request),
+    }
+}
+
+pub fn ask(member: Member, request: Request) -> Outcome
+    needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random }
+{
+    let answer = "${request.folder}/${member.name()}.md"
+    let log = "${request.folder}/${member.name()}.log"
+    let stream = "${request.folder}/${member.name()}.jsonl"
+    let timer = std.time.Timer.start()
+    let launched = launch(member, request, .{ answer: answer.clone(), log: log.clone(), stream: stream.clone() })
+    let status = if member == .Gemini { settle_gemini(launched, stream, answer, request.timeout_s) } else { launched }
+    if status == "ok" && (text_if_any(answer) ?? "").trim() == "" { status = "failed: empty answer" }
+    let log_tail = if status == "ok" || status == NOT_SIGNED_IN { "" } else { last_of(log) }
+    Outcome { member, status, seconds: (timer.elapsed_ms() + 500) / 1000, answer, log, log_tail }
+}
+
+priv struct Files { answer: str, log: str, stream: str }
+
+/// Runs the member's program until it ends or its time is up, and answers its status.
+priv fn launch(member: Member, request: Request, files: Files) -> str
+    needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random }
+{
+    let words = command_for(member, request, files.answer)
+    let exe = words[0].clone()
+    try {
+        write_private(files.log, "")?
+        if member == .Gemini { install_agent(request.host.home)? }
+        let out = match member { .Codex => files.log.clone(), .Claude => files.answer.clone(), .Gemini => files.stream.clone() }
+        if member != .Codex { write_private(out, "")? }
+        let .Some(child) = start(words, out, files.log, request.host)? else { return "failed: $exe not found on PATH" }
+        // The pid reads 0 once the child is reaped, and 0 would signal the council's own group.
+        let leader = child.pid()
+        let watched = try watch(mut child, member, request, files)
+        stop_group(mut child, leader)
+        std.sys.IoChild.abort(move child)
+        watched?
+    } catch {
+        kit.Failed { message, .. } => "failed: $message",
+        std.sys.IoError { kind: .Other { code: 8 }, .. } => "failed: cannot run $exe: the file is not a program",
+        std.sys.IoError { kind, .. } => "failed: cannot run $exe: ${kind.message()}",
+    }
+}
+
+/// Starts the first program of that name on PATH that the system can run. A file it can't run is
+/// never handed to a shell.
+priv fn start(words: Vec<str>, out: str, log: str, host: Host) -> Option<std.sys.IoChild>
+    needs { std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let refused: Option<std.sys.IoError> = .None
+    for folder in host.path {
+        let command = std.sys.argv_command(words)
+        command.program = "${if folder == "" { "." } else { folder }}/${words[0]}"
+        command.env = .Some(host.environment.clone())
+        let started = try std.sys.spawn_io(command, .{
+            stdin: if words[0] == "agy" { .Null } else { .Pipe },
+            stdout: .File { path: out.clone(), append: true },
+            stderr: .File { path: log.clone(), append: true },
+            own_group: true,
+            reset_sigpipe: true,
+            detached: true,
+        })
+        match started {
+            .Ok(child) => return .Some(child),
+            .Err(std.sys.IoError { kind: .NotFound | .NotDir, .. }) => {},
+            .Err(error) => if refused.is_none() { refused = .Some(error) },
+        }
+    }
+    if refused is .Some(error) { fail error }
+    .None
+}
+
+priv fn watch(mut child: std.sys.IoChild, member: Member, request: Request, files: Files) -> str
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let timer = std.time.Timer.start()
+    let input = if member == .Gemini { [] } else { std.bytes.of_str(request.prompt) }
+    let sent: u64 = 0
+    let looked_ms: u64 = 0
+    loop {
+        sent = feed(mut child, input.view_of(), sent)?
+        if child.wait_within(SLICE_NS)? is .Some(exit) { return status_of(exit) }
+        let elapsed = timer.elapsed_ms()
+        if member == .Gemini && elapsed >= looked_ms + 500 {
+            looked_ms = elapsed
+            if awaits_sign_in(files.log, files.stream) { return NOT_SIGNED_IN }
+        }
+        if elapsed / 1000 >= request.timeout_s { return timed_out(request.timeout_s) }
+    }
+}
+
+/// Writes what fits of the prompt and answers how much went out so far. A program may leave its
+/// input unread.
+priv fn feed(mut child: std.sys.IoChild, input: [u8], sent: u64) -> u64 needs { std.sys.Process } fails { std.sys.IoError } {
+    let at = sent
+    while at < input.len {
+        match try child.write_some(input[at..input.len]) {
+            .Ok(count) => at += count,
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => return at,
+            .Err(std.sys.IoError { kind: .BrokenPipe, .. }) => at = input.len,
+            .Err(error) => fail error,
+        }
+        if at == input.len { child.close_stdin() }
+    }
+    at
+}
+
+fn status_of(exit: std.sys.Exit) -> str {
+    match exit {
+        .Code { code: 0 } => "ok",
+        .Code { code } => "failed: exit $code",
+        .Signal { number } => "failed: exit -$number",
+        .Unknown => "failed: exit unknown",
+    }
+}
+
+fn timed_out(seconds: u64) -> str { "failed: timed out after ${seconds}s" }
+
+/// Ends the member and everything it started.
+priv fn stop_group(mut child: std.sys.IoChild, leader: u32) needs { std.sys.Clock, std.sys.ProcSys } {
+    if leader < 2 { return }
+    let group = 0 - leader.to_i32()
+    for signal in [15i32, 9] {
+        if std.sys.ProcSys.kill(group, signal) < 0 { return }
+        let timer = std.time.Timer.start()
+        while timer.elapsed_ms() < GRACE_MS {
+            child.try_wait() ?? .None
+            if std.sys.ProcSys.kill(group, 0) < 0 { return }
+            std.time.sleep(std.time.millis(50))
+        }
+    }
+}
+
+priv fn last_of(path: str) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) ?? []
+    let from = if bytes.len() > LOG_TAIL { bytes.len() - LOG_TAIL } else { 0 }
+    std.text.from_utf8_lossy(bytes[from..bytes.len()]).trim().clone()
+}

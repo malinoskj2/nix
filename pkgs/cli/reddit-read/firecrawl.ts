@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
-import { isRecord } from "../reddit-answers/stream.ts";
+import { isRecord } from "./record.ts";
 
 export interface Browser {
   readonly html: (url: string) => Promise<string>;

@@ -19,7 +19,7 @@ each member also runs in the current directory and can read the repository.
 ```sh
 council --prompt-file .tmp/council-request.md \
   --context-file .tmp/change.diff \
-  [--timeout 900] [--members codex,claude,gemini] [--out-dir <dir>]
+  [--timeout 900] [--members codex,claude,gemini] [--out <dir>]
 ```
 
 Members run read-only and non-interactively, never with Fable:
@@ -40,7 +40,7 @@ reported for that member and the others still finish. Exit status is 0
 when all succeed, 3 when some fail, 4 when all fail and 2 for bad arguments.
 
 Each run writes to a fresh `.tmp/council/<timestamp>-<random>/`, or to
-`--out-dir`, which must not exist yet: `prompt.md`, each
+`--out`, which must not exist yet: `prompt.md`, each
 member's `<member>.md` answer and `<member>.log`, Gemini's event stream in `gemini.jsonl`, and `council.md` with every
 answer verbatim under its model's name. Stdout repeats the status lines and the
 answers within 9,000 bytes, truncating long ones with a pointer to the full file.

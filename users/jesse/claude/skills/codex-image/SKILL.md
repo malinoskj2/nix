@@ -19,7 +19,7 @@ When `/run/agent-sandbox-codex` exists, you are in the agent sandbox. Generate o
 codex-image [-i a.png,b.png] '<description>'
 ```
 
-- It prints the absolute path of each generated image, one per line. Run it with a Bash timeout of 600000 ms.
+- It prints the absolute path of each generated image, one per line. It gives up after 570 seconds (`--timeout`), so run it with a Bash timeout of 600000 ms.
 - `<description>` completes "Use $imagegen to generate …"; `codex-image` adds the no-shell and reply instructions.
 - If it fails, report its error to the human and don't generate the image. Never fall back to `codex exec` or any other generator in the sandbox.
 - The edit, prompt, copy and check rules below apply here too.

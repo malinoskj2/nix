@@ -1,0 +1,16 @@
+namespace soulseek
+
+fn busy(status: str, downloads: str) -> bool {
+    is_busy(std.json.Value.parse(status) ?? .Null, std.json.Value.parse(downloads) ?? .Null)
+}
+
+test "another client or an unfinished download keeps the daemon busy" {
+    assert busy("{\"clients\":2}", "{\"downloads\":[]}")
+    assert busy("{\"clients\":1}", "{\"downloads\":[{\"status\":{\"state\":\"completed\"}},{\"status\":{\"state\":\"queued\"}}]}")
+    assert busy("{\"clients\":1}", "{\"downloads\":[{\"status\":{\"state\":\"in_progress\"}}]}")
+}
+
+test "finished downloads and the watchdog's own connection leave it idle" {
+    assert !busy("{\"clients\":1}", "{\"downloads\":[{\"status\":{\"state\":\"completed\"}},{\"status\":{\"state\":\"failed\"}}]}")
+    assert !busy("{}", "{}")
+}

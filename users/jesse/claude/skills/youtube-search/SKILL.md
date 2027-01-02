@@ -10,17 +10,17 @@ use `last30days`; do not impose a Shorts filter unless requested.
 
 ## Shorts-only search
 
-Use the bundled collector, which requests YouTube's native Shorts search filter
+Use `youtube-shorts`, which requests YouTube's native Shorts search filter
 and reads only Shorts renderers from the returned page. Duration, portrait
 dimensions, `#shorts`, and adding “shorts” to a query are not proof of YouTube's
 classification. The installed yt-dlp can miss these search renderers, while
 `last30days` normalizes links to `/watch` and loses the Shorts marker.
 
-Resolve `skill_dir` to this skill's directory. Create a fresh `output_dir` under
+Create a fresh `output_dir` under
 the repository's `.tmp/youtube-search/`, then run:
 
 ```sh
-python3 "$skill_dir/scripts/search_shorts.py" "USER SEARCH TERMS" \
+youtube-shorts "USER SEARCH TERMS" \
   --diagnostics-dir "$output_dir/diagnostics" \
   > "$output_dir/shorts.json" 2> "$output_dir/search.log"
 ```

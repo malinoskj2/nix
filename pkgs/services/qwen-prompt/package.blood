@@ -1,0 +1,8 @@
+Package {
+    name: "qwen-prompt"
+    entry: "qwen.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]
+    test_caps: [.Scheduler]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+    ffi: .Some { value: Ffi { symbols: ["dup2", "getpgid", "getppid", "prctl", "signal", "syscall"] } }
+}

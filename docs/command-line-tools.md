@@ -62,13 +62,16 @@ in [`pkgs/cli/blood-kit`](../pkgs/cli/blood-kit), adds what the standard needs:
 | --- | --- |
 | `kit.run<Args>(name) { args => try work(args) }` | Parses, runs, reports and picks the exit code |
 | `kit.run_for_code<Args>(name) { args => try work(args) }` | The same when `work` answers the exit code itself |
+| `kit.run_args_for_code<Args>(name, args) { args => try work(args) }` | The same with a command line the tool changed first |
 | `fail kit.failed(message)`, `fail kit.usage(message)` | Stop with exit 1 or 2 |
 | `kit.print(text)`, `kit.print_json(value)` | Write data to stdout |
 | `kit.capture(argv, seconds)` | Run a program and take its output, with a time limit |
 | `kit.outcome(argv, seconds)` | The same when its exit code is an answer |
 | `kit.orca(args)` | Run an Orca command and take its result. Add `orca-json` to `runtimeInputs` |
 | `kit.orca_reply(args, seconds)` | The same when Orca's refusal is an answer, with a time limit |
+| `kit.Http.send(request)` | Make a web request through `curl`, which does the TLS and keeps headers out of the process list. Add `curl` to `runtimeInputs` |
 | `kit.Scripted(answers)` | Replace those programs in tests |
+| `kit.Recorded(exchanges)` | Replace web servers in tests |
 
 Only the top-level help shows `after_help`, so put an example for each subcommand
 there.

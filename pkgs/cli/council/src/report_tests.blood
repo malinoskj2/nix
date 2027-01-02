@@ -1,0 +1,17 @@
+namespace council
+
+test "long answers are cut at a character and point at the whole text" {
+    let part = Section { head: "## A", body: "é".repeat(20_000), notice: "\n[truncated; full text in a.md]" }
+    let text = summary("header", [part.clone(), part.clone(), part])
+    assert text.len <= STDOUT_BYTES
+    assert text.split("[truncated; full text in a.md]").len() == 4
+}
+
+test "the checkout is the nearest folder with a .git, whatever it is" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.make_dir_all("/work/checkout/a/b")?
+        std.sys.write_text("/work/checkout/.git", "gitdir: /elsewhere\n")?
+        assert checkout_above("/work/checkout/a/b") == .Some("/work/checkout")
+        assert checkout_above("/work") == .None
+    }
+}

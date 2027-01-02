@@ -1,0 +1,96 @@
+namespace qwen
+
+priv const SCHEMA: str = "https://opencode.ai/config.json"
+
+/// A model as OpenCode lists it.
+pub struct Listed { pub alias: str, pub title: str, pub output: u64, pub efforts: Vec<str> }
+
+fn listed(model: Model, alias: str, title: str) -> Listed {
+    Listed { alias: alias.clone(), title: title.clone(), output: model.output(), efforts: model.efforts() }
+}
+
+fn open_code_major(version: str) -> u64 fails { kit.Failed } {
+    let text = without_colors(version).trim().clone()
+    let number = (std.text.strip_prefix(text, "opencode") ?? text).trim_start().clone()
+    number = std.text.strip_prefix(number, "v") ?? number
+    let digits = number.split(".")[0].clone()
+    let major: Option<u64> = try std.num.parse_u64(digits)
+    if number.contains(".") && major is .Some(found) { return found }
+    fail kit.failed("unrecognized OpenCode version: ${quoted(version)}")
+}
+
+priv fn without_colors(text: str) -> str {
+    let plain = ""
+    let in_escape = false
+    for char in text.chars() {
+        if char == '\u{1b}' { in_escape = true; continue }
+        if !in_escape { plain.push_char(char); continue }
+        if (char >= 'A' && char <= 'Z') || (char >= 'a' && char <= 'z') { in_escape = false }
+    }
+    plain
+}
+
+/// Refuses an OpenCode whose configuration this program doesn't know.
+fn check_open_code(env: std.sys.EnvMap, program: str) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let major = open_code_major(printed([program.clone(), "--version"], env, 60)?)?
+    if major != 2 { fail kit.failed("OpenCode major version $major has not been validated by this runner") }
+}
+
+/// The configuration for an OpenCode that has only the local `models`.
+fn only_local(port: u64, models: Vec<Listed>, selected: str) -> str {
+    let small = selected.clone()
+    for model in models { if model.alias == "qwen" { small = "qwen" } }
+    "{\"$$schema\":\"$SCHEMA\",\"model\":${quoted("local-qwen/$selected")},\"small_model\":${quoted("local-qwen/$small")},\"enabled_providers\":[\"local-qwen\"],\"update\":\"disable\",\"share\":\"disabled\",\"warming\":false,\"providers\":{\"local-qwen\":${provider("Local Qwen", port, models)}}}"
+}
+
+priv fn provider(name: str, port: u64, models: Vec<Listed>) -> str {
+    let listed = Members {}
+    for model in models {
+        let efforts: Vec<str> = []
+        for i in 0..model.efforts.len() { efforts.push(quoted(model.efforts[model.efforts.len() - 1 - i])) }
+        listed.set(model.alias, "{\"name\":${quoted(model.title)},\"limit\":{\"context\":$CONTEXT,\"output\":${model.output}},\"settings\":{\"reasoningEffort\":${quoted(model.efforts[0])}},\"capabilities\":{\"reasoning\":{\"supported\":true,\"effort\":[${std.text.join(efforts, ",")}]}}}")
+    }
+    "{\"package\":\"@opencode/ai/providers/openai-compatible\",\"name\":\"$name\",\"env\":[\"QWEN_LOCAL_API_KEY\"],\"settings\":{\"baseURL\":\"http://127.0.0.1:$port/v1\"},\"models\":${listed.text()}}"
+}
+
+/// The user's configuration with the local models as one more provider.
+fn with_local(existing: str, port: u64, models: Vec<Listed>) -> str fails { kit.Failed } {
+    let local = provider("Local", port, models)
+    let added = Members {}
+    added.set("$$schema", quoted(SCHEMA))
+    added.set("providers", "{\"local\":$local}")
+    if existing == "" { return added.text() }
+    let current = Members.parse(existing)?
+    let providers = match current.get("providers") { .Some(text) => if text == "null" { Members {} } else { Members.parse(text)? }, .None => Members {} }
+    providers.set("local", local)
+    added.add_all(current)
+    added.set("providers", providers.text())
+    added.text()
+}
+
+/// The configuration with `model` as the default and as the model of the agent OpenCode starts.
+fn with_startup_model(content: str, agent: str, model: str) -> str fails { kit.Failed } {
+    let config = if content.trim() == "" { Members {} } else { Members.parse(content)? }
+    let agents = Members.parse(config.get("agents") ?? "{}")?
+    let chosen = Members.parse(agents.get(agent) ?? "{}")?
+    config.set("model", quoted(model))
+    chosen.set("model", quoted(model))
+    agents.set(agent, chosen.text())
+    config.set("agents", agents.text())
+    config.text()
+}
+
+/// The environment of an OpenCode that uses the local models. With `file`, the configuration is also
+/// written there, for programs that only read files.
+fn open_code_environment(env: std.sys.EnvMap, content: str, key: str, file: Option<str>) -> std.sys.EnvMap
+    needs { std.sys.Fs }
+    fails { kit.Failed }
+{
+    let all = with_variable(env, "OPENCODE_CONFIG_CONTENT", content)?
+    if file is .Some(path) {
+        write_private(path, content)?
+        all = with_variable(all, "OPENCODE_CONFIG", path)?
+    }
+    all = with_variable(all, "QWEN_LOCAL_API_KEY", key)?
+    with_variable(all, "OPENCODE_DISABLE_AUTOUPDATE", "true")?
+}

@@ -1,0 +1,66 @@
+namespace h1
+
+priv fn note() -> Attachment { .{ id: "5", name: .Some("a.txt"), url: "https://x.invalid/a", size: "" } }
+
+priv const BODIES: [(str, str); 26] = [
+    ("- item\n---\n\npara\n===", "- item\n---\n\n### para"),
+    ("```\n<b>&amp;</b>\n```\n    <i>\n<u>", "```\n<b>&amp;</b>\n```\n    <i>\n&lt;u>"),
+    ("```js`x\n# Pwned H1", "```js`x\n### Pwned H1"),
+    ("~~~js`x\n# kept\n~~~", "~~~js`x\n# kept\n~~~"),
+    ("See <https://example.com/a?b=1&c=2> and <mailto:a@b.c> or <me@example.com>", "See <https://example.com/a?b=1&c=2> and <mailto:a@b.c> or <me@example.com>"),
+    ("[docs](<https://example.com/a b>) ![img](<https://x.invalid/i.png> \"t\")", "[docs](<https://example.com/a b>) ![img](<https://x.invalid/i.png> \"t\")"),
+    ("[x <b>](<https://x.invalid/(a)>)", "[x &lt;b>](<https://x.invalid/(a)>)"),
+    ("[a](https://example.com) and [b](https://example.com/c \"d\")", "[a](https://example.com) and [b](https://example.com/c \"d\")"),
+    ("`<https://a.invalid>` <b>", "`<https://a.invalid>` &lt;b>"),
+    ("```\n<https://a.invalid> <b>\n```", "```\n<https://a.invalid> <b>\n```"),
+    ("foo](<details>)", "foo](&lt;details>)"),
+    ("\\[a](<details>)", "\\[a](&lt;details>)"),
+    ("[a](<details> trailing", "[a](&lt;details> trailing"),
+    ("<details open> <a:b> <x@> <x@y>", "&lt;details open> &lt;a:b> &lt;x@> <x@y>"),
+    ("<javascript:alert(1)>", "<javascript:alert(1)>"),
+    ("- item\n\n    <details>hidden", "- item\n\n    &lt;details>hidden"),
+    ("- item\n\t<!-- hidden", "- item\n\t&lt;!-- hidden"),
+    ("1. item\n   - nested\n\n     <b>x\n\n      <i>y", "1. item\n   - nested\n\n     &lt;b>x\n\n      &lt;i>y"),
+    ("para\n    <details>", "para\n    &lt;details>"),
+    ("- item\n\n      <b>code</b>", "- item\n\n      <b>code</b>"),
+    ("- item\n\n  ```\n  <b>\n  ```\n- next <i>", "- item\n\n  ```\n  <b>\n  ```\n- next &lt;i>"),
+    ("10. item\n\n    ```\n    <b>\n    ```", "10. item\n\n    ```\n    <b>\n    ```"),
+    ("- item\n\npara <i>\n\n    <b>code", "- item\n\npara &lt;i>\n\n    <b>code"),
+    ("- ```\n  <b>\n  ```\n<i>", "- ```\n  <b>\n  ```\n&lt;i>"),
+    ("- a\n  ```\n  <b>\nfoo <details>", "- a\n  ```\n  <b>\nfoo &lt;details>"),
+    ("* * *\n\n    <b>", "* * *\n\n    <b>"),
+]
+
+priv const WITH_NOTE: [(str, str); 3] = [
+    ("# H\n`{F5}` {F5}\n\n    {F5}", "### H\n`{F5}` [F5: a.txt](<https://x.invalid/a>)\n\n    {F5}"),
+    ("[see F5](https://h1.invalid/F5) and F5", "[see F5](https://h1.invalid/F5) and [F5: a.txt](<https://x.invalid/a>)"),
+    ("<https://h1.invalid/F5> F5", "<https://h1.invalid/F5> [F5: a.txt](<https://x.invalid/a>)"),
+]
+
+priv const FENCES: [(str, str); 6] = [
+    ("a\n```\nb\n```", "a\n```\nb\n```"),
+    ("a\n````py\nb\n```\n", "a\n````py\nb\n```\n````"),
+    ("~~~\nx", "~~~\nx\n~~~"),
+    ("```js`x\ntext", "```js`x\ntext"),
+    ("- a\n  ```\n  x", "- a\n  ```\n  x\n  ```"),
+    ("- a\n  ```\n  x\nb", "- a\n  ```\n  x\nb"),
+]
+
+test "a body keeps code and links, escapes HTML and lowers headings" {
+    for (given, wanted) in BODIES { assert body(given, [], 2) == wanted }
+}
+
+test "attachment references become links outside code and links" {
+    for (given, wanted) in WITH_NOTE { assert body(given, [note()], 2) == wanted }
+}
+
+test "only an open fence is closed" {
+    for (given, wanted) in FENCES { assert balance_fences(given) == wanted }
+}
+
+test "inline text and addresses can't carry markup" {
+    assert escape_inline("a|b\n[c](d)") == "a\\|b \\[c\\]\\(d\\)"
+    assert safe_url("javascript:alert(1)").is_none()
+    assert safe_url("/teapotd") == .Some("https://hackerone.com/teapotd")
+    assert safe_url("https://x.invalid/a b(c)") == .Some("https://x.invalid/a%20b%28c%29")
+}

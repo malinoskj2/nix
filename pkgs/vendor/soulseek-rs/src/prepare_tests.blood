@@ -1,0 +1,18 @@
+namespace soulseek
+
+test "a key counts only at the start of a line with an equals sign" {
+    assert sets("a = 1\n  username = \"me\"\n", "username")
+    assert sets("username=\"me\"", "username")
+    assert !sets("# username = \"me\"", "username")
+    assert !sets("username_hint = \"me\"", "username")
+}
+
+test "asking for help writes no config" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("SOULSEEK_CONFIG_DIR", "/config")
+        environment_for(read_command_line(["--help"]))?
+        assert !std.sys.Fs.exists("/config/config.toml")?
+        environment_for(read_command_line(["config", "list"]))?
+        assert std.text.from_utf8_lossy(std.sys.Fs.read("/config/config.toml")?) == SEED
+    }
+}

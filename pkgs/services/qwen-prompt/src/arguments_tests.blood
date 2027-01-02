@@ -1,0 +1,59 @@
+namespace qwen
+
+fn divided(line: str) -> str { std.text.join(with_divider(line.split(" ")), " ") }
+
+test "OpenCode's arguments start at the first unknown one" {
+    assert with_divider([]).is_empty()
+    assert divided("--uncensored --idle-minutes 3") == "--uncensored --idle-minutes 3"
+    assert divided("--idle-minutes=3 proj --uncensored -h") == "--idle-minutes=3 -- proj --uncensored -h"
+    assert divided("--continue --llama") == "-- --continue --llama"
+    assert divided("--bonsai -- x") == "--bonsai -- -- x"
+    assert divided("--idle-minutes") == "--idle-minutes"
+    assert divided("help") == "-- help"
+}
+
+test "idle minutes are a positive number" {
+    assert idle_minutes_in("1e2")? == 100.0
+    assert idle_minutes_in(".25")? == 0.25
+    for odd in ["0", "-1", "bad", "", "inf", "nan", "1e400"] { assert (try idle_minutes_in(odd)).is_err() }
+}
+
+test "a prompt is text with something in it" {
+    assert is_prompt(std.bytes.of_str(" x\n"))
+    for empty in ["", " \n\t", "\u{1c}\u{1f}", "\u{2003}", "a\0b"] { assert !is_prompt(std.bytes.of_str(empty)) }
+    assert !is_prompt([0x61, 0xff])
+}
+
+test "only a chat starts the local models" {
+    for line in ["--continue", ".", "/work/project", "run hello", "mini", "serve", "web", "acp"] { assert opens_chat(line.split(" ")) }
+    assert opens_chat([])
+    for line in ["--version", "run --help", "auth login", "models", "mcp list", "upgrade"] { assert !opens_chat(line.split(" ")) }
+}
+
+fn rooted(line: str) -> str fails { kit.Failed } {
+    match root_model(line.split(" "))? { .Some(root) => "${root.model} | ${std.text.join(root.args, " ")}", .None => "none" }
+}
+
+test "a model for OpenCode's own screen is taken out of the arguments" {
+    assert rooted("--model l/m --prompt -m")? == "l/m | --prompt -m"
+    assert rooted("-cm l/m .")? == "l/m | -c ."
+    assert rooted("-m=l/m -p run")? == "l/m | -p run"
+    assert rooted("-m l/m -m l/m -- -m x")? == "l/m | -- -m x"
+    assert rooted("run -m l/m")? == "none"
+    assert rooted("./p run")? == "none"
+    for line in ["-m", "--model=", "-m a/b --model c/d"] { assert (try rooted(line)).is_err() }
+}
+
+test "a model option must match Orca's selection" {
+    for line in ["run --model=l/m#high", "run -- --model=v/x", "mini", "-cm l/m"] { require_matching_model(line.split(" "), "l/m")? }
+    require_matching_model(["--model", "v/x"], "")?
+    for line in ["run --model v/x", "run --model", "mini -m=v/x", "-cm=v/x"] { assert (try require_matching_model(line.split(" "), "l/m")).is_err() }
+}
+
+test "a private server is asked for where OpenCode takes the option" {
+    assert standalone([]) == ["--standalone"]
+    assert standalone(["run", "hi"]) == ["run", "--standalone", "hi"]
+    assert standalone(["models"]) == ["models", "--standalone"]
+    assert standalone(["proj"]) == ["--standalone", "proj"]
+    for line in ["acp", "serve --port 1", "run --standalone", "--server=x"] { assert standalone(line.split(" ")) == line.split(" ") }
+}

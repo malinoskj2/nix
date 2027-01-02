@@ -1,0 +1,39 @@
+namespace council
+
+priv fn delta(step: u64, text: str) -> str {
+    "{\"event\":\"step_update\",\"step_update\":{\"step_index\":$step,\"step_type\":\"agent_response\",\"text_delta\":\"$text\"}}\n"
+}
+
+priv fn result(body: str) -> str { "{\"event\":\"result\",\"result\":$body}\n" }
+
+test "the last successful response is the answer" {
+    let progress = progress_in("${result(r#"{"status":"SUCCESS","response":"old"}"#)}${result(r#"{"status":"SUCCESS","response":"new"}"#)}")
+    assert progress.answer is .Some(answer) && answer.as_str() == .Some("new")
+}
+
+test "text of one step is joined, and steps are kept apart" {
+    let progress = progress_in("${delta(1, "half ")}not json\n${delta(2, "second")}${delta(1, "a finding")}")
+    assert partial_answer(progress) == .Some("> Partial answer: Gemini stopped before finishing.\n\nhalf a finding\n\nsecond\n")
+}
+
+test "a partial answer names the files that were read" {
+    let read = r#"{"step_update":{"step_type":"tool","state":"DONE","tool_info":{"parameters":{"Path":"/repo/a.nix"}}}}"#
+    assert partial_answer(progress_in(read)) == .Some("> Partial answer: Gemini stopped before finishing. It had read 1 path(s): `/repo/a.nix`.\n\n(no answer text yet)\n")
+    assert partial_answer(progress_in("")) == .None
+}
+
+test "an error is named by its text, or else by its status" {
+    assert progress_in(result(r#"{"status":"ERROR","error":"boom"}"#)).error == .Some("boom")
+    assert progress_in(result(r#"{"status":"ERROR"}"#)).error == .Some("ERROR")
+    assert progress_in(result("{}")).error == .Some("unknown error")
+}
+
+test "a long prompt goes by file, and agy stops before its member does" {
+    let request = Request {
+        prompt: "x".repeat(MAX_INLINE + 1), prompt_file: "/run/prompt.md", folder: "/run", timeout_s: 20,
+        host: Host { home: "", path: [], environment: [] },
+    }
+    let words = gemini_command(request)
+    assert words.contains("5s")
+    assert words[words.len() - 1] == "-p=Read the file /run/prompt.md and follow the instructions in it exactly."
+}

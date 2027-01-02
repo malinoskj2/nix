@@ -1,4 +1,5 @@
 {
+  blood-kit,
   coreutils,
   fetchurl,
   installShellFiles,
@@ -10,6 +11,18 @@
   util-linux,
 }:
 
+let
+  wrapper = blood-kit.buildTool {
+    pname = "soulseek-rs";
+    directory = ./.;
+    description = "Starts soulseek-rs with no shares and the agents' login, and stops its idle daemon";
+    runtimeInputs = [
+      coreutils
+      util-linux
+    ];
+    passesArguments = true;
+  };
+in
 stdenvNoCC.mkDerivation (finalAttrs: {
   pname = "soulseek-rs";
   version = "22.0.0";
@@ -34,14 +47,8 @@ stdenvNoCC.mkDerivation (finalAttrs: {
     runHook preInstall
     install -Dm755 soulseek-rs "$out/bin/soulseek-rs-unwrapped"
     install -Dm644 -t "$out/share/doc/soulseek-rs" README.md LICENSE
-    mkdir -p "$out/libexec"
-    substitute ${./soulseek-rs.mts} "$out/libexec/soulseek-rs.mts" \
-      --replace-fail @unwrapped@ "$out/bin/soulseek-rs-unwrapped" \
-      --replace-fail @setpriv@ ${lib.getExe' util-linux "setpriv"} \
-      --replace-fail @cat@ ${lib.getExe' coreutils "cat"}
-    makeBinaryWrapper ${lib.getExe nodejs-slim_24} "$out/bin/soulseek-rs" \
-      --unset NODE_OPTIONS --unset NODE_PATH \
-      --add-flags "$out/libexec/soulseek-rs.mts"
+    makeBinaryWrapper ${lib.getExe wrapper} "$out/bin/soulseek-rs" \
+      --set-default SOULSEEK_RS_UNWRAPPED "$out/bin/soulseek-rs-unwrapped"
 
     export HOME=$TMPDIR
     for shell in bash zsh fish; do
@@ -63,6 +70,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
       } "$out/SKILL.md"
       patch "$out/SKILL.md" ${./skill.patch}
     '';
+    tests.unit = wrapper.tests.unit;
     tests.watchdog =
       runCommand "soulseek-rs-watchdog-test"
         {
@@ -71,7 +79,7 @@ stdenvNoCC.mkDerivation (finalAttrs: {
         ''
           export HOME=$TMPDIR
           ${lib.getExe nodejs-slim_24} --test-concurrency=1 ${./soulseek-rs.test.mts} \
-            ${finalAttrs.finalPackage}/libexec/soulseek-rs.mts
+            ${lib.getExe finalAttrs.finalPackage}
           touch "$out"
         '';
   };

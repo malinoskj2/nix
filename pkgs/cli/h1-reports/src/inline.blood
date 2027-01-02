@@ -1,0 +1,299 @@
+namespace h1
+
+const SITE: str = "https://hackerone.com"
+
+/// JavaScript's idea of white space, which HackerOne's own pages trim by.
+pub fn is_space(char: std.text.Char) -> bool {
+    (std.text.is_whitespace(char) && char != '\u{85}') || char == '\u{feff}'
+}
+
+pub fn trimmed(text: str) -> str { without_end(text[start_of(text)..text.len]) }
+
+priv fn start_of(text: str) -> u64 {
+    for (at, char) in text.char_indices() { if !is_space(char) { return at } }
+    text.len
+}
+
+pub fn without_end(text: str) -> str {
+    let end = 0
+    for (at, char) in text.char_indices() { if !is_space(char) { end = at + std.text.scalar_len(text.byte(at)) } }
+    text[0..end].clone()
+}
+
+pub fn is_blank(text: str) -> bool { start_of(text) == text.len }
+
+priv fn only(char: std.text.Char) -> str {
+    let text = ""
+    text.push_char(char)
+    text
+}
+
+/// `text` on one line, with nothing in it that Markdown would act on.
+pub fn escape_inline(text: str) -> str {
+    let line = ""
+    let broken = false
+    for char in text.chars() {
+        if char == '\n' || char == '\r' { broken = true; continue }
+        if broken { line.push(" ") }
+        broken = false
+        if "\\`*_{}[]()<>#+!|~".contains(only(char)) { line.push("\\") }
+        line.push_char(char)
+    }
+    if broken { line.push(" ") }
+    trimmed(line)
+}
+
+/// An absolute web address that is safe inside `<...>`, or nothing for any other scheme.
+pub fn safe_url(url: str) -> Option<str> {
+    if url == "" { return .None }
+    let .Ok(parsed) = try std.url.resolve(SITE, url) else { return .None }
+    if parsed.scheme != "https" && parsed.scheme != "http" { return .None }
+    let safe = parsed.text.clone()
+    for (char, code) in [("(", "%28"), (")", "%29"), ("<", "%3C"), (">", "%3E"), (" ", "%20"), ("|", "%7C")] {
+        safe = safe.replace(char, code)
+    }
+    .Some(safe)
+}
+
+pub fn link(label: str, url: str) -> str {
+    let shown = escape_inline(label)
+    if safe_url(url) is .Some(safe) { "[$shown](<$safe>)" } else { shown }
+}
+
+/// `text` percent-encoded, except letters, digits and the characters in `kept`.
+pub fn encoded(text: str, kept: str) -> str {
+    let out = ""
+    for char in text.chars() {
+        let one = only(char)
+        if kept.contains(one) { out.push(one) } else { std.url.encode_component(mut out, one) }
+    }
+    out
+}
+
+pub fn profile_url(name: str) -> str { "$SITE/${encoded(name, "!'()*")}" }
+
+pub fn file_url(name: str) -> str { encoded(name, ";,/?:@&=+$!'()*#") }
+
+priv fn run_of(text: str, from: u64, byte: u8) -> u64 { std.text.skip_bytes(text, from) { b => b == byte } - from }
+
+/// Applies `change` to the parts of `line` outside `code spans`.
+pub fn outside_code(line: str, change: str -> str) -> str {
+    let out = ""
+    let from = 0
+    let at = 0
+    while at < line.len {
+        if line.byte(at) != '`' { at += 1; continue }
+        let ticks = run_of(line, at, '`')
+        let next = std.text.find_from(line, "`", at + ticks) ?? line.len
+        let end = if next < line.len { next + run_of(line, next, '`') } else if ticks > 1 { at + ticks } else { break }
+        out.push(change(line[from..at].clone()))
+        out.push(line[at..end])
+        from = end
+        at = end
+    }
+    out.push(change(line[from..line.len].clone()))
+    out
+}
+
+/// Shows raw HTML as text. Autolinks and `[text](<address>)` links stay links.
+pub fn escape_html(text: str) -> str {
+    let out = ""
+    let from = 0
+    let at = 0
+    while at < text.len {
+        if link_end(text, at) is .Some(found) {
+            out.push(escape_markup(text[from..found.label_end].clone()))
+            out.push(text[found.label_end..found.end])
+            at = found.end
+            from = at
+        } else if autolink_end(text, at) is .Some(end) {
+            out.push(escape_markup(text[from..at].clone()))
+            out.push(text[at..end])
+            at = end
+            from = at
+        } else {
+            at += 1
+        }
+    }
+    out.push(escape_markup(text[from..text.len].clone()))
+    out
+}
+
+priv fn escape_markup(text: str) -> str {
+    let out = ""
+    let from = 0
+    for at in 0..text.len {
+        let byte = text.byte(at)
+        if byte == '<' {
+            out.push(text[from..at])
+            out.push("&lt;")
+            from = at + 1
+        } else if byte == '&' && is_entity(text, at) {
+            out.push(text[from..at])
+            out.push("&amp;")
+            from = at + 1
+        }
+    }
+    out.push(text[from..text.len])
+    out
+}
+
+priv fn is_entity(text: str, at: u64) -> bool {
+    let start = at + 1
+    if start >= text.len { return false }
+    let end = start
+    if text.byte(start) == '#' {
+        let hex = start + 1 < text.len && (text.byte(start + 1) == 'x' || text.byte(start + 1) == 'X')
+        start += if hex { 2 } else { 1 }
+        end = std.text.skip_bytes(text, start) { b => if hex { std.text.is_ascii_hexdigit(b) } else { std.text.is_ascii_digit(b) } }
+    } else if std.text.is_ascii_alpha(text.byte(start)) {
+        end = std.text.skip_bytes(text, start) { b => std.text.is_ascii_alnum(b) }
+    }
+    end > start && end < text.len && text.byte(end) == ';'
+}
+
+@derive(Copy)
+priv struct LinkEnd { label_end: u64, end: u64 }
+
+/// The ends of the label and of the whole `[label](<address> "title")` link that starts at `at`.
+priv fn link_end(text: str, at: u64) -> Option<LinkEnd> {
+    let open = if text.byte(at) == '!' { at + 1 } else { at }
+    if open >= text.len || text.byte(open) != '[' { return .None }
+    let slashes = 0
+    while slashes < at && text.byte(at - slashes - 1) == '\\' { slashes += 1 }
+    if slashes % 2 == 1 { return .None }
+    let close = enclosed(text, open + 1, "[]", "]")?
+    if !text.matches_at(close, "(<") { return .None }
+    let after = enclosed(text, close + 2, "<>", ">")?
+    let gap = skip_blanks(text, after)
+    if gap > after && gap < text.len {
+        let titled: Option<u64> = match text.byte(gap) {
+            '"' => enclosed(text, gap + 1, "\"", "\""),
+            '\'' => enclosed(text, gap + 1, "'", "'"),
+            '(' => enclosed(text, gap + 1, "()", ")"),
+            _ => .None,
+        }
+        if titled is .Some(end) {
+            let last = skip_blanks(text, end)
+            if text.matches_at(last, ")") { return .Some(.{ label_end: close, end: last + 1 }) }
+        }
+    }
+    if text.matches_at(gap, ")") { .Some(.{ label_end: close, end: gap + 1 }) } else { .None }
+}
+
+/// Past the `close` that ends text from `from`, which holds none of `barred` unless escaped.
+priv fn enclosed(text: str, from: u64, barred: str, close: str) -> Option<u64> {
+    let at = from
+    while at < text.len {
+        let byte = text.byte(at)
+        if byte == close.byte(0) { return .Some(at + 1) }
+        if byte == '\\' { at += 2; continue }
+        for i in 0..barred.len { if byte == barred.byte(i) { return .None } }
+        at += 1
+    }
+    .None
+}
+
+pub fn skip_blanks(text: str, from: u64) -> u64 { std.text.skip_bytes(text, from) { b => b == ' ' || b == '\t' } }
+
+/// The end of the `<scheme:...>` or `<name@host>` that starts at `at`.
+priv fn autolink_end(text: str, at: u64) -> Option<u64> {
+    if text.byte(at) != '<' || at + 1 >= text.len { return .None }
+    let start = at + 1
+    if std.text.is_ascii_alpha(text.byte(start)) {
+        let colon = std.text.skip_bytes(text, start) { b => std.text.is_ascii_alnum(b) || b == '+' || b == '.' || b == '-' }
+        if colon - start >= 2 && colon - start <= 32 && text.matches_at(colon, ":") {
+            let end = std.text.skip_bytes(text, colon + 1) { b => b > ' ' && b != '<' && b != '>' }
+            if text.matches_at(end, ">") { return .Some(end + 1) }
+        }
+    }
+    let sign = std.text.skip_bytes(text, start) { b => std.text.is_ascii_alnum(b) || is_mail_sign(b) }
+    if sign == start || !text.matches_at(sign, "@") { return .None }
+    let end = std.text.skip_bytes(text, sign + 1) { b => std.text.is_ascii_alnum(b) || b == '-' || b == '.' }
+    if !text.matches_at(end, ">") { return .None }
+    for label in text[sign + 1..end].clone().split(".") {
+        if label.len == 0 || label.len > 63 || label.starts_with("-") || label.ends_with("-") { return .None }
+    }
+    .Some(end + 1)
+}
+
+priv fn is_mail_sign(byte: u8) -> bool {
+    let signs = ".!#$%&'*+/=?^_`{|}~-"
+    for i in 0..signs.len { if byte == signs.byte(i) { return true } }
+    false
+}
+
+/// What an `F123` reference in a report names.
+pub struct Attachment { pub id: str, pub name: Option<str>, pub url: str, pub size: str }
+
+/// Turns `F123` and `{F123}` into links, except inside links.
+pub fn link_attachments(text: str, attachments: [Attachment]) -> str {
+    let out = ""
+    let from = 0
+    let at = 0
+    while at < text.len {
+        if any_link_end(text, at) is .Some(end) {
+            out.push(link_references(text[from..at].clone(), attachments))
+            out.push(text[at..end])
+            at = end
+            from = end
+        } else {
+            at += 1
+        }
+    }
+    out.push(link_references(text[from..text.len].clone(), attachments))
+    out
+}
+
+priv fn any_link_end(text: str, at: u64) -> Option<u64> {
+    if text.byte(at) == '<' {
+        let end = std.text.skip_bytes(text, at + 1) { b => b != '<' && b != '>' }
+        return if text.matches_at(end, ">") { .Some(end + 1) } else { .None }
+    }
+    let open = if text.byte(at) == '!' { at + 1 } else { at }
+    if !text.matches_at(open, "[") { return .None }
+    let .Ok(close) = try std.text.find_from(text, "]", open) else { return .None }
+    if !text.matches_at(close, "](") { return .None }
+    let inside = close + 2
+    if text.matches_at(inside, "<") {
+        let end = std.text.skip_bytes(text, inside + 1) { b => b != '<' && b != '>' }
+        if text.matches_at(end, ">") {
+            if (try std.text.find_from(text, ")", end)) is .Ok(last) { return .Some(last + 1) }
+        }
+    }
+    if (try std.text.find_from(text, ")", inside)) is .Ok(last) { .Some(last + 1) } else { .None }
+}
+
+priv fn is_word(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' }
+
+priv fn link_references(text: str, attachments: [Attachment]) -> str {
+    let out = ""
+    let from = 0
+    let at = 0
+    while at < text.len {
+        if text.byte(at) != 'F' { at += 1; continue }
+        let end = std.text.skip_bytes(text, at + 1) { b => std.text.is_ascii_digit(b) }
+        if end == at + 1 { at = end; continue }
+        let braced = at > from && text.byte(at - 1) == '{' && text.matches_at(end, "}")
+        let alone = (at == 0 || !is_word(text.byte(at - 1))) && (end == text.len || !is_word(text.byte(end)))
+        let start = if braced { at - 1 } else { at }
+        if braced || alone {
+            if find_attachment(attachments, text[at + 1..end].clone()) is .Some(found) {
+                out.push(text[from..start])
+                out.push(link(if found.name is .Some(name) && name != "" { "F${found.id}: $name" } else { "F${found.id}" }, found.url))
+                from = if braced { end + 1 } else { end }
+                at = from
+                continue
+            }
+        }
+        at = end
+    }
+    out.push(text[from..text.len])
+    out
+}
+
+priv fn find_attachment(attachments: [Attachment], id: str) -> Option<Attachment> {
+    let found: Option<Attachment> = .None
+    for attachment in attachments { if attachment.id == id { found = .Some(attachment.clone()) } }
+    found
+}

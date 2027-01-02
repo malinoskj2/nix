@@ -3,10 +3,10 @@ import { join } from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { parseArgs } from "node:util";
 
-import { paced } from "../reddit-answers/pace.ts";
-import { redact, redactValues } from "../reddit-answers/redact.ts";
-import { Session } from "../reddit-answers/session.ts";
-import type { Fetch } from "../reddit-answers/session.ts";
+import { paced } from "./pace.ts";
+import { redact, redactValues } from "./redact.ts";
+import { Session } from "./session.ts";
+import type { Fetch } from "./session.ts";
 import { readErrorOf } from "./errors.ts";
 import type { ReadErrorKind } from "./errors.ts";
 import { startFirecrawl } from "./firecrawl.ts";

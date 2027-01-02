@@ -1,0 +1,80 @@
+namespace h1
+
+pub fn actor_name(actor: std.json.Value) -> str {
+    maybe(actor, "username") ?? maybe(actor, "handle") ?? maybe(actor, "name") ?? "unknown"
+}
+
+pub fn actor_link(actor: std.json.Value) -> str {
+    let name = actor_name(actor)
+    if name == "unknown" { return name }
+    link(if text(actor, "__typename") == "Team" { "$name (program)" } else { "@$name" }, profile_url(name))
+}
+
+/// The reporter, then everybody in the timeline, once each.
+pub fn participants(report: std.json.Value, activities: [std.json.Value]) -> Vec<str> {
+    let names: Vec<str> = []
+    let links: Vec<str> = []
+    let reporter = text(at(report, "reporter"), "username")
+    if reporter != "" {
+        names.push(reporter.clone())
+        links.push(link("@$reporter", profile_url(reporter)))
+    }
+    for activity in activities {
+        let actor = at(activity, "actor")
+        let name = actor_name(actor)
+        if name == "unknown" || names.contains(name) { continue }
+        links.push(actor_link(actor))
+        names.push(name)
+    }
+    links
+}
+
+const LABELS: [(str, str); 33] = [
+    ("BugFiled", "Report submitted"),
+    ("BugNew", "Changed state to New"),
+    ("BugTriaged", "Changed state to Triaged"),
+    ("BugResolved", "Changed state to Resolved"),
+    ("BugInformative", "Closed as Informative"),
+    ("BugNotApplicable", "Closed as Not Applicable"),
+    ("BugDuplicate", "Closed as Duplicate"),
+    ("BugSpam", "Closed as Spam"),
+    ("BugNeedsMoreInfo", "Changed state to Needs More Info"),
+    ("BugReopened", "Reopened"),
+    ("BugRetesting", "Retest requested"),
+    ("BountyAwarded", "Bounty awarded"),
+    ("BountySuggested", "Bounty suggested"),
+    ("SwagAwarded", "Swag awarded"),
+    ("AgreedOnGoingPublic", "Requested / agreed to disclosure"),
+    ("ReportBecamePublic", "Report disclosed"),
+    ("ManuallyDisclosed", "Manually disclosed"),
+    ("CancelledDisclosureRequest", "Cancelled disclosure request"),
+    ("ReportSeverityUpdated", "Severity updated"),
+    ("ReportTitleUpdated", "Title updated"),
+    ("ReportVulnerabilityTypesUpdated", "Weakness updated"),
+    ("ChangedScope", "Scope changed"),
+    ("CveIdAdded", "CVE ID added"),
+    ("ReferenceIdAdded", "Reference added"),
+    ("UserAssignedToBug", "Assigned to user"),
+    ("GroupAssignedToBug", "Assigned to group"),
+    ("NobodyAssignedToBug", "Unassigned"),
+    ("Comment", "Comment"),
+    ("ExternalUserJoined", "External user joined"),
+    ("HackerRequestedMediation", "Mediation requested"),
+    ("NotEligibleForBounty", "Marked not eligible for bounty"),
+    ("CommentsClosed", "Comments closed"),
+    ("BugCloned", "Report cloned"),
+]
+
+/// What a timeline entry of this type is called. An unknown `FooBar` reads `Foo Bar`.
+pub fn activity_label(typename: str) -> str {
+    let key = std.text.strip_prefix(typename, "Activities") ?? typename
+    for (name, label) in LABELS { if name == key { return label.clone() } }
+    let out = ""
+    let after_lower = false
+    for char in key.chars() {
+        if after_lower && char >= 'A' && char <= 'Z' { out.push(" ") }
+        after_lower = char >= 'a' && char <= 'z'
+        out.push_char(char)
+    }
+    out
+}

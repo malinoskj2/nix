@@ -1,42 +1,45 @@
 {
   basalt,
-  callPackage,
-  esbuild,
+  blood-kit,
+  curl,
   lib,
   llama-cpp-cuda,
   local-models,
+  makeBinaryWrapper,
   nodejs-slim_24,
   python3,
   runCommand,
-  symlinkJoin,
   unstable,
   util-linux,
-  writeShellApplication,
 }:
 let
-  native = callPackage ../model-supervisor { };
-  runtimeSource = lib.fileset.toSource {
-    root = ../.;
-    fileset = lib.fileset.unions [
-      (lib.fileset.fileFilter (
-        file:
-        file.hasExt "ts" && !lib.hasSuffix ".test.ts" file.name && !lib.hasSuffix ".fixture.ts" file.name
-      ) ./.)
-      ../model-supervisor/linux.ts
-      ../model-supervisor/supervise.ts
-    ];
+  tool = blood-kit.buildTool {
+    pname = "qwen-prompt";
+    directory = ./.;
+    description = "Send a prompt to local Qwen through OpenCode and print the answer";
   };
-  testSource = lib.fileset.toSource {
-    root = ./.;
-    fileset = lib.fileset.fileFilter (file: file.hasExt "ts") ./.;
-  };
-  runtime = runCommand "qwen-prompt-runtime" { nativeBuildInputs = [ esbuild ]; } ''
-    mkdir -p "$out"
-    esbuild ${runtimeSource}/qwen-prompt/main.ts --bundle --platform=node --target=node24 --format=esm --outfile="$out/main.mjs"
-    ln -s ${native} "$out/linux.node"
-  '';
-  supervisor = command "qwen-supervise" "supervise" [ ] "";
-  runtimeInputs = [
+  # The program decides what to do by the name it's called with.
+  wrapped =
+    name: commands:
+    runCommand name
+      {
+        nativeBuildInputs = [ makeBinaryWrapper ];
+        meta.mainProgram = (lib.head commands).command;
+      }
+      (
+        lib.concatMapStrings (
+          {
+            command,
+            calledAs ? command,
+            arguments ? "",
+          }:
+          ''
+            makeWrapper ${lib.getExe tool} "$out/bin/${command}" --argv0 ${calledAs} ${arguments}
+          ''
+        ) commands
+      );
+  supervisor = wrapped "qwen-supervise" [ { command = "qwen-supervise"; } ];
+  programs = lib.makeBinPath [
     supervisor
     basalt
     local-models
@@ -44,69 +47,69 @@ let
     python3
     unstable.opencode
     llama-cpp-cuda
+    curl
   ];
-  command =
-    name: action: inputs: environment:
-    writeShellApplication {
-      inherit name;
-      runtimeInputs = inputs;
-      text = ''
-        ${environment}
-        exec ${lib.getExe nodejs-slim_24} ${runtime}/main.mjs ${action} "$@"
-      '';
-    };
-  testCommands = symlinkJoin {
-    name = "qwen-prompt-fixture-launchers";
-    paths = [
-      (command "qwen-prompt" "prompt" [ ] "")
-      (command "qwen-opencode" "interactive" [ ] "")
-      (command "qwen-guard" "guard" [ ] "")
-      supervisor
-      (command "opencode-local" "local" [ ] "")
-    ];
+  models = lib.concatStringsSep " " [
+    "--set QWEN4_LLAMA_SERVER ${lib.getExe' llama-cpp-cuda "llama-server"}"
+    ''--set QWEN_BASALT_PACK_IDENTITY "$(<${basalt.packIdentity})"''
+    "--set QWEN_UNCENSORED_BASALT_SERVER ${lib.getExe' basalt "basalt-server"}"
+  ];
+  launcher = command: {
+    inherit command;
+    arguments = "--prefix PATH : ${programs} ${models}";
   };
-  qwen4Environment = ''
-    export QWEN4_LLAMA_SERVER=${lib.getExe' llama-cpp-cuda "llama-server"}
-    QWEN_BASALT_PACK_IDENTITY=$(<${basalt.packIdentity})
-    export QWEN_BASALT_PACK_IDENTITY
-    export QWEN_UNCENSORED_BASALT_SERVER=${lib.getExe' basalt "basalt-server"}
-  '';
+  fixtureLaunchers = wrapped "qwen-prompt-fixture-launchers" [
+    { command = "qwen-prompt"; }
+    { command = "qwen-opencode"; }
+    { command = "qwen-supervise"; }
+    {
+      command = "opencode-local";
+      calledAs = "opencode";
+    }
+  ];
 in
-symlinkJoin {
-  name = "qwen-prompt";
-  paths = [
-    (command "qwen-prompt" "prompt" runtimeInputs qwen4Environment)
-    (command "qwen-opencode" "interactive" runtimeInputs qwen4Environment)
-  ];
-  passthru.opencode = writeShellApplication {
-    name = "opencode";
-    text = ''
-      ${qwen4Environment}
-      export QWEN_LOCAL_TOOLS=${lib.makeBinPath runtimeInputs}
-      export QWEN_LOCAL_OPENCODE=${lib.getExe unstable.opencode}
-      exec ${lib.getExe nodejs-slim_24} ${runtime}/main.mjs local "$@"
-    '';
-  };
-  passthru.fixtureLaunchers = testCommands;
-  passthru.tests.launchers =
-    runCommand "qwen-prompt-tests"
-      {
-        nativeBuildInputs = [
-          unstable.llama-swap
-          nodejs-slim_24
-        ];
-      }
-      ''
-        cp ${testSource}/*.ts .
-        ln -s ${native} linux.node
-        export QWEN_TEST_BIN=${testCommands}/bin
-        export QWEN_TEST_OPENCODE=${lib.getExe unstable.opencode}
-        export QWEN_TEST_SCRIPT=${lib.getExe' util-linux "script"}
-        node --test *.test.ts
-        touch "$out"
-      '';
-  meta = {
-    description = "Local Qwen through OpenCode: one-shot prompts and an idle-unloading interactive session";
-    platforms = [ "x86_64-linux" ];
-  };
-}
+(wrapped "qwen-prompt" [
+  (launcher "qwen-prompt")
+  (launcher "qwen-opencode")
+]).overrideAttrs
+  {
+    passthru = {
+      inherit fixtureLaunchers;
+      opencode = wrapped "opencode" [
+        {
+          command = "opencode";
+          arguments = "${models} --set QWEN_LOCAL_TOOLS ${programs} --set QWEN_LOCAL_OPENCODE ${lib.getExe unstable.opencode}";
+        }
+      ];
+      tests = {
+        inherit (tool.tests) unit;
+        launchers =
+          runCommand "qwen-prompt-launcher-tests"
+            {
+              nativeBuildInputs = [
+                curl
+                nodejs-slim_24
+                unstable.llama-swap
+              ];
+            }
+            ''
+              cp ${
+                lib.fileset.toSource {
+                  root = ./.;
+                  fileset = lib.fileset.fileFilter (file: file.hasExt "ts") ./.;
+                }
+              }/*.ts .
+              export QWEN_TEST_BIN=${fixtureLaunchers}/bin
+              export QWEN_TEST_OPENCODE=${lib.getExe unstable.opencode}
+              export QWEN_TEST_SCRIPT=${lib.getExe' util-linux "script"}
+              node --test *.test.ts
+              touch "$out"
+            '';
+      };
+    };
+    meta = {
+      description = "Local Qwen through OpenCode: one-shot prompts and an idle-unloading interactive session";
+      platforms = [ "x86_64-linux" ];
+      mainProgram = "qwen-prompt";
+    };
+  }

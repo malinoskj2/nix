@@ -109,6 +109,7 @@
   media-gallery,
   media-transcribe,
   qwen-prompt,
+  codex-image,
   council,
   mediainfo,
   mold,
@@ -194,6 +195,8 @@
   xwayland,
   xz,
   zlib,
+  youtube-captions,
+  youtube-shorts,
   yt-dlp,
   zip,
   zoxide,
@@ -635,10 +638,6 @@ let
     mkdir -p $out/bin
     $CC -static -O2 -Wall -Wextra -Werror ${./sandbox-steam-game.c} -o $out/bin/sandbox-steam-game
   '';
-  codexImage = writeShellScriptBin "codex-image" ''
-    exec ${lib.getExe nodejs} ${./codex-image.mjs} "$@"
-  '';
-
   codexServerEntrypoint = writeShellApplication {
     name = "agent-sandbox-codex-server-entrypoint";
     runtimeInputs = [
@@ -715,7 +714,7 @@ let
       claude
       clippy
       codex'
-      codexImage
+      codex-image
       coreutils
       curl
       dbus
@@ -842,6 +841,7 @@ let
       wtype
       xwayland
       xz
+      youtube-shorts
       zip
       zoxide
       zsh
@@ -872,6 +872,7 @@ let
       source2viewer-cli
       tiktok-search
       unreal.tools
+      youtube-captions
       yt-dlp
     ]
     ++ lib.optionals full artcraft.packages;

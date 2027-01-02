@@ -1,0 +1,133 @@
+namespace answers
+
+@derive(std.Json)
+pub struct Citation { pub quote: str, pub url: str, pub subreddit: Option<str>, pub id: Option<str> }
+
+pub struct Rendered { pub text: str, pub citations: Vec<Citation> }
+
+/// Reddit's rich text as Markdown, with a citation after each quoted comment.
+pub fn render_document(document: std.json.Value) -> Rendered {
+    let citations: Vec<Citation> = []
+    let text = std.text.join(blocks(objects(document), mut citations), "\n\n")
+    Rendered { text, citations }
+}
+
+priv fn kind_of(node: std.json.Value) -> str { text(node, "e") ?? "" }
+
+priv fn is_inline(node: std.json.Value) -> bool {
+    let kind = text(node, "e")
+    for name in ["text", "raw", "link", "ra:source", "ra:inline_quote"] { if kind is .Some(known) && known == name { return true } }
+    !at(node, "c").is_array() && at(node, "t").is_str()
+}
+
+priv fn blocks(children: [std.json.Value], mut citations: Vec<Citation>) -> Vec<str> {
+    let out: Vec<str> = []
+    let inline: Vec<std.json.Value> = []
+    for node in children {
+        if is_inline(node) { inline.push(node.clone()); continue }
+        if !inline.is_empty() { out.push(tidy(inline_text(inline, mut citations))) }
+        inline = []
+        for block in block_texts(node, mut citations) { out.push(block.clone()) }
+    }
+    if !inline.is_empty() { out.push(tidy(inline_text(inline, mut citations))) }
+    [block.clone() for block in out if trimmed(block) != "" && trimmed(block) != ">"]
+}
+
+priv fn block_texts(node: std.json.Value, mut citations: Vec<Citation>) -> Vec<str> {
+    let children = objects(at(node, "c"))
+    let kind = kind_of(node)
+    match kind {
+        "par" => [tidy(inline_text(children, mut citations))],
+        "h" => {
+            let level = std.num.min(std.num.max(at(node, "l").as_f64() ?? 2.0, 1.0), 6.0)
+            let heading = tidy(inline_text(children, mut citations))
+            if heading == "" { [] } else { ["${std.text.repeat("#", level.to_u64())} $heading"] }
+        },
+        "list" => [list_text(node, mut citations)],
+        "blockquote" => [quote_text(children, mut citations)],
+        "ra:block_quote" => [quote_text(children, mut citations)],
+        _ => if kind.starts_with("ra:") { [] } else { blocks(children, mut citations) },
+    }
+}
+
+priv fn quote_text(children: [std.json.Value], mut citations: Vec<Citation>) -> str {
+    "> ${std.text.join(blocks(children, mut citations), "\n\n").replace("\n", "\n> ")}"
+}
+
+priv fn list_text(node: std.json.Value, mut citations: Vec<Citation>) -> str {
+    let ordered = at(node, "o").as_bool() ?? false
+    let lines: Vec<str> = []
+    for item in objects(at(node, "c")) {
+        if kind_of(item) != "li" { continue }
+        let marker = if ordered { "${lines.len() + 1}. " } else { "- " }
+        let body = std.text.join(blocks(objects(at(item, "c")), mut citations), "\n")
+        lines.push("$marker${body.replace("\n", "\n${std.text.repeat(" ", marker.len)}")}")
+    }
+    std.text.join(lines, "\n")
+}
+
+priv fn inline_text(nodes: [std.json.Value], mut citations: Vec<Citation>) -> str {
+    let out = ""
+    let i = 0
+    while i < nodes.len {
+        let node = nodes[i]
+        i += 1
+        if kind_of(node) != "link" { out.push(plain_text(node, mut citations)); continue }
+        let source: std.json.Value = .Null
+        if i < nodes.len && kind_of(nodes[i]) == "ra:source" { source = nodes[i].clone(); i += 1 }
+        out.push(link_text(node, source, mut citations))
+    }
+    out
+}
+
+priv fn plain_text(node: std.json.Value, mut citations: Vec<Citation>) -> str {
+    let kind = kind_of(node)
+    if kind == "ra:source" {
+        return if prefixed(text(node, "subreddit_name")) is .Some(name) { " [$name]" } else { "" }
+    }
+    if kind.starts_with("ra:") && kind != "ra:inline_quote" { return "" }
+    let children = at(node, "c")
+    if children.is_array() && children.len() > 0 { inline_text(objects(children), mut citations) } else { text(node, "t") ?? "" }
+}
+
+priv fn link_text(link: std.json.Value, source: std.json.Value, mut citations: Vec<Citation>) -> str {
+    let quote = trimmed(text(link, "t") ?? "")
+    let .Some(url) = text(link, "u") else { return quote }
+    let named = prefixed(text(source, "subreddit_name"))
+    let subreddit = if named.is_some() { named } else { subreddit_in(url) }
+    let label = if subreddit is .Some(name) { "$name $url" } else { url.clone() }
+    let gap = if quote == "" { "" } else { " " }
+    let cited = "$quote$gap[$label]"
+    citations.push(.{ quote, url, subreddit, id: text(source, "id") })
+    cited
+}
+
+/// `r/name` for a subreddit's name with or without its prefix.
+pub fn prefixed(name: Option<str>) -> Option<str> {
+    let given = name?
+    if given == "" { return .None }
+    .Some(if given.starts_with("r/") { given.clone() } else { "r/$given" })
+}
+
+/// The `r/name` in a reddit.com address.
+pub fn subreddit_in(url: str) -> Option<str> {
+    let .Ok(rest) = try std.text.strip_prefix(url, "https://") else { return .None }
+    rest = std.text.strip_prefix(rest, "www.") ?? rest
+    let .Ok(path) = try std.text.strip_prefix(rest, "reddit.com/") else { return .None }
+    let end = std.text.skip_bytes(path, 2) { b => is_word(b) }
+    if !path.starts_with("r/") || end == 2 || !path.matches_at(end, "/") { return .None }
+    .Some(path[0..end].clone())
+}
+
+/// `text` with single spaces and none before punctuation.
+priv fn tidy(text: str) -> str {
+    let out = ""
+    let gap = false
+    for char in text.chars() {
+        if char == ' ' || char == '\t' { gap = true; continue }
+        if gap && !(char == '.' || char == ',' || char == ';' || char == ':' || char == '!' || char == '?') { out.push(" ") }
+        gap = false
+        out.push_char(char)
+    }
+    trimmed(out)
+}

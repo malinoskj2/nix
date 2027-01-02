@@ -1,0 +1,69 @@
+namespace media_inspect
+
+const SNAPSHOTS: [str; 2] = ["/run/media-inspect/status.json", "/mnt/media3/.media-inspect/status.json"]
+const MAX_SNAPSHOT: u64 = 16_777_216
+const SECOND: i64 = 1_000_000_000
+
+/// The published snapshot, refused when its age makes it misleading.
+pub fn current_snapshot() -> std.json.Value needs { std.sys.Clock, std.sys.Fs } fails { kit.Failed } {
+    let snapshot = read_snapshot()?
+    let captured = text_at(snapshot, "capturedAt")
+    let at = try { std.time.parse_rfc3339(captured)? } catch { _ => fail unreadable() }
+    let age = std.time.wall_ns() - at.ns
+    if age < -30 * SECOND { fail kit.failed("media snapshot is more than thirty seconds ahead of this clock") }
+    if age > 300 * SECOND {
+        fail kit.failed("media snapshot is older than five minutes; check media-inspect.service on media")
+    }
+    snapshot
+}
+
+priv fn read_snapshot() -> std.json.Value needs { std.sys.Fs } fails { kit.Failed } {
+    for path in SNAPSHOTS {
+        let .Ok(bytes) = try std.sys.Fs.read_regular_bounded(path, MAX_SNAPSHOT) else { continue }
+        return std.json.Value.parse_bytes(bytes.view_of()) catch { _ => fail unreadable() }
+    }
+    fail kit.failed("media snapshot is unavailable; the media share may not be mounted")
+}
+
+priv fn unreadable() -> kit.Failed { kit.failed("media snapshot is not in the expected format") }
+
+pub fn states(snapshot: std.json.Value) -> std.json.Value {
+    let containers: buf<std.json.Value> = std.buf.new()
+    for container in containers_of(snapshot) {
+        let entry = std.json.object()
+        entry.push("name", field(container, "name"))
+        entry.push("state", field(field(container, "inspect"), "state"))
+        containers.push(std.json.ObjectBuilder.finish(move entry))
+    }
+    let listing = std.json.object()
+    listing.push("capturedAt", field(snapshot, "capturedAt"))
+    listing.push("containers", .List { items: containers })
+    std.json.ObjectBuilder.finish(move listing)
+}
+
+pub fn summary_of(snapshot: std.json.Value, name: str, part: str) -> std.json.Value fails { kit.Failed } {
+    for container in containers_of(snapshot) {
+        if text_at(container, "name") != name { continue }
+        let summary = field(container, part)
+        if summary.is_null() { fail kit.failed("summary unavailable: Docker did not answer for '$name'") }
+        let answer = std.json.object()
+        answer.push("capturedAt", field(snapshot, "capturedAt"))
+        answer.push("name", field(container, "name"))
+        answer.push("summary", summary)
+        return std.json.ObjectBuilder.finish(move answer)
+    }
+    fail kit.failed("no such container '$name'; run 'media-inspect ps'")
+}
+
+priv fn containers_of(snapshot: std.json.Value) -> Vec<std.json.Value> {
+    match field(snapshot, "containers") {
+        .List { items } => [items[i].clone() for i in 0..items.len()],
+        _ => [],
+    }
+}
+
+priv fn field(value: std.json.Value, key: str) -> std.json.Value {
+    value.get(key) ?? .Null
+}
+
+priv fn text_at(value: std.json.Value, key: str) -> str { field(value, key).as_str() ?? "" }

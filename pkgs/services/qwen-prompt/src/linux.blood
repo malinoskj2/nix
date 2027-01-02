@@ -1,0 +1,43 @@
+namespace qwen
+
+/// The Linux calls that Blood's library doesn't have.
+pub extern service Linux {
+    fn prctl(option: i32, ...value: u64) -> i32 fails { std.os.Errno } = "prctl"
+    fn syscall(number: i64, ...a: u64, b: u64, c: u64, d: u64) -> i64 fails { std.os.Errno } = "syscall"
+    fn getppid() -> i32 = "getppid"
+    fn getpgid(pid: i32) -> i32 fails { std.os.Errno } = "getpgid"
+    fn dup2(from: i32, to: i32) -> i32 fails { std.os.Errno } = "dup2"
+    fn signal(number: i32, handler: u64) -> u64 = "signal"
+}
+
+const SIGHUP: i32 = 1
+const SIGINT: i32 = 2
+const SIGQUIT: i32 = 3
+const SIGTERM: i32 = 15
+const SIGKILL: i32 = 9
+
+const SET_PARENT_DEATH_SIGNAL: i32 = 1
+const SET_CHILD_SUBREAPER: i32 = 36
+
+const PIDFD_SEND_SIGNAL: i64 = 424
+const PIDFD_OPEN: i64 = 434
+const CLOSE_RANGE: i64 = 436
+
+const PIDFD_SIGNAL_PROCESS_GROUP: u64 = 4
+const CLOSE_RANGE_CLOEXEC: u64 = 4
+
+/// Keeps whatever this program inherited, such as a model lease, from the programs it starts.
+fn keep_inherited_files_private() needs { Linux } {
+    let _ = Linux.syscall(CLOSE_RANGE, 3, std.u32.MAX.to_u64(), CLOSE_RANGE_CLOEXEC, 0) ?? 0
+}
+
+/// Lets stop signals reach the programs this one starts, even from a shell's `&`, which ignores them.
+fn stop_ignoring_signals() needs { Linux } {
+    for number in [SIGHUP, SIGINT, SIGQUIT, SIGTERM] { let _ = Linux.signal(number, 0) }
+}
+
+/// Ends this program when `parent` does, even when `parent` is killed outright.
+fn end_with_parent(parent: i32) needs { Linux, std.sys.ProcSys } fails { std.os.Errno } {
+    Linux.prctl(SET_PARENT_DEATH_SIGNAL, SIGTERM.to_u64())?
+    if Linux.getppid() != parent { std.sys.ProcSys._exit(128 + SIGTERM) }
+}

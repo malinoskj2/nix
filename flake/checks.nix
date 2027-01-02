@@ -163,8 +163,8 @@
             agent-vault = self'.packages.agent-vault.tests.services;
             agent-vault-client = self'.packages.agent-vault.tests.unit;
             agent-mail-client = self'.packages.agent-mail.tests.unit;
-            media-inspect = self'.packages.media-inspect.tests.redaction;
-            reddit-answers = self'.packages.reddit-answers.tests.cli;
+            media-inspect = self'.packages.media-inspect.tests.unit;
+            reddit-answers = self'.packages.reddit-answers.tests.unit;
             reddit-read = self'.packages.reddit-read.tests.read;
             ai-usage = self'.packages.ai-usage.tests.responses;
             google-flow-usage = self'.packages.google-flow-usage.tests.responses;
@@ -238,25 +238,8 @@
             blood-kit = self'.packages.blood-kit;
             broker-client = self'.packages.broker-client;
             zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
-            youtube-skills =
-              pkgs.runCommand "youtube-skills-tests"
-                {
-                  nativeBuildInputs = [
-                    pkgs.nodejs-slim
-                    pkgs.python3
-                    pkgs.yt-dlp
-                  ];
-                }
-                ''
-                  mkdir -p claude/skills/youtube-video-summary
-                  cp ${../users/jesse/claude/skills/youtube-video-summary/captions.mjs} claude/skills/youtube-video-summary/captions.mjs
-                  cp ${../users/jesse/test-youtube-captions.mjs} test-youtube-captions.mjs
-                  node --test test-youtube-captions.mjs
-                  cp ${../users/jesse/claude/skills/youtube-search/scripts/search_shorts.py} search_shorts.py
-                  cp ${../users/jesse/test_search_shorts.py} test_search_shorts.py
-                  python3 -B -m unittest -v test_search_shorts
-                  touch "$out"
-                '';
+            youtube-captions = self'.packages.youtube-captions.tests.unit;
+            youtube-shorts = self'.packages.youtube-shorts.tests.unit;
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
             agent-memory = self'.packages.agent-memory.tests.unit;
@@ -277,6 +260,7 @@
             gflow-cli = self'.packages.gflow-cli.tests.settings;
             gflow-cli-lease = self'.packages.gflow-cli.tests.lease;
             soulseek-rs = self'.packages.soulseek-rs.tests.watchdog;
+            soulseek-rs-wrapper = self'.packages.soulseek-rs.tests.unit;
             gdrive-eval = import ../hosts/common/optional/gdrive-eval-test.nix { inherit inputs pkgs; };
             memory-notifications =
               pkgs.runCommand "memory-notifications-tests" { nativeBuildInputs = [ pkgs.nodejs-slim ]; }
@@ -485,8 +469,10 @@
                   node ${../users/jesse/check-agent-instructions.ts} "$MANIFEST"
                   touch "$out"
                 '';
-            council = self'.packages.council.tests.council;
-            qwen-prompt = self'.packages.qwen-prompt.tests.launchers;
+            codex-image = self'.packages.codex-image.tests.unit;
+            council = self'.packages.council.tests.unit;
+            qwen-prompt = self'.packages.qwen-prompt.tests.unit;
+            qwen-prompt-launchers = self'.packages.qwen-prompt.tests.launchers;
             basalt-pack-identity = self'.packages.basalt.tests.packIdentity;
             agent-sandbox-node = self'.packages.agent-sandbox.nodeTests;
             agent-sandbox-exec = self'.packages.agent-sandbox.execTests;

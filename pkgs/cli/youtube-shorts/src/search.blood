@@ -1,0 +1,141 @@
+namespace shorts
+
+const MAX_PAGE: u64 = 8_000_000
+
+@derive(std.Json)
+pub struct Report { pub query: str, pub videos: Vec<Video>, pub coverage: Coverage }
+
+@derive(std.Json)
+pub struct Coverage {
+    pub scope: str = "first_page_only"
+    pub date_window: Option<str> = .None
+    pub count: u64
+    pub search_url: str
+}
+
+@derive(std.Json)
+priv struct Diagnostics {
+    status: u64
+    final_url: str
+    content_type: Option<str>
+    retry_after: Option<str>
+    bytes_read: u64
+    truncated: bool
+}
+
+pub fn search(query: str, diagnostics: Option<str>) -> Report needs { kit.Http, std.sys.Fs } fails { kit.Failed } {
+    let url = search_url(query)
+    let answered = try kit.Http.send(.{
+        url: url.clone(),
+        headers: [
+            .{ name: "User-Agent", value: "Mozilla/5.0" },
+            .{ name: "Accept-Language", value: "en-US,en;q=0.9" },
+        ],
+        follow: true,
+        max_bytes: MAX_PAGE,
+    })
+    let response = match answered {
+        .Ok(response) => response,
+        .Err(.TimedOut) => fail unfound("network_or_io_error", "YouTube did not answer within 30 s"),
+        .Err(.Broken(reason)) => fail unfound("network_or_io_error", reason),
+    }
+    let html = response.text()
+    if diagnostics is .Some(directory) { save(response, html, directory)? }
+    check_access(response.status, response.url, html)?
+    if response.truncated { fail unfound("response_too_large", "Search page exceeded the 8 MB limit") }
+    let videos = videos_in(results_of(html)?)
+    if videos.is_empty() {
+        fail unfound("no_short_renderers", "Empty results or a changed layout; not confirmed absence")
+    }
+    Report { query: query.clone(), coverage: .{ count: videos.len(), search_url: url }, videos }
+}
+
+priv fn unfound(kind: str, message: str) -> kit.Failed {
+    kit.Failed { kind: kind.clone(), message: "Shorts search failed [$kind]: $message", code: 1 }
+}
+
+/// `sp` is YouTube's Type > Shorts filter, as its own search page writes it.
+pub fn search_url(query: str) -> str {
+    let encoded = ""
+    std.url.encode_component(mut encoded, query)
+    "https://www.youtube.com/results?search_query=${encoded.replace("%20", "+")}&sp=EgIQCQ%253D%253D&hl=en"
+}
+
+priv fn save(response: kit.Response, html: str, directory: str) needs { std.sys.Fs } fails { kit.Failed } {
+    let about = Diagnostics {
+        status: response.status,
+        final_url: response.url.clone(),
+        content_type: response.header("content-type"),
+        retry_after: response.header("retry-after"),
+        bytes_read: response.body.len(),
+        truncated: response.truncated,
+    }
+    try {
+        std.sys.Fs.make_dir_all(directory)?
+        std.sys.write_text("$directory/response.html", html)?
+        std.sys.write_text("$directory/response.json", std.json.encode_pretty_with(about, .{ escape_non_ascii: true }))?
+    } catch {
+        std.sys.IoError { kind, path } => fail unfound("network_or_io_error", "cannot write $path: $kind"),
+    }
+}
+
+pub fn check_access(status: u64, url: str, html: str) fails { kit.Failed } {
+    if status == 429 { fail unfound("rate_limited", "HTTP 429; wait before further YouTube requests") }
+    if status == 401 || status == 403 {
+        fail unfound("access_denied", "HTTP $status; inspect the saved response")
+    }
+    let host = if (try std.url.parse(url)) is .Ok(parsed) { parsed.host.clone() } else { "" }
+    if host == "consent.youtube.com" || host == "consent.google.com" {
+        fail unfound("consent_required", "YouTube redirected to consent; resolve in a browser")
+    }
+    let page = std.text.ascii_lower_str(html)
+    if page.contains("unusual traffic from your computer network") || html.contains("Our systems have detected unusual traffic") {
+        fail unfound("bot_challenge", "YouTube returned a traffic challenge; resolve in a browser")
+    }
+    if status >= 400 { fail unfound("http_error", "HTTP $status; inspect the saved response") }
+}
+
+priv fn results_of(html: str) -> std.json.Value fails { kit.Failed } {
+    let .Some(start) = data_start(html) else {
+        fail unfound("missing_search_data", "No ytInitialData found; cause unknown, inspect response diagnostics")
+    }
+    let end = start
+    let data = try {
+        std.json.skip_value(html, mut end)?
+        std.json.decode_value_bytes(std.bytes.of_str(html[start..end]), std.json.MAX_VALUE_DEPTH)?
+    } catch {
+        _ => fail unfound("invalid_search_data", "Cannot decode ytInitialData; inspect response diagnostics"),
+    }
+    if !has_results(data) {
+        fail unfound("layout_changed", "YouTube search layout missing; cannot confirm search results")
+    }
+    data
+}
+
+/// Where the value assigned to `ytInitialData` starts.
+priv fn data_start(html: str) -> Option<u64> {
+    let name = "ytInitialData"
+    let at = 0
+    while (try std.text.find_from(html, name, at)) is .Ok(found) {
+        let equals = std.json.skip_ws(html, found + name.len)
+        if equals < html.len && html.byte(equals) == '=' { return .Some(std.json.skip_ws(html, equals + 1)) }
+        at = found + name.len
+    }
+    .None
+}
+
+priv fn has_results(value: std.json.Value) -> bool {
+    match value {
+        .Object { keys, values } => {
+            for i in 0..keys.len() {
+                if keys[i] == "twoColumnSearchResultsRenderer" || has_results(values[i]) { return true }
+            }
+            false
+        },
+        .List { items } => {
+            for i in 0..items.len() { if has_results(items[i]) { return true } }
+            false
+        },
+        _ => false,
+    }
+}

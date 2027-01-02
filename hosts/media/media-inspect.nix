@@ -34,7 +34,7 @@ in
     serviceConfig = {
       Type = "oneshot";
       TimeoutStartSec = 45;
-      ExecStart = "${lib.getExe pkgs.media-inspect.collector} ${lib.getExe config.virtualisation.docker.package} ${directory}";
+      ExecStart = "${lib.getExe pkgs.media-inspect} collect ${lib.getExe config.virtualisation.docker.package} ${directory}";
       NoNewPrivileges = true;
       ProtectSystem = "strict";
       ReadWritePaths = [ directory ];

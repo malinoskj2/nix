@@ -1,0 +1,133 @@
+namespace h1
+
+priv const GRAPHQL: str = "POST https://hackerone.com/graphql"
+priv const NO_TIMELINE: str = r#"{"data":{"report":{"activities":{"total_count":0,"pageInfo":{"hasNextPage":false,"endCursor":null},"edges":[]}}}}"#
+priv const SLOW_DOWN: str = r#"{"errors":[{"message":"Rate limit exceeded, slow down"}]}"#
+
+priv struct Ran { code: u8, stdout: str, stderr: str, files: Vec<str> }
+
+/// Runs the tool in a folder holding `files`, with time passing as soon as it waits.
+priv fn run(words: Vec<str>, files: Vec<str>, move exchanges: Vec<kit.Exchange>) -> Ran needs { std.tasks.Tasks } fails { std.Malformed, std.sys.IoError } {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, kit.Recorded(move exchanges) } {
+        std.sys.Fs.make_dir_all("/out")?
+        for file in files { std.sys.write_text("/out/$file", "old")? }
+        for word in words { std.sys.Env.Test.push_arg(word) }
+        let code = kit.run<Args>(TOOL) { args => try act(args) }
+        let left = [entry.name.clone() for entry in std.sys.Fs.list("/out")?]
+        left.sort()
+        Ran { code, stdout: std.sys.Stdio.Capture.stdout_text()?, stderr: std.sys.Stdio.Capture.stderr_text()?, files: left }
+    }
+}
+
+priv fn node(id: u64) -> str {
+    "{\"__typename\":\"HacktivityDocument\",\"_id\":\"$id\",\"severity_rating\":\"High\",\"total_awarded_amount\":9000,\"disclosed\":true,\"cwe\":\"XSS\",\"team\":{\"handle\":\"valve\",\"currency\":\"usd\"},\"report\":{\"_id\":\"$id\",\"title\":\"Report | $id\",\"url\":\"https://hackerone.com/reports/$id\",\"disclosed_at\":\"2024-01-01T00:00:00Z\"}}"
+}
+
+priv fn listing(from: u64, until: u64, total: u64) -> kit.Exchange {
+    let nodes = std.text.join([node(id) for id in from..until], ",")
+    .{ request: GRAPHQL, sends: ["team_handle:valve AND disclosed:true"], body: "{\"data\":{\"search\":{\"total_count\":$total,\"nodes\":[$nodes]}}}" }
+}
+
+priv fn report(id: u64) -> kit.Exchange {
+    .{ request: "GET https://hackerone.com/reports/$id.json", body: "{\"id\":$id,\"title\":\"New title $id\",\"visibility\":\"full\"}" }
+}
+
+priv fn timeline() -> kit.Exchange { .{ request: GRAPHQL, sends: ["ReportActivities"], body: NO_TIMELINE } }
+
+test "a listing takes every page" {
+    provide { std.tasks.PoolTasks } {
+        let second = listing(1100, 1150, 150)
+        second.sends = ["\"from\":100"]
+        let ran = run(["list", "valve"], [], [listing(1000, 1100, 150), second])?
+        assert ran.code == 0
+        assert ran.stdout.starts_with("ID    DISCLOSED   SEVERITY  BOUNTY  TITLE\n1000  2024-01-01  High      $$9,000  Report | 1000\n")
+        assert ran.stdout.split("\n").len() == 152
+        assert ran.stderr == "150 disclosed reports for valve\n"
+    }
+}
+
+test "busy answers are asked again and refusals aren't" {
+    provide { std.tasks.PoolTasks } {
+        let busy: Vec<kit.Exchange> = [
+            kit.Exchange { request: GRAPHQL, status: 429, headers: [.{ name: "retry-after", value: "7" }] },
+            kit.Exchange { request: GRAPHQL, status: 503 },
+            kit.Exchange { request: GRAPHQL, body: SLOW_DOWN },
+            listing(1, 2, 1),
+        ]
+        let ran = run(["list", "valve"], [], move busy)?
+        assert ran.code == 0 && ran.stderr.contains(" in 7000ms (attempt 1/6): HTTP 429")
+        let refused = run(["get", "9"], [], [.{ request: "GET https://hackerone.com/reports/9.json", status: 404 }])?
+        assert refused.code == 1 && refused.stderr == "h1-reports: HTTP 404 for https://hackerone.com/reports/9.json\n"
+        let wrong = run(["list", "valve"], [], [.{ request: GRAPHQL, body: "{\"errors\":[{\"message\":\"Field 'x' doesn't exist\"}]}" }])?
+        assert wrong.code == 1 && wrong.stderr.contains("GraphQL error: Field 'x' doesn't exist")
+    }
+}
+
+test "a timeline follows its cursor" {
+    let first = r#"{"data":{"report":{"activities":{"total_count":2,"pageInfo":{"hasNextPage":true,"endCursor":"c1"},"edges":[{"node":{"__typename":"ActivitiesComment","message":"b","created_at":"2024-01-02T00:00:00Z"}}]}}}}"#
+    let second = r#"{"data":{"report":{"activities":{"total_count":2,"pageInfo":{"hasNextPage":false,"endCursor":null},"edges":[{"node":{"__typename":"ActivitiesComment","message":"a","created_at":"2024-01-01T00:00:00Z"}}]}}}}"#
+    let full = provide { std.sys.Clock.Test, std.sys.Stdio.Capture, kit.Recorded([report(1), .{ request: GRAPHQL, sends: ["\"after\":null"], body: first }, .{ request: GRAPHQL, sends: ["\"after\":\"c1\""], body: second }]) } {
+        try fetch_report(1, false)
+    }
+    let .Ok(found) = full else { assert false; return }
+    assert found.total == 2
+    assert [text(activity, "message") for activity in found.activities] == ["a", "b"]
+}
+
+test "export skips what it has, and --force replaces a report whose title changed" {
+    provide { std.tasks.PoolTasks } {
+        let old: Vec<str> = ["1-old-title.md", "1-old-title.json", "2-kept.md"]
+        let kept = run(["export", "valve", "--out", "/out", "--quiet"], old, [listing(1, 3, 2)])?
+        assert kept.code == 0
+        assert kept.files == ["1-old-title.json", "1-old-title.md", "2-kept.md", "index.md"]
+        let forced = run(["export", "valve", "--out", "/out", "--force", "--json", "-q", "-c", "1"], old, [listing(1, 3, 2), report(1), timeline(), report(2), timeline()])?
+        assert forced.code == 0
+        assert forced.files == ["1-new-title-1.json", "1-new-title-1.md", "2-new-title-2.json", "2-new-title-2.md", "index.md"]
+    }
+}
+
+test "export --json fetches a report whose raw data is missing" {
+    provide { std.tasks.PoolTasks } {
+        let ran = run(["export", "valve", "--out", "/out", "--json"], ["1-new-title-1.md"], [listing(1, 2, 1), report(1), timeline()])?
+        assert ran.code == 0
+        assert ran.files == ["1-new-title-1.json", "1-new-title-1.md", "index.md"]
+    }
+}
+
+test "export keeps going after a failed report and exits 1" {
+    provide { std.tasks.PoolTasks } {
+        let gone = kit.Exchange { request: "GET https://hackerone.com/reports/1.json", status: 404 }
+        let ran = run(["export", "valve", "--out", "/out", "-c", "1"], [], [listing(1, 3, 2), gone, report(2), timeline()])?
+        assert ran.code == 1
+        assert ran.files == ["2-new-title-2.md", "index.md"]
+        assert ran.stderr.contains("failed 1: HTTP 404") && ran.stderr.contains("1 of 2 reports failed")
+    }
+}
+
+test "get keeps a report it already has unless told to replace it" {
+    provide { std.tasks.PoolTasks } {
+        let refused = run(["get", "1", "--out", "/out"], ["1-old.md"], [])?
+        assert refused.code == 1 && refused.stderr.contains("--force")
+        let ran = run(["get", "https://hackerone.com/reports/1", "--out", "/out", "--force"], ["1-old.md"], [report(1), timeline()])?
+        assert ran.code == 0 && ran.stdout == "/out/1-new-title-1.md\n" && ran.files == ["1-new-title-1.md"]
+    }
+}
+
+test "names, IDs and limits that can't be right are usage errors" {
+    provide { std.tasks.PoolTasks } {
+        assert run(["get", "../etc"], [], [])?.code == 2
+        assert run(["list", "valve OR x:y"], [], [])?.code == 2
+        assert run(["export", "valve", "--concurrency", "5"], [], [])?.code == 2
+        assert run(["list", "valve", "extra"], [], [])?.code == 2
+    }
+}
+
+test "the index links each report to its file" {
+    let item = item_of(std.json.Value.parse(node(1))?)
+    let .Some(row) = item else { assert false; return }
+    let files: std.Map<str, str> = std.Map.new()
+    files.insert("1", "1-report-1.md")
+    let page = render_index("valve", [row], files, "2026-01-01T00:00:00.000Z")
+    assert page.starts_with("# valve — disclosed HackerOne reports\n\n1 disclosed reports. Generated 2026-01-01 00:00 UTC from ")
+    assert page.contains("| [1](<https://hackerone.com/reports/1>) | [Report \\| 1](<1-report-1.md>) | High | $$9,000 | 2024-01-01 | XSS |")
+}

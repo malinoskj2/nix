@@ -1,0 +1,37 @@
+namespace answers
+
+/// Why there is no answer, in the terms `--json` reports.
+@derive(Copy, Eq)
+pub enum Kind { Challenge, Blocked, RateLimited, Quota, Changed, AnswerError, Network, Timeout }
+
+pub struct Trouble { pub kind: Kind, pub message: str }
+
+pub fn trouble(kind: Kind, message: str) -> Trouble { .{ kind, message: message.clone() } }
+
+pub fn changed(message: str) -> Trouble { trouble(.Changed, message) }
+
+pub fn Kind.name(kind: Kind) -> str {
+    match kind {
+        .Challenge => "challenge",
+        .Blocked => "blocked",
+        .RateLimited => "rate_limited",
+        .Quota => "quota",
+        .Changed => "changed",
+        .AnswerError => "answer_error",
+        .Network => "network",
+        .Timeout => "timeout",
+    }
+}
+
+pub fn Kind.hint(kind: Kind) -> str {
+    match kind {
+        .Challenge => "Reddit's anonymous session check changed or now demands a CAPTCHA.",
+        .Blocked => "Reddit refused the request; it may be blocking this address or client.",
+        .RateLimited => "Reddit is rate limiting this address; wait before trying again.",
+        .Quota => "The anonymous Reddit Answers quota is used up for now.",
+        .Changed => "Reddit Answers' private API seems to have changed; this client needs updating.",
+        .AnswerError => "Reddit Answers could not answer this question.",
+        .Network => "The network request failed.",
+        .Timeout => "Reddit Answers did not finish in time.",
+    }
+}

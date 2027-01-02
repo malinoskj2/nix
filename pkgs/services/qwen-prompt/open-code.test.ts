@@ -4,16 +4,9 @@ import test from 'node:test'
 
 import { forwardingReply, isCompactionRequest } from './canned-open-code.fixture.ts'
 import { fixture, generatedPrompt, modelFixtures, until } from './launcher.fixture.ts'
-import { localEntries } from './local-models.ts'
-import { opencodeMajor } from './open-code.ts'
-import { settings } from './settings.ts'
 
 const opencode = process.env['QWEN_TEST_OPENCODE']
 const script = process.env['QWEN_TEST_SCRIPT']
-
-test('accepts the OpenCode version banner when the terminal enables color', () => {
-  assert.equal(opencodeMajor('\u001b[1mopencode\u001b[0m \u001b[2mv\u001b[0m\u001b[1m2.3.0\u001b[0m\n'), 2)
-})
 
 for (const [[alias, filename], previous] of [
   [modelFixtures.bonsai, modelFixtures.dense.regular[0]],
@@ -102,8 +95,6 @@ test('installed OpenCode mini sends a matching picker selection to its local bac
   const f = fixture(t)
   const [alias, filename] = modelFixtures.bonsai
   const model = `local/${alias}`
-  const context = localEntries(settings(f.env)).entries[alias]?.profile.context
-  assert(context)
   const prompt = 'Reply with the local fixture answer.'
   const launcher = f.run(script, ['-qec',
     'stty cols 120 rows 35 && printf "%s" "$$" > "$FIXTURE/mini.pid" && exec "$QWEN_TEST_BIN/opencode-local" mini --model "$QWEN_OPENCODE_STARTUP_MODEL" --prompt "$MINI_FIXTURE_PROMPT"',
@@ -115,7 +106,7 @@ test('installed OpenCode mini sends a matching picker selection to its local bac
     OPENCODE_LOCAL_MODELS: '1', OPENCODE_DISABLE_MODELS_FETCH: 'true',
     OPENCODE_CONFIG_CONTENT: JSON.stringify({ enabled_providers: ['local'], small_model: model, warming: false }),
     HTTP_PROXY: 'http://127.0.0.1:1', HTTPS_PROXY: 'http://127.0.0.1:1', ALL_PROXY: 'http://127.0.0.1:1', NO_PROXY: '127.0.0.1',
-    EXPECT_CONTEXT: String(context), EXPECT_MODEL: filename, EXPECT_DEFAULT: alias,
+    EXPECT_CONTEXT: '262144', EXPECT_MODEL: filename, EXPECT_DEFAULT: alias,
   }, 'pipe')
   let transcript = ''
   launcher.child.stdout?.on('data', (text: string) => { transcript = (transcript + text).slice(-4000) })

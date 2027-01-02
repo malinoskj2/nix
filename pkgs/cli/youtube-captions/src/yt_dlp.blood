@@ -1,0 +1,44 @@
+namespace captions
+
+/// Runs yt-dlp, which leaves each track's file in the current folder.
+pub layer YtDlp: Captions needs { std.sys.Fs, std.sys.Process } {
+    fn metadata(url: str) -> str fails { kit.Failed } {
+        yt_dlp(["--dump-single-json", "--extractor-args", "youtube:skip=translated_subs", "--", url.clone()], "")?
+    }
+    fn track(info: str, source: str, language: str) -> str fails { kit.Failed } {
+        let flag = if source == "creator" { "--write-subs" } else { "--write-auto-subs" }
+        let _ = yt_dlp([
+            "--load-info-json", "-", flag, "--sub-langs", language.clone(),
+            "--sub-format", "json3", "-o", "$source.%(ext)s",
+        ], info)?
+        let path = "$source.$language.json3"
+        try { std.sys.Fs.read_text(path)? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => fail kit.failed("yt-dlp wrote no $path"),
+            std.sys.IoError { kind, .. } => fail kit.failed("cannot read $path: $kind"),
+            std.Malformed { .. } => fail kit.failed("$path is not UTF-8"),
+        }
+    }
+}
+
+priv fn yt_dlp(args: Vec<str>, input: str) -> str needs { std.sys.Process } fails { kit.Failed } {
+    let argv: Vec<str> = ["yt-dlp", "--ignore-config", "--no-playlist", "--skip-download", "--ignore-no-formats-error"]
+    for arg in args { argv.push(arg.clone()) }
+    let command = std.sys.argv_command(argv)
+    command.stdout = .Capture
+    command.stderr = .Inherit
+    let output = try {
+        let child = std.sys.spawn_stdin(command)?
+        let sent = try std.sys.PipeChild.write_all(mut child, std.bytes.of_str(input))
+        let output = std.sys.PipeChild.close(move child)?
+        if output.status is .Code(0) { sent? }
+        output
+    } catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail kit.failed("yt-dlp is not installed or not on PATH"),
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run yt-dlp: $kind"),
+    }
+    match output.status {
+        .Code(0) => output.stdout,
+        .Code(code) => fail kit.failed("yt-dlp exited with status $code"),
+        _ => fail kit.failed("yt-dlp was killed"),
+    }
+}

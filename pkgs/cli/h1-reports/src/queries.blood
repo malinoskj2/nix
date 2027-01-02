@@ -1,0 +1,81 @@
+namespace h1
+
+const HACKTIVITY_QUERY: str = r#"
+query HacktivityByProgram($query: String!, $from: Int, $size: Int) {
+  search(
+    index: CompleteHacktivityReportIndex
+    query_string: $query
+    from: $from
+    size: $size
+    sort: { field: "disclosed_at", direction: DESC }
+  ) {
+    total_count
+    nodes {
+      __typename
+      ... on HacktivityDocument {
+        _id
+        cwe
+        severity_rating
+        total_awarded_amount
+        disclosed
+        reporter { username }
+        team { handle currency }
+        report { _id title url disclosed_at }
+      }
+    }
+  }
+}"#
+
+const ATTACHMENT_TYPES: [str; 21] = [
+    "Comment", "BugFiled", "BugNew", "BugTriaged", "BugResolved", "BugInformative", "BugNotApplicable",
+    "BugDuplicate", "BugSpam", "BugNeedsMoreInfo", "BugReopened", "BountyAwarded", "SwagAwarded",
+    "AgreedOnGoingPublic", "ReportBecamePublic", "ReportSeverityUpdated", "CancelledDisclosureRequest",
+    "ManuallyDisclosed", "BountySuggested", "HackerRequestedMediation", "NotEligibleForBounty",
+]
+
+const ACTIVITIES_START: str = r#"
+query ReportActivities($id: Int!, $after: String) {
+  report(id: $id) {
+    _id
+    activities(first: 100, after: $after) {
+      total_count
+      pageInfo { hasNextPage endCursor }
+      edges {
+        node {
+          __typename
+          ... on ActivityInterface {
+            _id
+            message
+            created_at
+            internal
+            actor {
+              __typename
+              ... on User { username name }
+              ... on Team { handle name }
+            }
+          }
+          "#
+
+const ACTIVITIES_END: str = r#"
+          ... on ActivitiesBountyAwarded { bounty { amount bonus_amount awarded_amount awarded_bonus_amount awarded_currency } }
+          ... on ActivitiesBountySuggested { bounty_amount bonus_amount }
+          ... on ActivitiesReportSeverityUpdated { old_severity { rating score } new_severity { rating score } }
+          ... on ActivitiesBugDuplicate { original_report_id }
+          ... on ActivitiesReportTitleUpdated { old_title new_title }
+          ... on ActivitiesCveIdAdded { cve_ids }
+          ... on ActivitiesReferenceIdAdded { reference reference_url }
+          ... on ActivitiesChangedScope { old_scope { asset_identifier } new_scope { asset_identifier } }
+          ... on ActivitiesReportVulnerabilityTypesUpdated { old_weakness { name } new_weakness { name } }
+          ... on ActivitiesUserAssignedToBug { assigned_user { username } }
+          ... on ActivitiesGroupAssignedToBug { assigned_group { name } }
+        }
+      }
+    }
+  }
+}"#
+
+/// The timeline query. Each of these activity types names its attachments on its own.
+pub fn activities_query() -> str {
+    let fields = ["... on Activities$kind { attachments { _id file_name content_type expiring_url file_size } }" for kind in ATTACHMENT_TYPES]
+    "$ACTIVITIES_START${std.text.join(fields, "\n          ")}$ACTIVITIES_END"
+}

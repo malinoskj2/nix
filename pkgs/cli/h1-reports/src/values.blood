@@ -1,0 +1,142 @@
+namespace h1
+
+/// `2023-03-04 05:00 UTC`, a dash when there's no time, or the text itself when it isn't one.
+pub fn format_date(iso: str) -> str {
+    if iso == "" { return "—" }
+    let full = if iso.len == 10 { "${iso}T00:00:00Z" } else { iso.clone() }
+    let at = try { std.time.parse_rfc3339(full)? } catch { std.Malformed { .. } => return iso.clone() }
+    let civil = std.time.utc(at)
+    "${std.time.format_date(civil.date)} ${std.time.format_time(civil.time)[0..5]} UTC"
+}
+
+/// JavaScript's reading of an amount: nothing for a missing or empty one.
+priv fn amount_of(value: std.json.Value) -> Option<str> {
+    if value.is_null() || value.as_str() is .Some(text) && text == "" { .None } else { .Some(trimmed(shown(value))) }
+}
+
+pub fn number_of(value: std.json.Value) -> Option<f64> {
+    let digits = amount_of(value)?
+    if digits == "" { return .Some(0.0) }
+    if (try std.json.Value.parse(digits)) is .Ok(number) { number.as_f64() } else { .None }
+}
+
+/// The signs that `Intl.NumberFormat` uses in American English. Other currencies show their code.
+const SIGNS: [(str, str); 22] = [
+    ("AUD", "A$"), ("BRL", "R$"), ("CAD", "CA$"), ("CNY", "CN¥"), ("EUR", "€"), ("GBP", "£"),
+    ("HKD", "HK$"), ("ILS", "₪"), ("INR", "₹"), ("JPY", "¥"), ("KRW", "₩"), ("MXN", "MX$"),
+    ("NZD", "NZ$"), ("PHP", "₱"), ("TWD", "NT$"), ("USD", "$"), ("VND", "₫"), ("XAF", "FCFA\u{a0}"),
+    ("XCD", "EC$"), ("XCG", "Cg.\u{a0}"), ("XOF", "F\u{202f}CFA\u{a0}"), ("XPF", "CFPF\u{a0}"),
+]
+
+pub fn money(amount: std.json.Value, currency: Option<str>) -> Option<str> {
+    amount_of(amount)?
+    let .Some(value) = number_of(amount) else { return .Some(shown(amount)) }
+    let code = std.text.ascii_upper_str(currency ?? "USD")
+    let letters = std.text.skip_bytes(code, 0) { b => std.text.is_ascii_alpha(b) }
+    if code.len != 3 || letters != 3 {
+        return .Some("${shown(.from_f64(value))} $code")
+    }
+    let digits = ""
+    let size = std.f64.abs(value)
+    digits.push_f64(size, if std.f64.floor(size) == size { 0 } else { 2 })
+    .Some("${if value < 0.0 { "-" } else { "" }}${sign_of(code)}${grouped(digits)}")
+}
+
+priv fn sign_of(code: str) -> str {
+    for (name, sign) in SIGNS { if name == code { return sign.clone() } }
+    "$code\u{a0}"
+}
+
+priv fn grouped(digits: str) -> str {
+    let whole = std.text.find(digits, ".") ?? digits.len
+    let out = ""
+    for i in 0..digits.len {
+        if i > 0 && i < whole && (whole - i) % 3 == 0 { out.push(",") }
+        out.push(digits[i..i + 1])
+    }
+    out
+}
+
+pub fn severity_text(severity: std.json.Value) -> str {
+    let rating = text(severity, "rating")
+    let score = at(severity, "score")
+    if rating == "" && score.is_null() { return "none" }
+    let word = if rating == "" { "Unrated" } else { capitalised(rating) }
+    if score.is_null() { word } else { "$word (${shown(score)})" }
+}
+
+priv fn capitalised(word: str) -> str {
+    "${std.text.ascii_upper_str(word[0..std.text.scalar_len(word.byte(0))].clone())}${word[std.text.scalar_len(word.byte(0))..word.len]}"
+}
+
+const LEVELS: str = "none:N low:L high:H"
+
+const METRICS: [(str, str, str); 8] = [
+    ("attack_vector", "AV", "network:N adjacent:A adjacent_network:A local:L physical:P"),
+    ("attack_complexity", "AC", "low:L high:H"),
+    ("privileges_required", "PR", LEVELS),
+    ("user_interaction", "UI", "none:N required:R"),
+    ("scope", "S", "unchanged:U changed:C"),
+    ("confidentiality", "C", LEVELS),
+    ("integrity", "I", LEVELS),
+    ("availability", "A", LEVELS),
+]
+
+/// The CVSS vector, when the report gives every metric.
+pub fn cvss_vector(metrics: std.json.Value) -> Option<str> {
+    let parts: Vec<str> = []
+    for (key, short, codes) in METRICS {
+        let level = std.text.ascii_lower_str(text(metrics, key))
+        let code = ""
+        for pair in codes.split(" ") {
+            let halves = pair.split(":")
+            if halves[0] == level { code = halves[1].clone() }
+        }
+        if code == "" { return .None }
+        parts.push("$short:$code")
+    }
+    .Some(std.text.join(parts, "/"))
+}
+
+pub fn report_file(id: str, title: str) -> str { "$id-${slug(title)}.md" }
+
+const SLUG_LENGTH: u64 = 60
+
+priv fn slug(title: str) -> str {
+    let plain = ""
+    for char in title.chars() { push_plain(mut plain, char) }
+    let out = ""
+    for i in 0..plain.len {
+        if std.text.is_ascii_alnum(plain.byte(i)) {
+            out.push(plain[i..i + 1])
+        } else if out != "" && !out.ends_with("-") {
+            out.push("-")
+        }
+    }
+    let end = std.num.min(out.len, SLUG_LENGTH)
+    end = std.text.rskip_bytes(out, end) { b => b == '-' }
+    if end == 0 { "report" } else { out[0..end].clone() }
+}
+
+/// Compatibility forms that turn up in titles, which `std.text.decompose` leaves.
+const PLAIN_FORMS: [(str, str); 27] = [
+    ("™", "tm"), ("ª", "a"), ("º", "o"), ("¹", "1"), ("²", "2"), ("³", "3"), ("⁰", "0"), ("⁴", "4"), ("⁵", "5"),
+    ("⁶", "6"), ("⁷", "7"), ("⁸", "8"), ("⁹", "9"), ("ⁿ", "n"), ("№", "no"), ("ﬀ", "ff"), ("ﬁ", "fi"), ("ﬂ", "fl"),
+    ("ﬃ", "ffi"), ("ﬄ", "ffl"), ("½", "1 2"), ("¼", "1 4"), ("¾", "3 4"), ("ℹ", "i"), ("Ⓜ", "m"), ("℠", "sm"), ("ſ", "s"),
+]
+
+/// Adds `char` in lower case and without its accents.
+priv fn push_plain(mut out: str, char: std.text.Char) {
+    let combining = char >= '\u{300}' && char <= '\u{36f}'
+    if combining { return }
+    if char >= '\u{ff01}' && char <= '\u{ff5e}' {
+        out.push(std.text.ascii_lower_str(std.text.from_scalar(char - 0xfee0)))
+        return
+    }
+    for (form, plain) in PLAIN_FORMS { if only(char) == form { out.push(plain); return } }
+    match std.text.decompose(char) {
+        .Some(.Single(c)) => push_plain(mut out, c),
+        .Some(.Pair(first, second)) => { push_plain(mut out, first); push_plain(mut out, second) },
+        .None => out.push_char(std.text.lower_char(char)),
+    }
+}
