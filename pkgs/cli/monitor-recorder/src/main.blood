@@ -32,16 +32,17 @@ pub struct Args {
 pub fn main() -> u8
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
 {
-    kit.run<Args>(TOOL) { args => try record(args) }
+    kit.run_for_code<Args>(TOOL) { args => try record(args) }
 }
 
-fn record(args: Args)
+/// Answers 0, or 128+N for a recording that signal N stopped and finalized.
+fn record(args: Args) -> u8
     needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
     fails { kit.Failed }
 {
     let gain = microphone_gain()?
     let folder = output_folder(args.out)?
-    let .Some(choice) = choose(args, monitors()?)? else { return }
+    let .Some(choice) = choose(args, monitors()?)? else { return 0 }
     let audio = audio_sources()?
     let take = Take { choice, audio, gain, output: output_file(folder, choice)? }
     std.sys.Stdio.eprintln("Recording ${take.choice.monitor} with ${take.choice.codec.encoder()} to ${take.output}")
@@ -51,8 +52,8 @@ fn record(args: Args)
     let ended = try run_pipeline(take.recorder_argv(std.sys.Env.var("LD_LIBRARY_PATH") ?? ""), take.muxer_argv(), signals)
     std.sys.Signals.close(move signals) ?? ()
     match ended {
-        .Ok(.Some(signal)) => std.sys.Process.exit((128 + signal.number()).to_u8()),
-        .Ok(.None) => (),
+        .Ok(.Some(signal)) => (128 + signal.number()).to_u8(),
+        .Ok(.None) => 0,
         .Err(failure) => fail kit.failed("${failure.message}; check ${take.output}"),
     }
 }
