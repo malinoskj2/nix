@@ -50,6 +50,7 @@
       # GitHub's runners build every check except the hosts and those named here with the reason.
       notHosted = lib.optionalAttrs (system == "x86_64-linux") {
         agent-sandbox-credential-units = "its closure holds the whole sandbox image, too large for a runner";
+        agent-memory-vm = "it fills a virtual machine's 12 GB of memory";
         orca-host-git = "it runs bubblewrap, and Ubuntu's AppArmor policy can refuse unprivileged user namespaces";
       };
       unknownNotHosted = lib.subtractLists (lib.attrNames self'.checks) (lib.attrNames notHosted);
@@ -251,6 +252,8 @@
                 '';
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
+            agent-memory = self'.packages.agent-memory.tests.unit;
+            agent-memory-vm = import ../pkgs/services/agent-memory/vm-test.nix { inherit inputs lib pkgs; };
             game-latency-check = self'.packages.game-latency-check.tests.unit;
             sbox-launch = self'.packages.sbox-tools.tests.unit;
             sbox-tools = self'.packages.sbox-tools.tests.cache;

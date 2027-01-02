@@ -1,0 +1,85 @@
+namespace memory
+
+const WINDOW: u64 = 2_000
+const WINDOW_STALL: u64 = 50_000
+
+/// One recorded look: memory as the service reads it and the jobs at that moment.
+@derive(std.Json)
+struct Record { at: u64, places: Vec<Place>, jobs: Vec<Job> = [] }
+
+/// A job the rules would have closed, or a raise of the number of jobs.
+@derive(std.Json)
+struct Finding { at: u64, kind: str, message: str, allowed: Option<u64>, job: Option<Job> = .None }
+
+@derive(std.Json)
+struct Findings {
+    readings: u64 = 0
+    looks: u64 = 0
+    tight: u64 = 0
+    out: u64 = 0
+    lists: u64 = 0
+    findings: Vec<Finding> = []
+}
+
+/// Runs the recorded readings through the governor the way a watch-only service would have: it
+/// looks when programs waited long enough to wake it or a timer is due, and a closed job counts
+/// as gone.
+fn replay(path: str, full: u64) -> Findings needs { std.sys.Fs } fails { kit.Failed } {
+    let text = try { std.text.from_utf8_lossy(std.sys.Fs.read(path)?) } catch { e => fail kit.failed("cannot read the recording: $e") }
+    let g = Governor.new(Limits {}, full, .None)
+    let found = Findings {}
+    let before: Option<Record> = .None
+    let look_at: u64 = 0
+    let complained_at: Option<u64> = .None
+    for line in text.lines() {
+        let .Some(now) = (try std.json.decode<Record>(line)).ok() else {
+            fail kit.failed("line ${found.readings + 1} of $path is not a reading")
+        }
+        found.readings += 1
+        let pressed = before is .Some(b) && was_pressed(b, now)
+        before = .Some(now.clone())
+        if !pressed && now.at < look_at { continue }
+        found.looks += 1
+        let was = g.level
+        g.refresh_phantoms(now.jobs)
+        match g.look(Reading { at: now.at, places: now.places.clone() }, pressed) {
+            .Rest => {},
+            .Raised => found.add(now.at, "room", g.allowance(), g.allowed, .None),
+            .Close(short) => {
+                found.lists += 1
+                if g.pick(now.jobs, short.place.name, now.at) is .Some(job) {
+                    g.phantoms.push(job.clone())
+                    found.add(now.at, "would-close", "${job.title()}: ${short.words()}", g.allowed, .Some(job.clone()))
+                } else if complained_at.is_none() || now.at - (complained_at ?? 0) >= QUIET {
+                    complained_at = .Some(now.at)
+                    found.add(now.at, "nothing-to-close", short.words(), g.allowed, .None)
+                }
+            },
+        }
+        if g.level != .Fine && was == .Fine { found.lists += 1 }
+        if g.level == .Tight { found.tight += 1 }
+        if g.level == .Out { found.out += 1 }
+        look_at = if g.next_look() is .Some(wait) { now.at + wait } else { std.u64.MAX }
+    }
+    found
+}
+
+priv fn was_pressed(before: Record, now: Record) -> bool {
+    if before.places.is_empty() || now.places.is_empty() || now.at <= before.at { return false }
+    let waited = now.places[0].stalled - std.num.min(now.places[0].stalled, before.places[0].stalled)
+    waited * WINDOW / std.num.max(now.at - before.at, WINDOW) >= WINDOW_STALL
+}
+
+priv fn Findings.add(mut f: Findings, at: u64, kind: str, message: str, allowed: Option<u64>, move job: Option<Job>) {
+    f.findings.push(Finding { at, kind: kind.clone(), message: message.clone(), allowed, job })
+}
+
+fn Findings.as_text(f: Findings) -> str {
+    let out = std.text.Builder.new()
+    for one in f.findings {
+        let at = std.time.format_rfc3339(std.time.Timestamp { ns: (one.at * 1_000_000).to_i64() })
+        out.push_str("$at  ${one.kind}  ${one.message}\n")
+    }
+    out.push_str("${f.readings} readings: ${f.looks} looks, ${f.tight} of them tight and ${f.out} out, ${f.lists} job lists.\n")
+    out.finish()
+}

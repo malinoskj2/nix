@@ -1,0 +1,57 @@
+namespace memory
+
+const PC: str = "PC"
+const AGENTS: str = "agent.slice"
+const SANDBOXES: str = "agent.slice/agent-sandbox.slice"
+const BUILDS: str = "agent.slice/agent-nix.slice/nix-daemon.service"
+const CGROUPS: str = "/sys/fs/cgroup"
+const PRESSURE: str = "/proc/pressure/memory"
+
+/// Reads the PC's free memory, what each capped group has left, and how long programs in each have waited.
+fn read_memory(at: u64) -> Reading needs { std.sys.Fs } fails { kit.Failed } {
+    let .Some(free) = field(text_of("/proc/meminfo"), "MemAvailable:") else {
+        fail kit.failed("cannot read the free memory in /proc/meminfo")
+    }
+    let places: Vec<Place> = [Place { name: PC, free: free * 1024, stalled: stalls(PRESSURE) }]
+    for group in [AGENTS, SANDBOXES, BUILDS] {
+        let .Some(left) = room(group) else { continue }
+        places.push(Place { name: group.clone(), free: left, stalled: stalls("$CGROUPS/$group/memory.pressure") })
+    }
+    Reading { at, places }
+}
+
+fn stalls(path: str) -> u64 needs { std.sys.Fs } {
+    field(text_of(path).replace("total=", "total= "), "some") ?? 0
+}
+
+/// What a group's cap leaves, counting file cache the kernel can drop as free.
+fn room(group: str) -> Option<u64> needs { std.sys.Fs } {
+    let most = number(text_of("$CGROUPS/$group/memory.max"))?
+    let used = number(text_of("$CGROUPS/$group/memory.current"))?
+    let cache = field(text_of("$CGROUPS/$group/memory.stat"), "inactive_file") ?? 0
+    .Some(most - std.num.min(most, used - std.num.min(used, cache)))
+}
+
+/// A `/proc` or cgroup file as text, empty when it can't be read because its owner is gone.
+fn text_of(path: str) -> str needs { std.sys.Fs } {
+    let raw: Option<Vec<u8>> = try std.sys.Fs.read(path)
+    match raw {
+        .Some(bytes) => std.text.from_utf8_lossy(bytes),
+        .None => "",
+    }
+}
+
+fn number(text: str) -> Option<u64> { try std.num.parse_u64(text.trim()) }
+
+/// The last number on the line whose first word is `name`, skipping a unit.
+fn field(text: str, name: str) -> Option<u64> {
+    for line in text.lines() {
+        if !line.starts_with(name) { continue }
+        let words = std.text.split_whitespace(line)
+        if words[0] != name { continue }
+        for i in 1..words.len() {
+            if number(words[words.len() - i]) is .Some(value) { return .Some(value) }
+        }
+    }
+    .None
+}

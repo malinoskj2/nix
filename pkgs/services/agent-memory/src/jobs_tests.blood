@@ -1,0 +1,155 @@
+namespace memory
+
+const MIB: u64 = 1_048_576
+
+struct Fake {
+    pid: u64
+    ppid: u64 = 1
+    session: u64
+    started: u64
+    name: str
+    megabytes: u64 = 0
+    swapped: u64 = 0
+    shared: u64 = 0
+    command: str = ""
+    environment: str = ""
+    cwd: str = ""
+}
+
+fn put(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parts = path.split("/")
+    std.sys.Fs.make_dir_all(path[0..path.len() - parts[parts.len() - 1].len()].clone())?
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+fn listed(move words: Vec<str>) -> str { std.text.join(words, ", ") }
+
+/// Writes `/proc` entries for the processes of one group.
+fn place(group: str, processes: [Fake]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$CGROUPS/$group")?
+    let pids = ""
+    for p in processes {
+        pids = "$pids${p.pid}\n"
+        std.sys.Fs.make_dir_all("/proc/${p.pid}")?
+        put("/proc/${p.pid}/stat", "${p.pid} (${p.name}) S ${p.ppid} 1 ${p.session} 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 ${p.started} 1 1\n")?
+        put("/proc/${p.pid}/status", "Name:\t${p.name}\nRssAnon:\t${p.megabytes * 1024} kB\nRssFile:\t9 kB\nRssShmem:\t${p.shared * 1024} kB\nVmSwap:\t${p.swapped * 1024} kB\n")?
+        put("/proc/${p.pid}/cmdline", p.command.replace(" ", "\0"))?
+        put("/proc/${p.pid}/environ", p.environment.replace(" ", "\0"))?
+        put("/proc/${p.pid}/cgroup", "0::/$group\n")?
+        if !p.cwd.is_empty() { std.sys.Fs.symlink(p.cwd, "/proc/${p.pid}/cwd")? }
+    }
+    put("$CGROUPS/$group/cgroup.procs", pids)?
+}
+
+/// One worker whose agent runs a game, a test and a build, and a second worker.
+fn two_workers() needs { std.sys.Fs } fails { std.sys.IoError } {
+    put("/proc/uptime", "1000.00 9000.00\n")?
+    place("$SANDBOXES/docker-aa.scope", [
+        .{ pid: 100, ppid: 9, session: 100, started: 500, name: "docker-init", cwd: "/home/jesse/orca/workspaces/river-boy/reef", environment: "ORCA_TERMINAL_HANDLE=term_1 ORCA_AGENT_SESSION_ID=s-1 AGENT_SANDBOX_INSTANCE=box-1" },
+        .{ pid: 110, session: 100, started: 510, name: "claude", megabytes: 9_000 },
+        .{ pid: 200, session: 200, started: 60_000, name: "zsh", megabytes: 5 },
+        .{ pid: 201, session: 200, started: 60_010, name: "sbox", megabytes: 7_000, swapped: 1_000, shared: 300, command: "./sbox -game reef" },
+        .{ pid: 202, session: 200, started: 60_020, name: "sbox", megabytes: 100, shared: 300 },
+        .{ pid: 300, session: 300, started: 70_000, name: "zsh", megabytes: 5 },
+        .{ pid: 301, session: 300, started: 70_010, name: "cargo", megabytes: 500 },
+        .{ pid: 400, session: 400, started: 80_000, name: "zsh", megabytes: 5 },
+        .{ pid: 401, session: 400, started: 80_010, name: "nix", megabytes: 300, command: "nix build .#x" },
+    ])?
+    place("$SANDBOXES/docker-bb.scope", [
+        .{ pid: 500, ppid: 9, session: 500, started: 700, name: "docker-init", cwd: "/home/jesse/.orca/bots/tohru" },
+        .{ pid: 600, session: 600, started: 90_000, name: "codex", megabytes: 3_000 },
+        .{ pid: 700, session: 700, started: 91_000, name: "python", megabytes: 20_000, command: "python train.py", environment: "A=1 AGENT_MEMORY_KEEP=1" },
+    ])?
+    place(BUILDS, [
+        .{ pid: 20, ppid: 1, session: 20, started: 50, name: "nix-daemon", command: "nix-daemon --daemon" },
+        .{ pid: 21, ppid: 20, session: 20, started: 80_020, name: "nix-daemon", megabytes: 100, command: "nix-daemon.worker-401 --stdio" },
+        .{ pid: 22, ppid: 21, session: 22, started: 80_030, name: "bash", megabytes: 10 },
+        .{ pid: 23, ppid: 22, session: 22, started: 80_040, name: "rustc", megabytes: 6_000 },
+        .{ pid: 31, ppid: 20, session: 20, started: 80_020, name: "nix-daemon", command: "nix-daemon.worker-9000 --stdio" },
+        .{ pid: 32, ppid: 31, session: 32, started: 80_030, name: "ld", megabytes: 5_000 },
+    ])?
+    place("user.slice", [.{ pid: 9_000, session: 9_000, started: 79_000, name: "nix" }])?
+}
+
+test "each session in a sandbox is a job, except the agent's own" {
+    provide { std.sys.MemFs } {
+        two_workers()?
+        let roster = Roster {}
+        let jobs = roster.list(2 * GB)
+        assert [j.id for j in jobs] == [200, 400, 600, 700, 9_000]
+        assert listed([j.kind.clone() for j in jobs]) == "sbox, nix build, codex, python, nix build"
+        assert listed([j.owner.name.clone() for j in jobs]) == "river-boy/reef, river-boy/reef, tohru, tohru, the host"
+        let game = jobs[0].clone()
+        assert game.memory == 8_405 * MIB
+        assert game.swap == 1_000 * MIB
+        assert game.started == 60_000 && game.seconds == 400
+        assert game.command == "./sbox -game reef"
+        assert game.owner == Owner { name: "river-boy/reef", folder: "/home/jesse/orca/workspaces/river-boy/reef", sandbox: "box-1", session: "s-1", terminal: "term_1" }
+        assert [j.costly for j in jobs] == [false, false, false, true, false]
+        assert listed([j.spared.clone() for j in jobs]) == ", , an agent runs in it, , started outside the agents' jobs"
+    }
+}
+
+test "a build counts for the job that waits for it" {
+    provide { std.sys.MemFs } {
+        two_workers()?
+        let roster = Roster {}
+        let build = roster.list(2 * GB)[1].clone()
+        assert build.memory == 6_415 * MIB
+        assert build.within(PC) == 6_415 * MIB && build.within(AGENTS) == 6_415 * MIB
+        assert build.within(SANDBOXES) == 305 * MIB
+        assert build.within(BUILDS) == 6_110 * MIB
+    }
+}
+
+test "a job's own words are read once" {
+    provide { std.sys.MemFs } {
+        two_workers()?
+        let roster = Roster {}
+        assert roster.list(2 * GB)[3].costly
+        put("/proc/700/environ", "")?
+        put("/proc/700/cmdline", "")?
+        let again = roster.list(2 * GB)[3].clone()
+        assert again.costly && again.command == "python train.py"
+    }
+}
+
+test "no agents' group means no jobs" {
+    provide { std.sys.MemFs } {
+        let roster = Roster {}
+        assert roster.list(2 * GB).is_empty()
+    }
+}
+
+test "processes with odd names and dead ones are read right" {
+    provide { std.sys.MemFs } {
+        place("g", [.{ pid: 5, session: 4, started: 7, name: "a) S 1 (b" }])?
+        assert task(5, "g") is .Some(t) && t.name == "a) S 1 (b" && t.session == 4 && t.started == 7
+        put("/proc/6/stat", "6 (sh) Z 1 1 4 0 -1 0 0 0 0 0 0 0 0 0 20 0 1 0 7 1 1\n")?
+        assert task(6, "g").is_none()
+        assert task(7, "g").is_none()
+    }
+}
+
+test "agents are known by their programs" {
+    for name in ["claude", ".claude-wrapped", "codex", ".opencode-wrapp", "agy"] {
+        assert is_agent(Task { pid: 1, ppid: 1, session: 1, started: 1, name: name.clone(), group: "" })
+    }
+    for name in ["sbox", "node", "claude-helper", "python3"] {
+        assert !is_agent(Task { pid: 1, ppid: 1, session: 1, started: 1, name: name.clone(), group: "" })
+    }
+}
+
+test "owners are named after their folder" {
+    assert worker_name("/home/jesse/orca/workspaces/nix/agent-memory") == "nix/agent-memory"
+    assert worker_name("/home/jesse/orca/workspaces/nix/agent-memory/pkgs") == "nix/agent-memory"
+    assert worker_name("/home/jesse/.orca/bots/tohru") == "tohru"
+    assert worker_name("/home/jesse/projects/thing") == "thing"
+    assert worker_name("") == ""
+}
+
+test "long command lines are cut" {
+    assert shortened("abc", 3) == "abc"
+    assert shortened("abcd", 3) == "abc…"
+    assert shortened("aéb", 2) == "a…"
+}

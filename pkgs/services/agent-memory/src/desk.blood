@@ -1,0 +1,152 @@
+namespace memory
+
+const MOST_CALLERS: u64 = 64
+const MOST_REQUEST: u64 = 4_096
+const PATIENCE: u64 = 2_000
+const FROM_HOST: std.sys.Token = std.sys.Token { raw: 2 }
+const FROM_SANDBOX: std.sys.Token = std.sys.Token { raw: 3 }
+const FIRST_CALLER: u64 = 16
+
+/// Which socket a request came through. Sandboxes can only reach their own, and it tells and does less.
+@derive(Copy, Eq)
+pub enum Side { Host, Sandbox }
+
+/// Someone connected who still has to finish a request or take the answer.
+linear struct Caller {
+    side: Side
+    fd: std.os.Fd
+    token: std.sys.Token
+    until: u64
+    heard: std.bytes.Bytes
+    answer: std.bytes.Bytes
+    sent: u64 = 0
+}
+
+/// Both sockets and everyone connected to them. It never waits for a caller, so a silent one or a
+/// crowd can't hold up a closing.
+linear struct Desk {
+    poller: std.sys.Poller
+    host: std.os.Fd
+    sandbox: std.os.Fd
+    callers: Vec<Caller>
+    next: u64 = FIRST_CALLER
+}
+
+fn Desk.open(move host: std.os.Fd, move sandbox: std.os.Fd) -> Desk needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = try { ready(host, sandbox)? } catch { e => {
+        std.sys.Net.close_quiet(move host)
+        std.sys.Net.close_quiet(move sandbox)
+        fail e
+    } }
+    Desk { poller, host: move host, sandbox: move sandbox, callers: Vec.new_linear() }
+}
+
+priv fn ready(host: std.os.Fd, sandbox: std.os.Fd) -> std.sys.Poller needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    let poller = std.sys.Poll.open()?
+    std.sys.Net.set_nonblocking(host, true)?
+    std.sys.Net.set_nonblocking(sandbox, true)?
+    std.sys.Poll.register_fd(mut poller, host.borrow(), FROM_HOST, std.sys.Interest.of(.Readable))?
+    std.sys.Poll.register_fd(mut poller, sandbox.borrow(), FROM_SANDBOX, std.sys.Interest.of(.Readable))?
+    poller
+}
+
+fn Desk.close(move d: Desk) needs { std.sys.Net, std.sys.Poll } {
+    let Desk { poller, host, sandbox, callers, next: _ } = move d
+    for caller in move callers { caller.hang_up() }
+    std.sys.Net.close_quiet(move host)
+    std.sys.Net.close_quiet(move sandbox)
+    let _closed: Option<()> = try std.sys.Poll.close(mut poller)
+}
+
+/// How long until the first caller has had its time, or `.None` with nobody connected.
+fn Desk.rest(d: Desk, now: u64) -> Option<u64> {
+    let first: Option<u64> = .None
+    for i in 0..d.callers.len() { first = .Some(std.num.min(first ?? d.callers[i].until, d.callers[i].until)) }
+    first.map { move at => at - std.num.min(at, now) }
+}
+
+/// Lets in one new caller from each side and attends to one of those already there, so that the
+/// service looks at memory again after each answer.
+fn Desk.serve(mut d: Desk, mut s: Service, events: [std.sys.PollEvent], now: u64)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio }
+{
+    for e in events {
+        let .Some(i) = d.place_of(e.token) else { continue }
+        let done = d.callers[i].go_on(mut s, mut d.poller, now) ?? true
+        if done { d.dismiss(i) }
+        break
+    }
+    if events.any({ e => e.token == FROM_HOST }) { d.welcome(.Host, now) }
+    if events.any({ e => e.token == FROM_SANDBOX }) { d.welcome(.Sandbox, now) }
+    loop {
+        let late: Option<u64> = .None
+        for i in 0..d.callers.len() { if d.callers[i].until <= now { late = .Some(i) } }
+        d.dismiss(late ?? break)
+    }
+}
+
+priv fn Desk.place_of(d: Desk, token: std.sys.Token) -> Option<u64> {
+    for i in 0..d.callers.len() { if d.callers[i].token == token { return .Some(i) } }
+    .None
+}
+
+/// Lets one caller in. When its side is full, the one that has been there longest has to go.
+priv fn Desk.welcome(mut d: Desk, side: Side, now: u64) needs { std.sys.Net, std.sys.Poll } {
+    let oldest: Option<u64> = .None
+    let there: u64 = 0
+    for i in 0..d.callers.len() {
+        if d.callers[i].side != side { continue }
+        oldest = .Some(oldest ?? i)
+        there += 1
+    }
+    if there >= MOST_CALLERS && oldest is .Some(i) { d.dismiss(i) }
+    let token = std.sys.Token { raw: d.next }
+    d.next += 1
+    let met = match side {
+        .Host => try meet(mut d.poller, d.host, side, token, now + PATIENCE),
+        .Sandbox => try meet(mut d.poller, d.sandbox, side, token, now + PATIENCE),
+    }
+    if move met is .Ok(caller) { d.callers.push(move caller) }
+}
+
+priv fn meet(mut poller: std.sys.Poller, listener: std.os.Fd, side: Side, token: std.sys.Token, until: u64) -> Caller from {}
+    needs { std.sys.Net, std.sys.Poll }
+    fails { std.sys.IoError }
+{
+    let fd: std.os.Fd = std.sys.Net.accept_nonblocking(listener)?
+    try { std.sys.Poll.register_fd(mut poller, fd.borrow(), token, std.sys.Interest.of(.Readable))? } catch { e => {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    } }
+    Caller { side, fd: move fd, token, until, heard: std.bytes.Bytes.new(), answer: std.bytes.Bytes.new() }
+}
+
+priv fn Desk.dismiss(mut d: Desk, i: u64) needs { std.sys.Net, std.sys.Poll } {
+    if (try d.callers.remove(i)) is .Ok(caller) {
+        let _gone: Option<()> = try std.sys.Poll.deregister(mut d.poller, caller.fd.borrow().raw_fd())
+        caller.hang_up()
+    }
+}
+
+priv fn Caller.hang_up(move c: Caller) needs { std.sys.Net } {
+    let Caller { fd, .. } = move c
+    std.sys.Net.close_quiet(move fd)
+}
+
+/// Takes what a caller sent, or sends more of its answer, and says whether it is done.
+priv fn Caller.go_on(mut c: Caller, mut s: Service, mut poller: std.sys.Poller, now: u64) -> bool
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    if c.answer.len() == 0 {
+        if std.sys.Net.recv_upto(c.fd, mut c.heard, MOST_REQUEST)? == 0 || c.heard.len() > MOST_REQUEST { return true }
+        if c.heard.byte(c.heard.len() - 1) != 10 { return false }
+        let line = std.text.from_utf8_lossy(c.heard.view_of()).trim().clone()
+        c.answer.push_str("${s.answer(line, c.side, now)}\n")
+        c.until = now + PATIENCE
+    }
+    c.sent += std.sys.Net.send_from(c.fd, c.answer, c.sent)?
+    if c.sent == c.answer.len() { return true }
+    std.sys.Poll.modify(mut poller, c.fd.borrow().raw_fd(), c.token, std.sys.Interest.of(.Writable))?
+    false
+}

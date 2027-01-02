@@ -1,0 +1,101 @@
+namespace memory
+
+const ANSWER_TIME: u64 = 10_000
+const MOST_ANSWER: u64 = 4_194_304
+const ASK_AGAIN: i64 = 10
+const SOCKET: str = "agent-memory.sock"
+const HEARD: std.sys.Token = std.sys.Token { raw: 1 }
+
+/// Where the service listens: a sandbox's launcher names the socket it may use, and on the host the
+/// full one is in the session's runtime folder.
+fn socket_path() -> str needs { std.sys.Env } fails { kit.Failed } {
+    if std.sys.Env.var_non_empty("AGENT_MEMORY_SOCKET") is .Some(named) { return named.clone() }
+    let .Some(runtime) = std.sys.Env.var_non_empty("XDG_RUNTIME_DIR") else {
+        fail kit.failed("neither AGENT_MEMORY_SOCKET nor XDG_RUNTIME_DIR is set, so the service's socket is unknown")
+    }
+    "$runtime/agent-memory/$SOCKET"
+}
+
+/// Sends one request to the service and answers what it says.
+fn ask(request: Ask) -> Answer
+    needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let socket = socket_path()?
+    let text = try { exchange(socket, std.json.encode(request))? } catch {
+        _ => fail kit.failed("the memory service does not answer on $socket; check 'systemctl --user status agent-memory' on the host"),
+    }
+    let .Some(answer) = (try std.json.decode<Answer>(text)).ok() else {
+        fail kit.failed("the memory service gave no readable answer; it may be older or newer than this command")
+    }
+    if answer.error is .Some(why) { fail kit.failed(why) }
+    answer
+}
+
+priv fn exchange(socket: str, line: str) -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { std.sys.IoError }
+{
+    let fd: std.os.Fd = std.sys.Unix.connect(socket)?
+    defer std.sys.Net.close_quiet(move fd)
+    std.sys.Net.send(fd, "$line\n")?
+    receive_line(fd)?
+}
+
+/// Reads up to a newline from the service.
+priv fn receive_line(fd: std.os.Fd) -> str
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll }
+    fails { std.sys.IoError }
+{
+    std.sys.Net.set_nonblocking(fd, true)?
+    let poller = std.sys.Poll.open()?
+    defer { let _closed: Option<()> = try std.sys.Poll.close(mut poller) }
+    std.sys.Poll.register_fd(mut poller, fd.borrow(), HEARD, std.sys.Interest.of(.Readable))?
+    let until = now_ms() + ANSWER_TIME
+    let got = std.bytes.Bytes.new()
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        let now = now_ms()
+        if now >= until { fail std.sys.io(.TimedOut, "socket") }
+        if std.sys.Poll.wait(mut poller, mut events, .Some((until - now) * 1_000_000))? == 0 { continue }
+        if std.sys.Net.recv(fd, mut got)? == 0 { break }
+        if got.len() > MOST_ANSWER { fail std.sys.io(.Invalid, "socket") }
+        if got.len() > 0 && got.byte(got.len() - 1) == 10 { break }
+    }
+    std.text.from_utf8_lossy(got.view_of()).trim().clone()
+}
+
+fn missing() -> kit.Failed { kit.failed("the memory service left the answer out; it may be older than this command") }
+
+/// Asks until a job may start or `seconds` have passed, and answers why it may not.
+fn wait_for_turn(kind: str, seconds: u64) -> Turn
+    needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let until = now_ms() + seconds * 1_000
+    let said = ""
+    loop {
+        let .Some(turn) = ask(Ask { what: "ready", kind: kind.clone() })?.turn else { fail missing() }
+        let now = now_ms()
+        if turn.start || now >= until { return turn }
+        if turn.reason != said { std.sys.Stdio.eprintln("$TOOL: waiting: ${turn.reason}") }
+        said = turn.reason.clone()
+        std.sys.Clock.sleep(std.time.seconds(std.num.min(((until - now) / 1_000 + 1).to_i64(), ASK_AGAIN)))
+    }
+}
+
+/// The moment `text` names: a time such as `2027-01-01T08:00:00Z`, or how long ago, such as `90m`.
+fn moment(text: str, now: std.time.Timestamp) -> Option<std.time.Timestamp> {
+    if (try std.time.parse_rfc3339(text)).ok() is .Some(at) { return .Some(at) }
+    if text.len() < 2 { return .None }
+    let unit = match text[text.len() - 1..text.len()].clone() {
+        "s" => 1u64,
+        "m" => 60,
+        "h" => 3_600,
+        "d" => 86_400,
+        _ => return .None,
+    }
+    let count = number(text[0..text.len() - 1])?
+    if count > 36_500 * 86_400 / unit { return .None }
+    .Some(std.time.Timestamp { ns: now.ns - (count * unit * 1_000_000_000).to_i64() })
+}

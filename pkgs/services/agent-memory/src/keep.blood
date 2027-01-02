@@ -1,0 +1,18 @@
+namespace memory
+
+/// Becomes `command`, marked for the service as costly to lose. What the command starts inherits
+/// the mark, and its signals and exit code are its own.
+fn keep(command: [str]) needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys } fails { kit.Failed } {
+    if command.is_empty() { fail kit.usage("give the command to run after --") }
+    let program = command[0]
+    let found = program.clone()
+    if !program.contains("/") {
+        let .Some(path) = std.sys.which(program, .BinaryOnly) else { fail kit.failed("$program is not installed or not on PATH") }
+        found = path
+    }
+    let argv = [word.clone() for word in command]
+    let environment = try { std.sys.Env.snapshot().set(KEEP, "1")? } catch { _ => fail kit.failed("cannot mark the command") }
+    try { std.sys.exec_replace(found, argv, environment)? } catch {
+        e => fail kit.failed("cannot run the command: $e"),
+    }
+}

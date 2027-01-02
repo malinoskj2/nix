@@ -1,0 +1,56 @@
+namespace memory
+
+const TERM: i32 = 15
+const KILL: i32 = 9
+const GRACE: u64 = 3_000
+const GIVE_UP: u64 = 10_000
+const LOOK_CLOSING: u64 = 500
+
+/// A job on its way out, and why it was picked.
+pub struct Closing { job: Job, short: Shortage, since: u64, asked: Vec<u64> = [], forced: bool = false }
+
+@derive(Copy)
+enum Progress { Waiting, Gone, Stuck }
+
+/// Asks the job's processes to stop, and after `GRACE` stops them. A process that starts in the
+/// meantime is asked too.
+fn Closing.step(mut c: Closing, now: u64) -> Progress needs { std.sys.Fs, std.sys.Process } {
+    let tasks = members(c.job)
+    if tasks.is_empty() { return .Gone }
+    let waited = now - c.since
+    if waited >= GIVE_UP { return .Stuck }
+    if waited >= GRACE { c.forced = true }
+    for t in tasks {
+        if c.forced {
+            signal(t, KILL)
+        } else if !c.asked.contains(t.pid) {
+            signal(t, TERM)
+            c.asked.push(t.pid)
+        }
+    }
+    .Waiting
+}
+
+/// The job's processes, without the `agent-job` supervisor that has to record how it ended.
+fn members(job: Job) -> Vec<Task> needs { std.sys.Fs } {
+    [t.clone() for t in tasks_in(job.group) if t.session == job.id && !is_supervisor(t)]
+}
+
+priv fn is_supervisor(t: Task) -> bool needs { std.sys.Fs } {
+    t.pid == t.session && t.seems_node() && command_line(t.pid).contains("agent-job.mjs supervise")
+}
+
+priv fn Task.seems_node(t: Task) -> bool { t.name == "node" || t.name == "MainThread" }
+
+/// Signals a process once it is certain that the number still means the same one, inside a
+/// worker's sandbox. A process that ended in the meantime is left at that.
+priv fn signal(t: Task, sig: i32) needs { std.sys.Fs, std.sys.Process } {
+    let .Some(now) = task(t.pid, t.group) else { return }
+    if now.started != t.started || now.session != t.session || !now.in_sandbox() { return }
+    let _sent: Option<()> = try std.sys.Process.kill(t.pid, sig)
+}
+
+priv fn Task.in_sandbox(t: Task) -> bool needs { std.sys.Fs } {
+    let here = text_of("/proc/${t.pid}/cgroup").trim()
+    here.starts_with("0::/$SANDBOXES/") && (here == "0::/${t.group}" || here.starts_with("0::/${t.group}/"))
+}

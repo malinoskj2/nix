@@ -1,0 +1,127 @@
+namespace memory
+
+const PRESSED: std.sys.Token = std.sys.Token { raw: 1 }
+/// Linux reports programs that waited 50 ms in 2 s. Without root the window has to be a multiple
+/// of 2 s.
+const TRIGGER: str = "some 50000 2000000\0"
+const LOOK_WAKER: u64 = 500
+const LOCK_NOW: i32 = 1
+
+pub extern service MemoryLock {
+    fn lock_all(flags: i32) -> i32 fails { std.os.Errno } = "mlockall"
+}
+
+fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Runs the service until it is stopped.
+fn watch(move settings: Settings, socket: str)
+    needs { MemoryLock, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let host: std.os.Fd = listen(socket)?
+    let sandbox: std.os.Fd = try { listen(socket_for_sandboxes(socket))? } catch { e => {
+        std.sys.Net.close_quiet(move host)
+        fail e
+    } }
+    try {
+        let desk = Desk.open(move host, move sandbox)?
+        defer desk.close()
+        attend(move settings, mut desk)?
+    } catch { e => fail kit.failed("the service stopped: $e") }
+}
+
+/// The socket sandboxes get. Its folder is all of the service they can reach, so nothing else
+/// belongs in there.
+fn socket_for_sandboxes(socket: str) -> str {
+    let folder = std.path.parent(socket) ?? ""
+    std.path.join(std.path.join(folder, "sandbox"), SOCKET)
+}
+
+/// Takes the socket's path over from a service that is gone.
+priv fn listen(socket: str) -> std.os.Fd from {} needs { std.sys.Fs, std.sys.Net, std.sys.Unix } fails { kit.Failed } {
+    if (try std.sys.Unix.connect(socket)) is .Ok(other) {
+        std.sys.Net.close_quiet(move other)
+        fail kit.failed("another agent-memory service already answers on $socket")
+    }
+    let _gone: Option<()> = try std.sys.Fs.remove(socket)
+    try {
+        let folder = std.path.parent(socket) ?? ""
+        if !folder.is_empty() { std.sys.Fs.make_dir_all(folder)? }
+        std.sys.Unix.listen_with_mode(socket, 64, 0o600)?
+    } catch {
+        e => fail kit.failed("cannot listen on the socket: $e"),
+    }
+}
+
+priv fn attend(move settings: Settings, mut desk: Desk)
+    needs { MemoryLock, std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    std.sys.Fs.make_dir_all(settings.folder)?
+    let trigger: std.os.Fd = std.sys.Fs.open(PRESSURE, .ReadWrite)?
+    defer std.sys.Fs.close_quiet(move trigger)
+    std.sys.Fs.write_all(trigger, TRIGGER)?
+    std.sys.Poll.register_fd(mut desk.poller, trigger.borrow(), PRESSED, std.sys.Interest.of(.Readable).with(.Edge))?
+    let automation = settings.automation.clone()
+    let s = Service.new(move settings, now_ms())
+    std.sys.Stdio.eprintln(if s.settings.closing { "watching memory" } else { "watching memory only; nothing is closed" })
+    s.turn(now_ms(), false)
+    stay_in_memory()
+    let wakers: Vec<std.sys.IoChild> = Vec.new_linear()
+    defer for child in move wakers { child.abort() }
+    let events: Vec<std.sys.PollEvent> = []
+    loop {
+        let now = now_ms()
+        let rest = sooner(s.rest(now), desk.rest(now))
+        if !wakers.is_empty() { rest = sooner(rest, .Some(LOOK_WAKER)) }
+        std.sys.Poll.wait(mut desk.poller, mut events, rest.map { move ms => ms * 1_000_000 })?
+        let pressed = events.any { e => e.token == PRESSED }
+        if pressed { s.wakes.pressure += 1 } else if events.is_empty() { s.wakes.timer += 1 } else { s.wakes.asked += 1 }
+        s.turn(now_ms(), pressed)
+        desk.serve(mut s, events, now_ms())
+        if !wakers.is_empty() && ended(mut wakers[0]) is .Some(heard) {
+            for child in move wakers { child.abort() }
+            wakers = Vec.new_linear()
+            s.kept.told(heard)
+            s.save()
+        }
+        if s.news && wakers.is_empty() && s.closing.is_none() {
+            s.news = false
+            if start_waker(automation) is .Some(child) { wakers.push(child) } else { s.kept.told(false) }
+        }
+    }
+}
+
+priv fn sooner(a: Option<u64>, b: Option<u64>) -> Option<u64> {
+    let .Some(one) = a else { return b }
+    .Some(std.num.min(one, b ?? one))
+}
+
+/// Keeps the program's pages out of swap, so a full PC can't hold it up. What it allocates later
+/// isn't locked, and where the limit on locked memory is too low nothing is.
+priv fn stay_in_memory() needs { MemoryLock, std.sys.Stdio } {
+    if (try MemoryLock.lock_all(LOCK_NOW)) is .Err(e) { std.sys.Stdio.eprintln("could not lock memory: $e") }
+}
+
+/// Starts this program again to tell Orca, since Orca may take a minute to answer.
+priv fn start_waker(automation: str) -> Option<std.sys.IoChild> needs { std.sys.Process } {
+    let path = (try std.sys.Process.self_path()).ok()?
+    let cmd = std.sys.command(path)
+    cmd.args = ["wake", automation.clone()]
+    (try std.sys.spawn_io(cmd, std.sys.SpawnOptions {
+        stdin: .Null
+        stdout: .Inherit
+        stderr: .Inherit
+        own_group: false
+        reset_sigpipe: true
+    })).ok()
+}
+
+/// Whether the program that tells Orca succeeded, or `.None` while it runs.
+priv fn ended(mut child: std.sys.IoChild) -> Option<bool> {
+    match try child.try_wait() {
+        .Ok(.None) => .None,
+        .Ok(.Some(exit)) => .Some(exit is .Code(0)),
+        .Err(_) => .Some(false),
+    }
+}

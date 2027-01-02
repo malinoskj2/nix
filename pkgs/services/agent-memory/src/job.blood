@@ -1,0 +1,93 @@
+namespace memory
+
+const GB: u64 = 1_073_741_824
+
+/// Who a job belongs to, as its worker's sandbox names it.
+@derive(Eq, std.Json)
+pub struct Owner {
+    pub name: str
+    @std.Json(omit_empty)
+    pub folder: str = ""
+    @std.Json(omit_empty)
+    pub sandbox: str = ""
+    @std.Json(omit_empty)
+    pub session: str = ""
+    @std.Json(omit_empty)
+    pub terminal: str = ""
+}
+
+/// One job: a session of processes inside a worker's sandbox, with the Nix builds it waits for.
+/// `id` is the session's number on the host and `started` counts clock ticks since boot.
+@derive(Eq, std.Json)
+pub struct Job {
+    pub id: u64
+    pub started: u64
+    pub seconds: u64 = 0
+    pub kind: str
+    @std.Json(omit_empty)
+    pub command: str = ""
+    /// Memory and swap of its processes and builds, in bytes.
+    pub memory: u64
+    /// The part of `memory` in swap.
+    pub swap: u64 = 0
+    /// The part of `memory` its builds hold, outside the sandbox.
+    pub builds: u64 = 0
+    pub costly: bool = false
+    /// Why it is never closed, empty for a job that may be.
+    pub spared: str = ""
+    @std.Json(omit_empty)
+    pub group: str = ""
+    pub owner: Owner
+}
+
+/// What a sandbox may know of a job, its own or another's. Only what is named here gets out, so a
+/// field added later stays on the host until someone decides otherwise.
+fn Job.for_sandboxes(job: Job) -> Job {
+    Job {
+        id: job.id
+        started: job.started
+        seconds: job.seconds
+        kind: job.kind.clone()
+        memory: job.memory
+        swap: job.swap
+        builds: job.builds
+        costly: job.costly
+        spared: job.spared.clone()
+        owner: Owner { name: job.owner.name.clone() }
+    }
+}
+
+/// A session keeps its number while any of its processes lives.
+fn Job.same(a: Job, b: Job) -> bool { a.id == b.id && a.group == b.group }
+
+fn Job.title(job: Job) -> str { "${job.kind} of ${job.owner.name} (${gigabytes(job.memory)})" }
+
+/// How much closing the job would free at `place`.
+fn Job.within(job: Job, place: str) -> u64 {
+    if place == BUILDS { return job.builds }
+    if place == SANDBOXES { job.memory - job.builds } else { job.memory }
+}
+
+fn gigabytes(bytes: u64) -> str {
+    let tenths = (bytes * 10 + GB / 2) / GB
+    "${tenths / 10}.${tenths % 10} GB"
+}
+
+/// The job to close when `place` has run out: oversized ones first, largest first, then the newest.
+/// Jobs marked costly to lose come after every other.
+fn choose(jobs: [Job], place: str, limits: Limits) -> Option<Job> {
+    let best: Option<u64> = .None
+    for i in 0..jobs.len() {
+        if !jobs[i].spared.is_empty() || jobs[i].within(place) < limits.heavy { continue }
+        if best is .Some(b) && !goes_before(jobs[i], jobs[b], place, limits.oversized) { continue }
+        best = .Some(i)
+    }
+    best.map { move i => jobs[i].clone() }
+}
+
+priv fn goes_before(a: Job, b: Job, place: str, oversized: u64) -> bool {
+    if a.costly != b.costly { return b.costly }
+    let big = a.within(place) >= oversized
+    if big != (b.within(place) >= oversized) { return big }
+    if big { a.within(place) > b.within(place) } else { a.started > b.started }
+}

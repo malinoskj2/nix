@@ -1,0 +1,45 @@
+namespace memory
+
+fn Status.as_text(s: Status) -> str {
+    let out = std.text.Builder.new()
+    let mode = if s.closing_enabled { "" } else { " (watching only, nothing is closed)" }
+    let allowance = if s.allowed is .Some(count) { "$count may until memory has been free for longer" } else { "any number may while memory is free" }
+    out.push_str("Memory is ${s.state}$mode. ${s.running} heavy jobs run, and ${allowance}.\n\nFree:\n")
+    for p in s.places { out.push_str("  ${padded(gigabytes(p.free), 10)}${p.where()}\n") }
+    out.push_str(if s.jobs.is_empty() { "\nNo heavy jobs.\n" } else { "\nHeavy jobs:\n" })
+    for j in s.jobs {
+        out.push_str("  ${padded(gigabytes(j.memory), 10)}${padded(age(j.seconds), 7)}${j.owner.name}: ${j.kind}${s.notes(j)}\n")
+        if !j.command.is_empty() { out.push_str("                   ${j.command}\n") }
+    }
+    let w = s.service.wakes
+    out.push_str("\nThe service has run for ${age(s.service.seconds)} on ${s.service.processor_ms} ms of processor time and ${s.service.memory / MB} MB. Wakes: ${w.pressure} for memory, ${w.timer} to look again, ${w.asked} to answer.\n")
+    out.finish()
+}
+
+fn JobLimit.as_text(l: JobLimit) -> str {
+    let .Some(allowed) = l.allowed else { return "any number of heavy jobs may run while memory is free\n" }
+    "$allowed heavy jobs may run; one more after every ${ROOM_FOR / 60_000} minutes of free memory, and any number from ${l.full} on\n"
+}
+
+const MB: u64 = 1_048_576
+
+priv fn Status.notes(s: Status, j: Job) -> str {
+    let notes: Vec<str> = []
+    if j.costly { notes.push("costly to lose") }
+    if !j.spared.is_empty() { notes.push("never closed, ${j.spared}") }
+    if j.id == s.being_closed { notes.push("being closed") }
+    if s.would_be_closed.contains(j.id) { notes.push("would have been closed") }
+    if notes.is_empty() { "" } else { " (${std.text.join(notes, "; ")})" }
+}
+
+priv fn padded(text: str, width: u64) -> str {
+    let out = text.clone()
+    while out.len() < width { out = "$out " }
+    out
+}
+
+priv fn age(seconds: u64) -> str {
+    if seconds < 60 { return "$seconds s" }
+    if seconds < 3_600 { return "${seconds / 60} m" }
+    if seconds < 172_800 { "${seconds / 3_600} h" } else { "${seconds / 86_400} d" }
+}

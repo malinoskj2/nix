@@ -1,0 +1,226 @@
+namespace memory
+
+const LOOK_TIGHT: u64 = 1_000
+const LOOK_ROOM: u64 = 30_000
+const ROOM_FOR: u64 = 600_000
+const CONFIRM: u64 = 900
+const SETTLE: u64 = 4_000
+const LOADING: u64 = 30_000
+const STALE: u64 = 5_000
+const JUST_NOW: u64 = 900
+const MOST_JOBS: u64 = 64
+
+/// Where the service draws its lines. Sizes are in bytes.
+@derive(Copy)
+pub struct Limits {
+    /// A session holding this much counts as a heavy job.
+    pub heavy: u64 = 2_147_483_648
+    pub oversized: u64 = 17_179_869_184
+    /// Below `tight` nothing new starts, and below `out` a stalling PC loses a job.
+    pub tight: u64 = 8_589_934_592
+    pub out: u64 = 3_221_225_472
+    /// From here up there is room for one more job.
+    pub roomy: u64 = 17_179_869_184
+}
+
+/// Memory one limit still leaves: the PC's own, or the rest of a capped group. `stalled` counts
+/// the microseconds since boot in which something there waited for memory.
+@derive(Eq, std.Json)
+pub struct Place { pub name: str, pub free: u64, pub stalled: u64 = 0 }
+
+/// One look at memory, `at` in milliseconds.
+@derive(std.Json)
+pub struct Reading { pub at: u64, pub places: Vec<Place> }
+
+/// The place with the least left. The build daemon has a cap of its own, which only matters to
+/// builds.
+fn Reading.tightest(r: Reading, builds: bool) -> Place {
+    let least: u64 = 0
+    for i in 1..r.places.len() {
+        if r.places[i].name == BUILDS && !builds { continue }
+        if r.places[i].free < r.places[least].free { least = i }
+    }
+    r.places[least].clone()
+}
+
+@derive(Copy, Eq, Show)
+pub enum Level { Fine, Tight, Out }
+
+fn Level.word(level: Level) -> str {
+    match level {
+        .Fine => "fine",
+        .Tight => "tight",
+        .Out => "out",
+    }
+}
+
+/// Where memory ran out, and the share of time in which programs there waited for it.
+@derive(Eq)
+pub struct Shortage { pub place: Place, pub stalled: u64 }
+
+fn Shortage.words(s: Shortage) -> str {
+    "${gigabytes(s.place.free)} left ${s.place.where()} and programs there waited ${s.stalled}% of the time"
+}
+
+/// What a look calls for.
+@derive(Eq)
+pub enum Step {
+    Rest
+    /// List the jobs and close one of those at the place.
+    Close(Shortage)
+    /// There was room long enough to allow one more job.
+    Raised
+}
+
+struct Start { kind: str, at: u64 }
+
+/// Decides when a job has to go and how many may run. It reads no clock and no file, so the
+/// service, the tests and a replay of recorded memory all run the same rules.
+pub struct Governor {
+    pub limits: Limits
+    /// From this number on, the number of jobs stops counting again.
+    pub full: u64
+    /// How many heavy jobs may run since memory ran out, `.None` for any number.
+    pub allowed: Option<u64>
+    pub level: Level = .Fine
+    /// The memory that has to be free before another job may start.
+    pub start_above: u64
+    last: Option<Reading> = .None
+    out_since: Option<u64> = .None
+    roomy_since: Option<u64> = .None
+    settle_until: u64 = 0
+    /// Jobs a watch-only service would have closed. Their memory counts as free.
+    pub phantoms: Vec<Job> = []
+    starts: Vec<Start> = []
+}
+
+pub fn Governor.new(limits: Limits, full: u64, allowed: Option<u64>) -> Governor {
+    Governor { limits, full, allowed, start_above: limits.tight }
+}
+
+/// Lets `jobs` run, or any number once that is the full one.
+pub fn Governor.allow(mut g: Governor, jobs: u64) {
+    g.allowed = if jobs < g.full { .Some(jobs) } else { .None }
+    g.roomy_since = .None
+}
+
+fn Governor.allowance(g: Governor) -> str {
+    if g.allowed is .Some(count) { "$count may run now" } else { "any number may run now" }
+}
+
+const STALLING: u64 = 5
+
+/// Takes one look. `pressed` says Linux has just reported programs waiting for memory.
+pub fn Governor.look(mut g: Governor, move seen: Reading, pressed: bool) -> Step {
+    for p in g.phantoms { for place in mut seen.places { place.free += p.within(place.name) } }
+    let now = seen.at
+    let short: Option<u64> = .None
+    let stalled: u64 = 0
+    for i in 0..seen.places.len() {
+        if seen.places[i].free >= g.limits.out { continue }
+        if short is .Some(s) && seen.places[i].free >= seen.places[s].free { continue }
+        let waited = g.stalled_percent(seen, i, pressed)
+        if waited < STALLING { continue }
+        short = .Some(i)
+        stalled = waited
+    }
+    let free = seen.tightest(false).free
+    g.level = if short.is_some() { .Out } else if free < g.limits.tight { .Tight } else { .Fine }
+    let place = short.map { move i => seen.places[i].clone() }
+    g.last = .Some(move seen)
+    let .Some(out) = place else {
+        g.out_since = .None
+        return if g.find_room(free, now) { .Raised } else { .Rest }
+    }
+    g.roomy_since = .None
+    let since = g.out_since ?? now
+    g.out_since = .Some(since)
+    if now < g.settle_until || now - since < CONFIRM { .Rest } else { .Close(Shortage { place: out, stalled }) }
+}
+
+/// Whether the last look is too recent for the stalls since then to say anything.
+fn Governor.just_looked(g: Governor, now: u64) -> bool { g.last is .Some(last) && now - last.at < JUST_NOW }
+
+/// The share of time in which something at a place waited for memory since the last look. The
+/// first look after a report counts as stalling, since the report says so.
+fn Governor.stalled_percent(g: Governor, seen: Reading, place: u64, pressed: bool) -> u64 {
+    let here = seen.places[place]
+    if g.last is .Some(last) && seen.at > last.at && seen.at - last.at <= STALE {
+        if last.places.find({ p => p.name == here.name }) is .Some(before) && here.stalled >= before.stalled {
+            return std.num.min((here.stalled - before.stalled) / ((seen.at - last.at) * 10), 100)
+        }
+    }
+    if pressed { STALLING } else { 0 }
+}
+
+fn Governor.find_room(mut g: Governor, free: u64, now: u64) -> bool {
+    let .Some(allowed) = g.allowed else { return false }
+    if free < g.limits.roomy {
+        g.roomy_since = .None
+        return false
+    }
+    let since = g.roomy_since ?? now
+    g.roomy_since = .Some(since)
+    if now - since < ROOM_FOR { return false }
+    g.allow(allowed + 1)
+    g.roomy_since = .Some(now)
+    true
+}
+
+/// Picks the job to close at `place`, and lowers how many may run to one fewer than do now.
+pub fn Governor.pick(mut g: Governor, jobs: [Job], place: str, now: u64) -> Option<Job> {
+    g.settle(now)
+    let running = g.running(jobs)
+    let job = choose(running, place, g.limits)?
+    g.allowed = .Some(std.num.max(std.num.min(g.allowed ?? running.len(), running.len()), 2) - 1)
+    .Some(job)
+}
+
+/// The heavy jobs, without those a watch-only service counts as closed.
+fn Governor.running(g: Governor, jobs: [Job]) -> Vec<Job> {
+    [job.clone() for job in jobs if job.memory >= g.limits.heavy && !g.phantoms.any { p => p.same(job) }]
+}
+
+/// Takes the phantoms' present memory from a fresh list and drops the ones that ended.
+pub fn Governor.refresh_phantoms(mut g: Governor, jobs: [Job]) {
+    let kept: Vec<Job> = []
+    for p in g.phantoms { if (jobs.find { job => job.same(p) }) is .Some(job) { kept.push(job.to_owned()) } }
+    g.phantoms = kept
+}
+
+pub fn Governor.settle(mut g: Governor, now: u64) { g.settle_until = now + SETTLE }
+
+/// How long until the next look, or `.None` to sleep until Linux reports waiting.
+pub fn Governor.next_look(g: Governor) -> Option<u64> {
+    if g.level != .Fine { return .Some(LOOK_TIGHT) }
+    if g.allowed.is_some() { .Some(LOOK_ROOM) } else { .None }
+}
+
+/// Whether a job of `kind` may start now, and why not. A yes counts as a running job while it
+/// loads, and holds back the next of its kind for as long.
+pub fn Governor.may_start(mut g: Governor, jobs: [Job], kind: str, now: u64) -> Option<str> {
+    let why = g.hold(jobs, kind, now)
+    if why.is_none() {
+        if g.starts.len() >= MOST_JOBS { let _oldest: Option<Start> = try g.starts.remove(0) }
+        g.starts.push(Start { kind: kind.clone(), at: now })
+    }
+    why
+}
+
+/// Why a job of `kind` has to wait, without counting it as started.
+pub fn Governor.hold(mut g: Governor, jobs: [Job], kind: str, now: u64) -> Option<str> {
+    g.starts.retain { s => now - s.at < LOADING }
+    if g.last is .Some(last) {
+        let least = last.tightest(kind == "nix")
+        if least.free < g.start_above { return .Some("${gigabytes(least.free)} left ${least.where()}, and a job starts with ${gigabytes(g.start_above)}") }
+    }
+    if !kind.is_empty() && (g.starts.find { s => s.kind == kind }) is .Some(s) {
+        return .Some("another $kind job started ${(now - s.at) / 1_000} s ago and is still loading")
+    }
+    let allowed = g.allowed?
+    let count = g.running(jobs).len() + g.starts.len()
+    if count < allowed { return .None }
+    .Some("$count heavy jobs run or are loading, and $allowed may until memory has been free for longer")
+}
+
+fn Place.where(p: Place) -> str { if p.name == PC { "on the PC" } else { "under the cap of ${p.name}" } }

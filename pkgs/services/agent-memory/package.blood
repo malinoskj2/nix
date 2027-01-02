@@ -1,0 +1,7 @@
+Package {
+    name: "agent-memory"
+    entry: "memory.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    ffi: Ffi { symbols: ["mlockall"] }
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+}

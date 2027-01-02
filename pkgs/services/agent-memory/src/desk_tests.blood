@@ -1,0 +1,146 @@
+namespace memory
+
+/// A desk on two real sockets in `/tmp`.
+linear struct Rig { desk: Desk, host: str, sandbox: str }
+
+priv fn rig() -> Rig needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Unix } fails { std.sys.IoError } {
+    let host = "/tmp/agent-memory-${std.sys.Clock.now()}-host.sock"
+    let sandbox = host.replace("-host", "-sandbox")
+    let first: std.os.Fd = std.sys.Unix.listen(host, 64)?
+    let second: std.os.Fd = try { std.sys.Unix.listen(sandbox, 64)? } catch { e => {
+        std.sys.Net.close_quiet(move first)
+        fail e
+    } }
+    Rig { desk: Desk.open(move first, move second)?, host, sandbox }
+}
+
+priv fn Rig.close(move r: Rig) needs { std.sys.Fs, std.sys.Net, std.sys.Poll } {
+    let Rig { desk, host, sandbox } = move r
+    desk.close()
+    for path in [host, sandbox] { let _gone: Option<()> = try std.sys.Fs.remove(path) }
+}
+
+priv fn ask_at(path: str, request: str) -> std.os.Fd from {} needs { std.sys.Net, std.sys.Unix } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Unix.connect(path)?
+    try {
+        std.sys.Net.set_nonblocking(fd, true)?
+        std.sys.Net.send(fd, request)?
+    } catch { e => {
+        std.sys.Net.close_quiet(move fd)
+        fail e
+    } }
+    fd
+}
+
+/// What has arrived so far.
+priv fn take(fd: std.os.Fd, mut got: std.bytes.Bytes) needs { std.sys.Net } {
+    loop { if (std.sys.Net.recv(fd, mut got) ?? 0) == 0 { break } }
+}
+
+test "silent callers on both sockets hold up neither a closing nor an answer" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live } {
+        let r = rig()?
+        defer r.close()
+        let silent: Vec<std.os.Fd> = Vec.new_linear()
+        defer for fd in move silent { std.sys.Net.close_quiet(move fd) }
+        for _i in 0..50u64 {
+            silent.push(ask_at(r.host, "")?)
+            silent.push(ask_at(r.sandbox, "{\"what\":")?)
+        }
+        let asking = ask_at(r.host, "{\"what\":\"ready\"}\n")?
+        defer std.sys.Net.close_quiet(move asking)
+        provide { std.sys.MemFs, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], []) } {
+            let s = started(true)?
+            let got = std.bytes.Bytes.new()
+            let events: Vec<std.sys.PollEvent> = []
+            let began = now_ms()
+            let answered: u64 = 0
+            for round in 0..5_000u64 {
+                let now = now_ms()
+                kernel(1 * GB, now * 500)?
+                s.turn(now, round == 0)
+                r.desk.serve(mut s, events, now)
+                take(asking, mut got)
+                if answered == 0 && got.len() > 0 { answered = now_ms() - began + 1 }
+                if signals() != "" { break }
+                std.sys.Poll.wait(mut r.desk.poller, mut events, .Some((s.rest(now_ms()) ?? 50) * 1_000_000))?
+            }
+            assert signals() == "400:15 401:15"
+            assert now_ms() - began < 1_500
+            assert answered > 0 && answered < 500
+        } }
+    }
+}
+
+/// Attends to everyone at a desk until nobody moves any more.
+priv fn settle(mut desk: Desk, mut s: Service, now: u64)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let events: Vec<std.sys.PollEvent> = []
+    for _round in 0..1_000u64 {
+        if std.sys.Poll.wait(mut desk.poller, mut events, .Some(0))? == 0 { break }
+        desk.serve(mut s, events, now)
+    }
+}
+
+test "a crowd on one socket only pushes out its own" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live } {
+        let r = rig()?
+        defer r.close()
+        let crowd: Vec<std.os.Fd> = Vec.new_linear()
+        defer for fd in move crowd { std.sys.Net.close_quiet(move fd) }
+        provide { std.sys.MemFs, std.sys.Stdio.Null, kit.Scripted([]) } {
+            let s = started(true)?
+            crowd.push(ask_at(r.host, "")?)
+            for _batch in 0..5u64 {
+                for _i in 0..40u64 { crowd.push(ask_at(r.sandbox, "")?) }
+                settle(mut r.desk, mut s, 0)?
+            }
+            assert r.desk.callers.len() == MOST_CALLERS + 1
+            assert r.desk.callers[0].side == .Host
+            assert r.desk.rest(500) == .Some(PATIENCE - 500)
+            r.desk.serve(mut s, [], PATIENCE)
+            assert r.desk.callers.is_empty() && r.desk.rest(PATIENCE).is_none()
+        }
+    }
+}
+
+test "a long answer waits for a slow reader without holding up anyone" {
+    provide { std.sys.Clock.Live, std.sys.SystemFs, std.sys.Net.Live, std.sys.Poll.Live, std.sys.Unix.Live } {
+        let r = rig()?
+        defer r.close()
+        let slow = ask_at(r.sandbox, "{\"what\":\"events\",\"most\":200}\n")?
+        defer std.sys.Net.close_quiet(move slow)
+        let quick = ask_at(r.host, "{\"what\":\"limit\"}\n")?
+        defer std.sys.Net.close_quiet(move quick)
+        provide { std.sys.MemFs, std.sys.Stdio.Null, kit.Scripted([]) } {
+            let s = started(true)?
+            let long = ""
+            for _i in 0..400u64 { long = "${long}0123456789" }
+            for i in 1..201u64 { append_event(FOLDER, Event { id: i, at: "2027-01-01T00:00:00Z", kind: "room", message: long.clone() }) }
+            let heard = std.bytes.Bytes.new()
+            let got = std.bytes.Bytes.new()
+            for _round in 0..200u64 {
+                settle(mut r.desk, mut s, 0)?
+                take(quick, mut heard)
+                if r.desk.callers.len() == 1 { break }
+            }
+            assert heard.len() > 0 && r.desk.callers.len() == 1
+            for _round in 0..1_000u64 {
+                take(slow, mut got)
+                settle(mut r.desk, mut s, 0)?
+                if r.desk.callers.is_empty() { break }
+            }
+            take(slow, mut got)
+            assert got.len() > 800_000
+            let answer = std.json.decode<Answer>(std.text.from_utf8_lossy(got.view_of()))?
+            assert answer.events is .Some(events) && events.len() == 200
+        }
+    }
+}
+
+test "both sockets come from the one the service was given" {
+    assert socket_for_sandboxes("/run/user/1000/agent-memory/agent-memory.sock") == "/run/user/1000/agent-memory/sandbox/agent-memory.sock"
+    assert socket_for_sandboxes("m.sock") == "sandbox/agent-memory.sock"
+}

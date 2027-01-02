@@ -1,0 +1,37 @@
+namespace memory
+
+priv fn capped(group: str, most: str, used: u64, cache: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("$CGROUPS/$group")?
+    std.sys.Fs.write_atomic("$CGROUPS/$group/memory.max", "$most\n")?
+    std.sys.Fs.write_atomic("$CGROUPS/$group/memory.current", "$used\n")?
+    std.sys.Fs.write_atomic("$CGROUPS/$group/memory.stat", "anon 5\nfile 7\ninactive_anon 1\ninactive_file $cache\nactive_file 3\n")?
+    std.sys.Fs.write_atomic("$CGROUPS/$group/memory.pressure", "some avg10=0.00 avg60=0.00 avg300=0.00 total=${used / GB}\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=0\n")?
+}
+
+fn kernel(free: u64, stalled: u64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all("/proc/pressure")?
+    std.sys.Fs.write_atomic("/proc/meminfo", "MemTotal:       98000000 kB\nMemFree:         1000 kB\nMemAvailable:   ${free / 1024} kB\n")?
+    std.sys.Fs.write_atomic(PRESSURE, "some avg10=1.00 avg60=0.50 avg300=0.10 total=$stalled\nfull avg10=0.00 avg60=0.00 avg300=0.00 total=7\n")?
+}
+
+test "memory is the PC's and what each capped group has left" {
+    provide { std.sys.MemFs } {
+        kernel(40 * GB, 123)?
+        capped(AGENTS, "${88 * GB}", 60 * GB, 10 * GB)?
+        capped(SANDBOXES, "max", 50 * GB, 0)?
+        capped(BUILDS, "${38 * GB}", 40 * GB, GB)?
+        let seen = read_memory(5)?
+        assert seen.at == 5
+        assert listed([p.name.clone() for p in seen.places]) == "PC, $AGENTS, $BUILDS"
+        assert [p.free for p in seen.places] == [40 * GB, 38 * GB, 0]
+        assert [p.stalled for p in seen.places] == [123, 60, 40]
+        assert seen.tightest(true).name == BUILDS
+        assert seen.tightest(false).name == AGENTS
+    }
+}
+
+test "without the kernel's numbers there is no reading" {
+    provide { std.sys.MemFs } {
+        assert (try read_memory(0)) is .Err(e) && e.message == "cannot read the free memory in /proc/meminfo"
+    }
+}

@@ -1,0 +1,232 @@
+namespace memory
+
+const SECOND: u64 = 1_000
+const MINUTE: u64 = 60_000
+
+priv fn governor(full: u64) -> Governor { Governor.new(Limits {}, full, .None) }
+
+/// A look with `free` GB left on the PC, where programs have waited `stalled` ms in all.
+priv fn seen(at: u64, free: u64, stalled: u64) -> Reading {
+    Reading { at, places: [Place { name: PC, free: free * GB, stalled: stalled * 1_000 }] }
+}
+
+priv fn caps(at: u64, pc: u64, sandboxes: u64, builds: u64, stalled: u64) -> Reading {
+    Reading { at, places: [
+        Place { name: PC, free: pc * GB, stalled: 0 },
+        Place { name: SANDBOXES, free: sandboxes * GB, stalled: stalled * 1_000 },
+        Place { name: BUILDS, free: builds * GB, stalled: stalled * 1_000 },
+    ] }
+}
+
+/// A made-up job of `size` GB, the higher the number the newer.
+fn job(id: u64, size: u64) -> Job {
+    Job { id, started: id, kind: "game", memory: size * GB, owner: Owner { name: "worker" } }
+}
+
+fn costly(move j: Job) -> Job { Job { costly: true, ..j } }
+fn spared(move j: Job) -> Job { Job { spared: "an agent runs in it", ..j } }
+fn building(move j: Job, size: u64) -> Job { Job { builds: size * GB, ..j } }
+
+priv fn chosen(jobs: [Job]) -> u64 { choose(jobs, PC, Limits {}).map({ move j => j.id }) ?? 0 }
+
+priv fn closes(step: Step) -> bool { step is .Close(_) }
+
+test "the newest job goes first" {
+    assert chosen([job(1, 5), job(3, 4), job(2, 9)]) == 3
+    assert chosen([]) == 0
+}
+
+test "an oversized job goes before newer ones, the largest first" {
+    assert chosen([job(1, 40), job(2, 5), job(3, 6)]) == 1
+    assert chosen([job(1, 20), job(2, 40), job(3, 6)]) == 2
+}
+
+test "a costly job goes last, whatever its size" {
+    assert chosen([costly(job(1, 40)), job(2, 3)]) == 2
+    assert chosen([costly(job(1, 5)), costly(job(2, 40)), costly(job(3, 5))]) == 2
+}
+
+test "a spared job and a light one are never chosen" {
+    assert chosen([spared(job(1, 60)), job(2, 1)]) == 0
+    assert chosen([spared(job(1, 60)), job(2, 3)]) == 2
+}
+
+test "only jobs that hold memory where it ran out are chosen" {
+    let jobs = [building(job(1, 30), 29), job(2, 5), building(job(3, 6), 5)]
+    assert choose(jobs, SANDBOXES, Limits {}) is .Some(j) && j.id == 2
+    assert choose(jobs, BUILDS, Limits {}) is .Some(j) && j.id == 1
+    assert choose([job(2, 50)], BUILDS, Limits {}).is_none()
+}
+
+test "with enough memory it sleeps" {
+    let g = governor(8)
+    assert g.look(seen(0, 40, 0), true) is .Rest
+    assert g.level == .Fine
+    assert g.next_look().is_none()
+}
+
+test "stalls alone close nothing" {
+    let g = governor(8)
+    for i in 0..30u64 { assert !closes(g.look(seen(i * SECOND, 20, i * 900), true)) }
+    assert g.level == .Fine
+}
+
+test "little free memory alone closes nothing" {
+    let g = governor(8)
+    for i in 0..30u64 { assert !closes(g.look(seen(i * SECOND, 1, 0), false)) }
+    assert g.level == .Tight
+    assert g.next_look() == .Some(SECOND)
+}
+
+test "tight memory with stalls closes nothing" {
+    let g = governor(8)
+    for i in 0..30u64 { assert !closes(g.look(seen(i * SECOND, 5, i * 500), true)) }
+    assert g.level == .Tight
+}
+
+test "almost no memory and stalls close a job within about a second" {
+    let g = governor(8)
+    assert !closes(g.look(seen(10 * SECOND, 1, 400), true))
+    assert g.level == .Out
+    let step = g.look(seen(11 * SECOND, 0, 700), false)
+    assert step is .Close(short) && short.place.name == PC && short.stalled == 30
+}
+
+test "one bad moment closes nothing" {
+    let g = governor(8)
+    g.look(seen(0, 1, 0), true)
+    assert !closes(g.look(seen(SECOND, 1, 0), false))
+    assert !closes(g.look(seen(2 * SECOND, 1, 900), false))
+    assert !closes(g.look(seen(3 * SECOND, 12, 1_800), false))
+}
+
+test "a second job is closed only after the first had time to go" {
+    let g = governor(8)
+    g.look(seen(0, 0, 0), true)
+    assert closes(g.look(seen(SECOND, 0, 500), false))
+    assert g.pick([job(1, 5), job(2, 5), job(3, 5)], PC, SECOND) is .Some(j) && j.id == 3
+    assert !closes(g.look(seen(2 * SECOND, 0, 1_000), false))
+    assert !closes(g.look(seen(4 * SECOND, 0, 2_000), false))
+    assert closes(g.look(seen(5 * SECOND, 0, 3_000), false))
+}
+
+test "closing one allows one fewer than ran" {
+    let g = governor(8)
+    g.pick([job(1, 5), job(2, 5), job(3, 5), job(4, 1)], PC, 0)
+    assert g.allowed == .Some(2)
+    g.pick([job(1, 5), job(2, 5)], PC, 0)
+    assert g.allowed == .Some(1)
+    g.pick([job(1, 50)], PC, 0)
+    assert g.allowed == .Some(1)
+}
+
+test "with nothing to close the number stays" {
+    let g = governor(8)
+    assert g.pick([spared(job(1, 50))], PC, 0).is_none()
+    assert g.allowed.is_none()
+}
+
+test "ten roomy minutes allow one more, up to the full number" {
+    let g = Governor.new(Limits {}, 3, .Some(1))
+    assert g.next_look().is_some()
+    let raised: Vec<u64> = []
+    for i in 0..61u64 { if g.look(seen(i * MINUTE, 30, 0), false) is .Raised { raised.push(i) } }
+    assert raised == [10, 20]
+    assert g.allowed.is_none()
+    assert g.next_look().is_none()
+}
+
+test "a short squeeze starts the ten minutes again" {
+    let g = Governor.new(Limits {}, 3, .Some(1))
+    for i in 0..9u64 { g.look(seen(i * MINUTE, 30, 0), false) }
+    g.look(seen(9 * MINUTE, 12, 0), false)
+    for i in 10..20u64 { assert g.look(seen(i * MINUTE, 30, 0), false) is .Rest }
+    assert g.look(seen(20 * MINUTE, 30, 0), false) is .Raised
+}
+
+test "a cap counts like the PC's own memory" {
+    let g = governor(8)
+    g.look(caps(0, 40, 1, 30, 0), true)
+    assert g.look(caps(SECOND, 40, 1, 30, 500), false) is .Close(short) && short.place.name == SANDBOXES
+}
+
+test "the build daemon's cap holds back builds alone" {
+    let g = governor(8)
+    g.look(caps(0, 40, 40, 1, 0), false)
+    assert g.level == .Fine
+    assert g.hold([], "cargo", 0).is_none()
+    assert g.hold([], "nix", 0) is .Some(why) && why.starts_with("1.0 GB left under the cap of")
+    assert !closes(g.look(caps(SECOND, 40, 40, 1, 500), false))
+    assert g.look(caps(2 * SECOND, 40, 40, 1, 900), false) is .Close(short) && short.place.name == BUILDS
+}
+
+test "a job that would have been closed counts as gone" {
+    let g = governor(8)
+    g.look(seen(0, 1, 0), true)
+    assert closes(g.look(seen(SECOND, 1, 500), false))
+    let jobs = [job(1, 5), job(2, 30)]
+    if g.pick(jobs, PC, SECOND) is .Some(gone) { g.phantoms.push(gone.clone()) }
+    assert !closes(g.look(seen(10 * SECOND, 1, 9_000), false))
+    assert g.level == .Fine
+    assert g.pick(jobs, PC, SECOND) is .Some(j) && j.id == 1
+}
+
+test "a job waits for memory and for its own kind to load" {
+    let g = governor(8)
+    assert g.may_start([job(1, 5)], "game", 0).is_none()
+    assert g.may_start([job(1, 5)], "game", 10 * SECOND) is .Some(why) && why == "another game job started 10 s ago and is still loading"
+    assert g.may_start([job(1, 5)], "cargo", 10 * SECOND).is_none()
+    assert g.may_start([job(1, 5), job(2, 5)], "game", 31 * SECOND).is_none()
+    g.look(seen(0, 5, 0), false)
+    assert g.may_start([], "nix", 100 * SECOND) is .Some(why) && why == "5.0 GB left on the PC, and a job starts with 8.0 GB"
+}
+
+test "while memory is free no number of jobs holds one back" {
+    let g = governor(8)
+    g.look(seen(0, 40, 0), false)
+    let jobs = [job(i, 2) for i in 1..40u64]
+    for i in 0..200u64 { assert g.may_start(jobs, "", i).is_none() && g.may_start(jobs, "kind $i", i).is_none() }
+    assert g.starts.len() == MOST_JOBS
+    assert g.next_look().is_none()
+}
+
+test "after memory ran out the number holds jobs back until it was raised again" {
+    let g = governor(4)
+    let jobs = [job(i, 5) for i in 1..4u64]
+    g.look(seen(0, 1, 0), true)
+    assert closes(g.look(seen(SECOND, 1, 500), false))
+    assert g.pick(jobs, PC, SECOND).is_some() && g.allowed == .Some(2)
+    g.look(seen(MINUTE, 40, 500), false)
+    assert g.may_start(jobs[0..1], "game", MINUTE).is_none()
+    assert g.may_start(jobs[0..1], "cargo", MINUTE + SECOND) is .Some(why) && why == "2 heavy jobs run or are loading, and 2 may until memory has been free for longer"
+    for i in 2..12u64 { g.look(seen(i * MINUTE, 40, 500), false) }
+    assert g.allowed == .Some(3)
+    assert g.may_start(jobs, "cargo", 12 * MINUTE).is_some()
+    for i in 12..22u64 { g.look(seen(i * MINUTE, 40, 500), false) }
+    assert g.allowed.is_none()
+    assert g.may_start(jobs, "cargo", 22 * MINUTE).is_none()
+}
+
+test "a number set by hand waits ten roomy minutes like any other" {
+    let g = Governor.new(Limits {}, 3, .Some(2))
+    for i in 0..11u64 { g.look(seen(i * MINUTE, 30, 0), false) }
+    assert g.allowed.is_none()
+    g.allow(1)
+    assert g.look(seen(60 * MINUTE, 30, 0), false) is .Rest
+    assert g.look(seen(69 * MINUTE, 30, 0), false) is .Rest
+    assert g.look(seen(70 * MINUTE, 30, 0), false) is .Raised
+    assert g.allowed == .Some(2)
+}
+
+test "with more jobs than the full number, closing one still holds back the next" {
+    let g = governor(4)
+    g.pick([job(i, 2) for i in 1..13u64], PC, 0)
+    assert g.allowed == .Some(11)
+    for i in 0..11u64 { g.look(seen(i * MINUTE, 30, 0), false) }
+    assert g.allowed.is_none()
+}
+
+test "sizes are rounded to a tenth" {
+    assert gigabytes(GB / 2) == "0.5 GB"
+    assert gigabytes(GB * 199 / 100) == "2.0 GB"
+}

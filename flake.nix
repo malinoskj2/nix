@@ -144,6 +144,7 @@
           "agent-egress"
           "agent-github"
           "agent-mail"
+          "agent-memory"
           "agent-vault"
           "agent-fal"
           "agent-colab"

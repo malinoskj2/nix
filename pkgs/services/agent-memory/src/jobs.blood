@@ -1,0 +1,186 @@
+namespace memory
+
+const KEEP: str = "AGENT_MEMORY_KEEP"
+const COMMAND_LENGTH: u64 = 120
+
+/// What a job's biggest process said about itself. Reading it can stall on a process that is
+/// short of memory, so it is read once and kept while the job is heavy.
+struct Details { pid: u64, started: u64, command: str, costly: bool }
+
+/// The job list's memory between looks.
+pub struct Roster { details: Vec<Details> = [], owners: Vec<(str, Owner)> = [] }
+
+/// Memory of the Nix builds one client waits for.
+@derive(Copy)
+struct Build { client: u64, memory: u64 = 0, swap: u64 = 0 }
+
+/// Lists the jobs that hold at least `heavy`: each session in a worker's sandbox except the one
+/// its agent runs in, and each Nix build started elsewhere.
+fn Roster.list(mut r: Roster, heavy: u64) -> Vec<Job> needs { std.sys.Fs } {
+    let now = ticks_now()
+    let builds = running_builds()
+    let jobs: Vec<Job> = []
+    let details: Vec<Details> = []
+    let owners: Vec<(str, Owner)> = []
+    for scope in groups_in(SANDBOXES) {
+        let group = "$SANDBOXES/$scope"
+        let tasks = tasks_in(group)
+        let .Some(first) = oldest(tasks) else { continue }
+        let sessions: Vec<u64> = []
+        for t in tasks { if t.session != first.session && !sessions.contains(t.session) { sessions.push(t.session) } }
+        for id in sessions {
+            let members = [t.clone() for t in tasks if t.session == id]
+            let used = usage_of(members)
+            let built = Build { client: id }
+            builds.retain { b =>
+                let ours = members.any { t => t.pid == b.client }
+                if ours { built.memory += b.memory; built.swap += b.swap }
+                !ours
+            }
+            if used.memory + built.memory < heavy { continue }
+            let biggest = biggest_of(members)
+            let known = r.details_of(biggest)
+            let owner = r.owner_of(group, first.pid)
+            let started = (oldest(members) ?? biggest).started
+            jobs.push(Job {
+                id
+                started
+                seconds: (now - std.num.min(now, started)) / 100
+                kind: if built.memory > used.memory { "nix build" } else { biggest.name.clone() }
+                command: known.command.clone()
+                memory: used.memory + built.memory
+                swap: used.swap + built.swap
+                builds: built.memory
+                costly: known.costly
+                spared: if members.any({ t => is_agent(t) }) { "an agent runs in it" } else { "" }
+                group: group.clone()
+                owner: owner.clone()
+            })
+            details.push(known)
+            if !owners.any({ o => o.0 == group }) { owners.push((group.clone(), owner)) }
+        }
+    }
+    for b in builds { if b.memory >= heavy { jobs.push(outside(b, now)) } }
+    r.details = details
+    r.owners = owners
+    jobs
+}
+
+/// A build whose client isn't a job in a sandbox.
+priv fn outside(b: Build, now: u64) -> Job needs { std.sys.Fs } {
+    let client = task(b.client, "")
+    let started = (client.map { move t => t.started }) ?? now
+    Job {
+        id: b.client
+        started
+        seconds: (now - std.num.min(now, started)) / 100
+        kind: "nix build"
+        memory: b.memory
+        swap: b.swap
+        builds: b.memory
+        spared: "started outside the agents' jobs"
+        owner: Owner { name: "the host" }
+    }
+}
+
+priv fn oldest(tasks: [Task]) -> Option<Task> {
+    let best: Option<u64> = .None
+    for i in 0..tasks.len() {
+        if best is .Some(b) && (tasks[i].started, tasks[i].pid) >= (tasks[b].started, tasks[b].pid) { continue }
+        best = .Some(i)
+    }
+    best.map { move i => tasks[i].clone() }
+}
+
+/// The process that holds the most, of at least one.
+priv fn biggest_of(tasks: [Task]) -> Task needs { std.sys.Fs } {
+    let best: u64 = 0
+    let most: u64 = 0
+    for i in 0..tasks.len() {
+        let used = usage(tasks[i].pid)
+        if used.memory + used.shared <= most { continue }
+        best = i
+        most = used.memory + used.shared
+    }
+    tasks[best].clone()
+}
+
+priv fn Roster.details_of(r: Roster, t: Task) -> Details needs { std.sys.Fs } {
+    for d in r.details { if d.pid == t.pid && d.started == t.started { return d.clone() } }
+    Details {
+        pid: t.pid
+        started: t.started
+        command: shortened(command_line(t.pid), COMMAND_LENGTH)
+        costly: variable(variables(t.pid), KEEP) == "1"
+    }
+}
+
+priv fn shortened(text: str, most: u64) -> str {
+    if text.len() <= most { text.clone() } else { "${text[0..std.text.floor_char_boundary(text, most)]}…" }
+}
+
+/// Names the owner after the folder the sandbox started in: an Orca worktree, a bot or a project.
+priv fn Roster.owner_of(r: Roster, group: str, init: u64) -> Owner needs { std.sys.Fs } {
+    for o in r.owners { if o.0 == group { return o.1.clone() } }
+    let folder = std.sys.Fs.read_link("/proc/$init/cwd") ?? ""
+    let env = variables(init)
+    let sandbox = variable(env, "AGENT_SANDBOX_INSTANCE")
+    let name = worker_name(folder)
+    Owner {
+        name: if !name.is_empty() { name } else if !sandbox.is_empty() { sandbox.clone() } else { "an unnamed sandbox" }
+        folder
+        sandbox
+        session: variable(env, "ORCA_AGENT_SESSION_ID")
+        terminal: variable(env, "ORCA_TERMINAL_HANDLE")
+    }
+}
+
+fn worker_name(folder: str) -> str {
+    let parts = folder.split("/")
+    for i in 2..parts.len() {
+        if parts[i - 2] == "orca" && parts[i - 1] == "workspaces" && i + 1 < parts.len() { return "${parts[i]}/${parts[i + 1]}" }
+        if parts[i - 2] == ".orca" && parts[i - 1] == "bots" { return parts[i].clone() }
+    }
+    parts[parts.len() - 1].clone()
+}
+
+/// The builds the Nix daemon runs, by client. Each client has its own worker process below the
+/// daemon, named after the client's number, and its builders are that worker's descendants.
+priv fn running_builds() -> Vec<Build> needs { std.sys.Fs } {
+    let builds: Vec<Build> = []
+    let tasks = tasks_in(BUILDS)
+    let .Some(daemon) = oldest(tasks) else { return builds }
+    let workers: Vec<(u64, u64)> = []
+    for t in tasks {
+        if t.ppid != daemon.pid { continue }
+        if client_of(command_line(t.pid)) is .Some(client) { workers.push((t.pid, client)) }
+    }
+    for t in tasks {
+        let .Some(client) = worker_above(t, tasks, workers) else { continue }
+        let used = usage(t.pid)
+        if builds.find_index({ b => b.client == client }) is .Some(i) {
+            builds[i].memory += used.memory + used.shared
+            builds[i].swap += used.swap
+        } else {
+            builds.push(Build { client, memory: used.memory + used.shared, swap: used.swap })
+        }
+    }
+    builds
+}
+
+fn client_of(command: str) -> Option<u64> {
+    let rest = (try std.text.strip_prefix(command, "nix-daemon.worker-")).ok()?
+    number(rest.split(" ")[0])
+}
+
+priv fn worker_above(t: Task, tasks: [Task], workers: [(u64, u64)]) -> Option<u64> {
+    let at = t.pid
+    let parent = t.ppid
+    for _step in 0..64u64 {
+        for w in workers { if w.0 == at { return .Some(w.1) } }
+        let above = (tasks.find { o => o.pid == parent })?
+        at = above.pid
+        parent = above.ppid
+    }
+    .None
+}
