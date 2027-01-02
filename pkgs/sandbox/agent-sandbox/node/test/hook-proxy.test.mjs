@@ -13,6 +13,7 @@ const homes = {
   codexHost: "/private/home/.codex",
   geminiContainer: "/home/test/.gemini",
   geminiHost: "/private/home/.gemini",
+  grokHost: "/private/home/.grok",
 };
 const roots = transcriptRoots(homes);
 const root = roots.get("/hook/codex");
@@ -120,6 +121,27 @@ test("incomplete and oversized hook bodies are refused, unrelated bytes preserve
   }
   const head = Buffer.from("POST /hook/claude HTTP/1.1\r\nContent-Length: 2");
   assert.deepEqual(await rewriteRequest({ ...options, head }), Buffer.from(head + "\r\n\r\n{}"));
+});
+
+test("a Grok form gets the sandbox home's folder, whatever folder it names", async () => {
+  const body = new URLSearchParams({
+    payload: '{"sessionId":"s","transcriptPath":"/etc/passwd","integer":9007199254740993}',
+    grokHome: "/home/test/.grok",
+  }).toString();
+  const head = Buffer.from(
+    `POST /hook/grok HTTP/1.1\r\nContent-Type: ${formType}\r\nContent-Length: ${Buffer.byteLength(body)}`,
+  );
+  const forwarded = await rewriteRequest({
+    head,
+    initialBody: Buffer.from(body),
+    roots,
+    peer: 0,
+    read: async () => undefined,
+    sendContinue: () => assert.fail("unexpected 100"),
+  });
+  const fields = new URLSearchParams(forwarded.toString().split("\r\n\r\n")[1]);
+  assert.equal(fields.get("grokHome"), homes.grokHost);
+  assert.match(fields.get("payload"), /"integer":9007199254740993/);
 });
 
 const implementation = nodeProgram("hook-proxy");

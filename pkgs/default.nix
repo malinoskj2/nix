@@ -6,6 +6,7 @@ let
     inherit (pkgs.unstable)
       claude-code
       codex
+      grok-build
       ;
   };
 

@@ -592,6 +592,17 @@ rule, a bar or the bidding prompt, build it with `nix build '.#orca-ade.naturalR
 makes real, billed bids on those posts. The report holds counts, times and post numbers, never room
 text; keep the posts and the collected bids out of the repository.
 
+## `grok-sandbox.patch`
+
+Rebase [`grok-sandbox.patch`](../pkgs/vendor/orca-ade/grok-sandbox.patch) after `tohru-host-opencode2.patch`
+and `agent-resume-wrapper.patch`. It adds Grok to the agents a host bot starts with its own command
+(`nixBotHostCommand`) and to those whose automatic resumes go through `agentResumeWrapper`.
+Everything else about Grok is upstream's: launches, `--resume`, the `/hook/grok` status events and
+`~/.grok/hooks/orca-status.json`. Orca sets `GROK_HOME` only for chats, and `agent-sandbox-exec` tells
+a chat outside Git by it. If upstream renames that variable, or the hook form's `grokHome` field,
+change `spot.blood` and `hook-request.ts` in `pkgs/sandbox/agent-sandbox`. Upstream has no verified
+way to ask Grok for a group room decision, so Grok bots don't bid there, like OpenCode's.
+
 ## `worker-auto-name.patch`
 
 Rebase [`worker-auto-name.patch`](../pkgs/vendor/orca-ade/worker-auto-name.patch) after
@@ -618,7 +629,7 @@ it there first, then copy it here.
 ## `agent-resume-wrapper.patch`
 
 Rebase [`agent-resume-wrapper.patch`](../pkgs/vendor/orca-ade/agent-resume-wrapper.patch), which runs the
-Claude, Codex, Muse and Antigravity resumes Orca starts when it reopens through `agentResumeWrapper`
+Claude, Codex, Muse, Antigravity and (with `grok-sandbox.patch`) Grok resumes Orca starts when it reopens through `agentResumeWrapper`
 as `<wrapper> <agent> <args>`, for local workspaces only. `home` sets it to `agent-sandbox-resume`
 (`orca.agentResumeWrapper` in [`agent-sandbox.nix`](../users/jesse/agent-sandbox.nix)), which
 resumes in a sandbox the sessions a sandbox started; other hosts leave it unset. Upstream may add
@@ -760,7 +771,7 @@ After the restart, check in Orca:
 - check that Settings → Orchestration shows every detected agent covered,
   with no Review skill warning. Orca's bundled-skill plan only counts a real
   `~/.agents/skills/<skill>` folder holding exactly the release's `SKILL.md`
-  (Codex reads it directly), with `~/.claude/skills` and
+  (Codex and Grok read it directly), with `~/.claude/skills` and
   `~/.gemini/config/skills` (Antigravity) linking to that folder; a link
   into the store reads as another owner's skill. So the activation copies
   each `SKILL.md` there, and the agent sandbox mounts that folder. If Orca

@@ -51,6 +51,7 @@
       notHosted = lib.optionalAttrs (system == "x86_64-linux") {
         agent-sandbox-credential-units = "its closure holds the whole sandbox image, too large for a runner";
         agent-memory-vm = "it fills a virtual machine's 12 GB of memory";
+        agent-sandbox-grok-config = "it runs bubblewrap too";
         orca-host-git = "it runs bubblewrap, and Ubuntu's AppArmor policy can refuse unprivileged user namespaces";
         secrets-install-parity = "it runs bubblewrap too";
         secret-store-vm = "it boots a virtual machine three times, too slow on a runner without KVM";
@@ -460,6 +461,18 @@
                     context = cfg.home.file.".gemini/GEMINI.md".source;
                     rules = lib.mapAttrs (_: file: file.source) ruleFiles;
                   };
+                grokFiles =
+                  cfg:
+                  let
+                    prefix = ".grok/rules/";
+                    ruleFiles = lib.filterAttrs (
+                      name: file: lib.hasPrefix prefix name && lib.hasSuffix ".md" name && file.enable
+                    ) cfg.home.file;
+                  in
+                  {
+                    context = cfg.home.file.".grok/AGENTS.md".source;
+                    rules = lib.mapAttrs (_: file: file.source) ruleFiles;
+                  };
                 manifest = pkgs.writeText "agent-instructions-manifest.json" (
                   builtins.toJSON {
                     rulesDir = ../users/jesse/claude/rules;
@@ -470,6 +483,7 @@
                         claude = claudeFiles homeCfg;
                         codex = homeCfg.home.file.".codex/AGENTS.md".source;
                         antigravity = antigravityFiles homeCfg;
+                        grok = grokFiles homeCfg;
                         opencode = homeCfg.xdg.configFile."opencode/AGENTS.md".source;
                         sandbox = self'.packages.agent-sandbox.instructions;
                         sandboxAntigravityDir = self'.packages.agent-sandbox.antigravitySandboxRules;
@@ -508,6 +522,8 @@
             agent-sandbox-launcher = self'.packages.agent-sandbox.launcherTests;
             agent-sandbox-old-launcher = self'.packages.agent-sandbox.oldLauncherTests;
             agent-sandbox-claude-login = self'.packages.agent-sandbox.claudeLoginTests;
+            agent-sandbox-grok-login = self'.packages.agent-sandbox.grokLoginTests;
+            agent-sandbox-grok-config = self'.packages.agent-sandbox.grokConfigTests;
             agent-sandbox-preview-ports = self'.packages.agent-sandbox.previewPortsTests;
             git-repo-guard = self'.packages.git-repo-guard.tests.guard;
             git-repo-guard-unit = self'.packages.git-repo-guard.tests.unit;

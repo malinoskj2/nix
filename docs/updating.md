@@ -515,6 +515,15 @@ Treat a bump as a hardware change and test it on the device.
   up. Orca reads agy's hook payloads and transcripts, so check that an agy
   session in a sandbox shows working and done in Orca's sidebar and resumes
   in a sandbox after Orca restarts.
+- **Grok Build.** The host and the sandbox take `grok` from
+  `nixpkgs-unstable`, with its self-updater off, so it moves with that input.
+  Each release can add a setting that sends data or shares state. Compare the new
+  release's `~/.grok/docs/user-guide` with
+  [`grok-policy.nix`](../pkgs/sandbox/agent-sandbox/grok-policy.nix), then build
+  `'.#agent-sandbox.grokConfigTests'` and `'.#agent-sandbox.grokLoginTests'`. The
+  first checks that Grok still applies the policy, the second that a sandbox's copy
+  of the login never renews. Check that a Grok session in a sandbox shows working
+  and done in Orca's sidebar and resumes in a sandbox after Orca restarts.
 - **Blood.** [`pkgs/vendor/blood/`](../pkgs/vendor/blood) installs the official x86_64
   or arm64 Linux release that `source.json` names, with its precompiled `std`, and
   points it at Clang with LLD. Releases come almost daily and break code, so move it only when
@@ -773,7 +782,7 @@ Treat a bump as a hardware change and test it on the device.
   from the same x86-64 Linux [release archive](https://github.com/sai2fast/zword/releases).
   Check the release notes for store compatibility before updating the version
   and archive hash from `SHA256SUMS`. Nix registers the server for Codex, Claude
-  Code, Antigravity and OpenCode 2, so skip `zword-mcp setup`. Check both
+  Code, Antigravity, OpenCode 2 and Grok, so skip `zword-mcp setup`. Check both
   versions and `tools/list` over stdio with `--tools compact`. The server
   imports from `~/zword/samples` and saves results in `~/zword/store` within
   each environment. Verify that the captured `initialize` response reports

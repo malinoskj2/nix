@@ -249,6 +249,7 @@ stdenv.mkDerivation (finalAttrs: {
     ./bot-group-natural-deferral.patch
     ./bot-group-natural-transcript-links.patch
     ./bot-group-natural-replay.patch
+    ./grok-sandbox.patch
   ];
 
   postPatch = ''

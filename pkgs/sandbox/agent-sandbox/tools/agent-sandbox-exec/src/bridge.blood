@@ -27,12 +27,12 @@ fn open_bridge(places: sandbox.Places, home: str) -> (str, std.sys.IoChild)
     let inside_codex = sandbox.setting("CODEX_HOME") ?? "${places.home}/.codex"
     let host_codex = sandbox.setting("CODEX_HOME") ?? "$home/.codex"
     // Orca reads agy's transcripts to tell its root conversation, the one it resumes, from
-    // subagents.
+    // subagents, and Grok's for its last reply.
     let command: Vec<str> = [
         sandbox.setting("AGENT_SANDBOX_HOOK_PROXY") ?? "", "$folder/hook.sock",
         sandbox.setting("ORCA_AGENT_HOOK_ENDPOINT") ?? "", sandbox.setting("ORCA_AGENT_HOOK_PORT") ?? "",
         inside_codex, host_codex,
-        "${places.home}/.gemini", "$home/.gemini",
+        "${places.home}/.gemini", "$home/.gemini", "$home/.grok",
     ]
     let proxy = sandbox.background(command, "$folder/proxy.log") catch {
         failure => {

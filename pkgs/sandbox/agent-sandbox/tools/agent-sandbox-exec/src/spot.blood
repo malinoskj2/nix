@@ -37,7 +37,7 @@ fn place(agent: str, bot: Option<Bot>, places: sandbox.Places) -> Spot
     let spot = Spot { alias: "", identity: "", folder, moved, workspace, participation: false }
 
     if sandbox.setting("ORCA_BOT_PARTICIPATION") == .Some("1") {
-        if agent == "opencode" { fail kit.usage("ORCA_BOT_PARTICIPATION supports only claude, codex and antigravity") }
+        if agent == "opencode" || agent == "grok" { fail kit.usage("ORCA_BOT_PARTICIPATION supports only claude, codex and antigravity") }
         // Group chat votes run in an empty temporary folder outside Git.
         spot.alias = "sandbox-$agent-participation"
         spot.identity = spot.alias.clone()
@@ -64,12 +64,14 @@ fn place(agent: str, bot: Option<Bot>, places: sandbox.Places) -> Spot
 }
 
 /// Orca's model and account probes run from the account folder, outside Git. They still need the
-/// sandbox and the selected account, never a host fallback. OpenCode has no account folder: its
+/// sandbox and the selected account, never a host fallback. Only Orca's chats set GROK_HOME, always
+/// to the default folder, so it isn't mounted. OpenCode has no account folder: its
 /// chats and model listings, which Orca marks as ACP clients, start in the chat's folder.
 priv fn is_chat(agent: str) -> bool needs { std.sys.Env } {
     match agent {
         "codex" => sandbox.setting("CODEX_HOME").is_some(),
         "claude" => sandbox.setting("CLAUDE_CONFIG_DIR").is_some(),
+        "grok" => sandbox.setting("GROK_HOME").is_some(),
         "opencode" => sandbox.setting("OPENCODE_CLIENT") == .Some("acp"),
         _ => false,
     }

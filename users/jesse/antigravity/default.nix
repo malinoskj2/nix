@@ -51,7 +51,7 @@ in
     lib.nameValuePair ".gemini/config/rules/${name}.md" {
       inherit text;
     }
-  ) agentShared.antigravityRules;
+  ) agentShared.plainRules;
 
   home.activation.antigravitySettings = lib.hm.dag.entryAfter [ "linkGeneration" ] (
     ''

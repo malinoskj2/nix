@@ -162,6 +162,7 @@ test "a process counts as an agent only if what it runs can be one" {
             ("codex", "codex-0.160.0/bin/codex", "codex", "an agent runs in it"),
             (".opencode-wrapp", "opencode/bin/.opencode-wrapped", "opencode", "an agent runs in it"),
             ("agy", "antigravity-cli-1.6.3/bin/agy", "agy", "an agent runs in it"),
+            ("grok", "grok-build-1.0.112/bin/grok", "grok", "an agent runs in it"),
             ("claude", "bash-5.3p20/bin/bash", "bash /x/bin/claude", "it may be an agent"),
             ("gemini", "nodejs-slim-24.22.3/bin/node", "node /x/bin/gemini", "it may be an agent"),
             ("claude", "", "claude", "it may be an agent"),

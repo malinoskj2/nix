@@ -100,7 +100,7 @@ in
     # Running sandboxes pick up each new access token, and the timer takes back a login a sandbox
     # wrote itself. It reads files sandboxes write, so it runs bounded.
     systemd.user.services.agent-sandbox-credentials = {
-      Unit.Description = "Give the agent sandboxes the host's Claude access token";
+      Unit.Description = "Give the agent sandboxes the host's Claude and Grok access tokens";
       Service = {
         Type = "oneshot";
         ExecStart = lib.getExe' package "agent-sandbox-sync-credentials";
@@ -113,13 +113,13 @@ in
     };
 
     systemd.user.paths.agent-sandbox-credentials = {
-      Unit.Description = "Watch the host's Claude login for the agent sandboxes";
-      Path.PathChanged = "${config.home.homeDirectory}/.claude/.credentials.json";
+      Unit.Description = "Watch the host's Claude and Grok logins for the agent sandboxes";
+      Path.PathChanged = [ "${config.home.homeDirectory}/.claude/.credentials.json" ];
       Install.WantedBy = [ "paths.target" ];
     };
 
     systemd.user.timers.agent-sandbox-credentials = {
-      Unit.Description = "Repair the agent sandboxes' Claude logins";
+      Unit.Description = "Repair the agent sandboxes' Claude and Grok logins";
       # A calendar schedule keeps firing after a failed run, unlike one counted from the
       # service's last activation.
       Timer.OnCalendar = "*:0/5";

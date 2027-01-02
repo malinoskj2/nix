@@ -4,6 +4,7 @@ let
     "antigravity"
     "claude"
     "codex"
+    "grok"
     "opencode"
   ];
   render =
@@ -55,6 +56,13 @@ in
     // lib.optionalAttrs (tool server != null) { tool_timeout_sec = tool server; }
     # Codex starts servers with a filtered environment.
     // lib.optionalAttrs (server.envVars or [ ] != [ ]) { env_vars = server.envVars; }
+  );
+
+  grok = render "grok" (
+    server:
+    (if isRemote server then { inherit (server) url; } else stdio server)
+    // lib.optionalAttrs (startup server != null) { startup_timeout_sec = startup server; }
+    // lib.optionalAttrs (tool server != null) { tool_timeout_sec = tool server; }
   );
 
   opencode = render "opencode" (

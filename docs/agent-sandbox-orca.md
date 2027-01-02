@@ -1,7 +1,7 @@
 # Orca terminals in an agent sandbox
 
-On `home`, the Nix-built Orca configures the Claude, Codex and
-Antigravity launch buttons to use a sandbox command. Linux launches use `agent-sandbox-exec`.
+On `home`, the Nix-built Orca configures the Claude, Codex,
+Antigravity, OpenCode and Grok launch buttons to use a sandbox command. Linux launches use `agent-sandbox-exec`.
 On Darwin execution hosts, the command searches `PATH` in order and invokes
 the first executable file matching `sandbox-*`, passing the harness name
 (`claude`, `codex` or `antigravity`) followed by Orca's launch
@@ -26,6 +26,7 @@ From a repository or a local Orca worktree, launch an agent with:
 agent-sandbox-exec codex
 agent-sandbox-exec claude
 agent-sandbox-exec antigravity   # or agy
+agent-sandbox-exec grok
 ```
 
 The sandbox name is derived from the Git repository name: `j2bar` becomes
@@ -49,8 +50,8 @@ needs one.
 ## Steam
 
 Every sandbox the launcher starts on `home` runs Steam: Orca workers, chats,
-bot homes and `sandbox <agent>` alike, for Claude, Codex, Antigravity and
-OpenCode. The work VM's sandboxes and `sandbox-runner`'s disposable siblings
+bot homes and `sandbox <agent>` alike, for Claude, Codex, Antigravity, OpenCode
+and Grok. The work VM's sandboxes and `sandbox-runner`'s disposable siblings
 don't run Steam.
 
 Steam mode permits unprivileged user namespaces by disabling Docker seccomp and
@@ -267,6 +268,37 @@ read them. The Antigravity token reaches beyond the AI service: its scopes are
 `openid email profile`, `aicode`, `cclog`, `experimentsandconfigs` and
 `cloud-platform`, which covers every Google Cloud resource the account can use.
 
+## Grok's login
+
+Grok follows Claude's rule: only the host renews. If xAI takes a refresh token
+only once, a sandbox with a full copy could renew first and sign the host out.
+
+- `grok-login-renew.timer` checks `~/.grok/auth.json` every five minutes and has
+  Grok renew it with half an hour left, by listing its models. No prompt is sent.
+- `agent-sandbox-credentials` gives the shared sandbox home and each worktree's
+  private home a copy without refresh tokens or API keys, when the host's login
+  changes and every five minutes. A running Grok picks up the new copy by itself.
+- A sandbox whose copy expired says it isn't signed in, and works again with the
+  host's next login. Sign in on the host with `grok login`.
+- One critical desktop notification appears when xAI refuses the host's refresh
+  token.
+
+Grok's settings are in the root-owned `/etc/grok`, on the host and in the
+sandbox image. `requirements.toml` can't be overridden: it refuses API keys,
+which are billed apart from the plan, blocks the same commands as Claude's
+settings, and turns off self-updates, telemetry, trace uploads and the shared
+background process. That process listens in `~/.grok`, which sandboxes share, so
+one sandbox could otherwise run another's commands. Without it `grok usage` can't
+show the plan's limits; use `/usage` in Grok. `managed_config.toml` holds the
+defaults and MCP servers. Grok keeps its own choices in `~/.grok/config.toml`,
+separately on each side.
+
+The sandbox sets `GROK_FOLDER_TRUST=0`. In a folder it doesn't trust, Grok leaves
+out the project's instructions and the hooks that report its status to Orca. A
+bot on the host starts as `grok --trust` for the same reason.
+
+See `journalctl --user -u grok-login-renew -u agent-sandbox-credentials`.
+
 ## Orca runtime access
 
 The sandbox image uses the desktop `orca-ide` CLI, but a sandbox never sees
@@ -343,7 +375,7 @@ this bot or in an owned worktree, or if the lookup fails. `runs` therefore needs
 `--limit` and `--cursor` besides. `create` and `edit` either name the bot itself
 as `--bot` on this computer, or run in an existing worktree the sandbox or its
 workers made.
-The agent must be Claude, Codex, Antigravity or OpenCode, and launch setup may
+The agent must be Claude, Codex, Antigravity, OpenCode or Grok, and launch setup may
 only pick its model and permission mode. Prechecks, extra agent or launch
 arguments, run and source contexts, setup decisions, a new workspace per run
 and a bot's home are refused, since each runs a command or an agent on the host.
@@ -365,8 +397,8 @@ stays armed, since a manual run doesn't use it up.
 
 Some allowed calls are narrowed on the way:
 
-- Workers and worktree agents start only as Claude, Codex, Antigravity or
-  OpenCode, the agents Orca launches in a sandbox. A `worker-start` without
+- Workers and worktree agents start only as Claude, Codex, Antigravity,
+  OpenCode or Grok, the agents Orca launches in a sandbox. A `worker-start` without
   `--agent` starts the sandbox's own agent.
 - New worktrees skip setup scripts, and `worktree rm` skips archive hooks,
   since a repository's committed `orca.yaml` would otherwise run on the host.
@@ -456,6 +488,7 @@ preserving other sandbox configuration and per-hook enabled choices. Orca's
 `~/.gemini/config/hooks.json` for Antigravity is copied as it is, and the
 workspaces Orca pre-trusts in the host's agy `settings.json` are added to the
 sandbox's, so agy's trust menu can't swallow a drafted prompt.
+Orca's `~/.grok/hooks/orca-status.json` for Grok is copied as it is too.
 
 The bridge was checked from an isolated Docker container against the live
 Orca listener. An unsigned request received HTTP 403, and a signed Codex
@@ -466,7 +499,8 @@ endpoint port change.
 The direct launch remains experimental. The local Orca process cannot see the
 agent process directly. The hook bridge translates process IDs, in the header
 and in the form field Antigravity's hook posts, and Codex and Antigravity
-transcript paths to their host locations. Orca reads the first record of agy's
+transcript paths to their host locations. A Grok event names its home instead,
+which always becomes the sandbox home's `.grok`. Orca reads the first record of agy's
 transcript to tell the root conversation it resumes from a subagent's, so
 without that translation a sandboxed agy session would have no resume ID. The Nix-built Orca also recognizes
 `~/.local/share/agent-sandbox/home/.codex` as a local account home for history,
@@ -1013,7 +1047,7 @@ on hosts without the sandbox command run plain `claude` and keep the automatic
 TTL. A running session keeps the TTL it started with until it is relaunched or
 resumed.
 
-Codex and Antigravity have no setting for this. Codex sends no prompt
+Codex, Antigravity and Grok have no setting for this. Codex sends no prompt
 cache lifetime unless a turn asks for its longer `30m` or `12h` options, which
 nothing in its CLI or config requests, so it already gets the API's default.
 

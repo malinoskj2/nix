@@ -12,6 +12,7 @@ interface ProfileSpec {
   claude: SplitFiles;
   codex: string;
   antigravity?: SplitFiles;
+  grok?: SplitFiles;
   opencode?: string;
   sandbox?: string;
   sandboxAntigravityDir?: string;
@@ -191,6 +192,7 @@ function parseProfileSpec(value: unknown, name: string): ProfileSpec {
     throw new TypeError(`invalid manifest: expected profile object for ${name}`);
   }
   const antigravityRaw = value["antigravity"];
+  const grokRaw = value["grok"];
   return {
     isHome: expectBoolean(value["isHome"], `${name}.isHome`),
     personal: expectBoolean(value["personal"], `${name}.personal`),
@@ -200,6 +202,7 @@ function parseProfileSpec(value: unknown, name: string): ProfileSpec {
       antigravityRaw === undefined
         ? undefined
         : parseSplitFiles(antigravityRaw, `${name}.antigravity`),
+    grok: grokRaw === undefined ? undefined : parseSplitFiles(grokRaw, `${name}.grok`),
     opencode: expectOptionalString(value["opencode"], `${name}.opencode`),
     sandbox: expectOptionalString(value["sandbox"], `${name}.sandbox`),
     sandboxAntigravityDir: expectOptionalString(
@@ -641,6 +644,22 @@ function checkProfile(profileName: string, spec: ProfileSpec): void {
         expectCodexOnly: false,
       },
       sandboxFiles: agySandboxFiles,
+    });
+  }
+
+  if (spec.grok !== undefined) {
+    const grok = readSplitFiles(".grok/AGENTS.md", spec.grok);
+    checkHarnessVariant({
+      label: `${profileName}/grok`,
+      files: [grok.context, ...grok.rules],
+      options: {
+        allowFrontmatterInRules: false,
+        expectedHeadings: expectedHostHeadings,
+        forbiddenHeadings: [...forbiddenHostHeadings, "Codex"],
+        expectClaudeOnly: false,
+        expectCodexOnly: false,
+      },
+      sandboxFiles: sandboxFile === null ? null : [sandboxFile],
     });
   }
 

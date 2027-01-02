@@ -49,7 +49,8 @@ plus host facts. Shared modules are imported explicitly by relative path from
   `users/jesse/profiles/<hostName>.nix` as his profile.
 - `optional/`: one concern per file: `agent-broker` (broker secrets and
   services, on top of `secret-store`), `agent-github` (the bots' GitHub Apps,
-  `docs/agent-github.md`), `docker`, `fail2ban`, `fonts`, `gvisor`, `hyprland`,
+  `docs/agent-github.md`), `docker`, `fail2ban`, `fonts`, `grok` (Grok Build's
+  settings in `/etc/grok`), `gvisor`, `hyprland`,
   `iets` (numtide/iets classic mode in front of Nix 2.36),
   `memory-notifications`, `nh`, `openssh-hardening`, `pipewire`, `server-tools`,
   `secret-store` (the host's sops-nix secrets, `docs/secrets.md`),
@@ -70,7 +71,7 @@ and imports `users/jesse/global/` (palette, session and the core program
 modules) plus opt-in `users/jesse/features/`: `admin`, `cli`, `desktop`, `dev`,
 `native`, `personal` and `rust`. `personal` holds what only jesse's own machine
 (`home`) gets, never the work VM: the Discord bridge and sentiment
-shield, Antigravity, Unreal MCP, 3D, research, reverse-engineering and
+shield, Antigravity, Grok, Unreal MCP, 3D, research, reverse-engineering and
 Soulseek tools. Only the `home` profile adds `features/rust/mold.nix` (mold
 linker). Single programs are flat modules at `users/jesse/<program>.nix` or
 `users/jesse/<program>/`, imported by `global/`, a feature or a profile.
@@ -98,7 +99,7 @@ A new package goes in the first group that fits:
 Keep one project in one group, and don't nest groups. A file that several packages share lives
 with the package that owns it.
 
-`pkgs/default.nix`'s `callPackage` supplies claude-code and codex from `pkgs.unstable`; `pkgs.opencode` is
+`pkgs/default.nix`'s `callPackage` supplies claude-code, codex and grok-build from `pkgs.unstable`; `pkgs.opencode` is
 `pkgs.unstable.opencode`, OpenCode 2, everywhere. Install
 local packages by name. Linux-only packages set `meta.platforms`. `git-open-branch` installs the
 `git-open` command.

@@ -10,7 +10,7 @@ fn Launch.start(mut launch: Launch, mut live: Live, rest: [str]) -> u8
 {
     if launch.workspace is .Some(workspace) { launch.claim_workspace(mut live, workspace)? }
     if launch.steam { launch.prepare_steam_state()? }
-    sandbox.mount_points(launch.home, "dir", [".claude", ".codex", ".config/git", ".gemini/antigravity-cli", ".gemini/config"])?
+    sandbox.mount_points(launch.home, "dir", [".claude", ".codex", ".config/git", ".gemini/antigravity-cli", ".gemini/config", ".grok"])?
     if launch.agent == "opencode" && launch.workspace.is_some() { launch.adopt_opencode_sessions()? }
     launch.prepare_folders()?
     launch.prepare_ssh()?
@@ -157,13 +157,14 @@ priv fn Launch.set_up_agents(mut launch: Launch, live: Live)
     fails { kit.Failed }
 {
     let home = launch.places.home.clone()
-    // Codex reads it directly; the Claude and Antigravity skill folders link into it.
+    // Codex and Grok read it directly; the Claude and Antigravity skill folders link into it.
     launch.mount_read_only("$home/.agents/skills", "$home/.agents/skills")
     launch.set_up_claude(live)?
     launch.set_up_codex(live)?
     if !launch.work {
         launch.set_up_antigravity()?
         launch.set_up_opencode()?
+        launch.set_up_grok()
         sandbox.mount_points(home, "dir", [".local/share/Steam/steamapps/common"])?
         launch.point(launch.steam_common(), launch.steam_common())
     }

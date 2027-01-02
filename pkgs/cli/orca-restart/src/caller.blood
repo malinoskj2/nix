@@ -11,7 +11,7 @@ const AGENT_VARIABLES: [str; 8] = [
     "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX", "OPENCODE", "GEMINI_CLI",
     "ORCA_AGENT_SESSION_ID", "ORCA_STRUCTURED_SESSION",
 ]
-const AGENT_COMMANDS: [str; 7] = ["claude", "codex", "opencode", "opencode2", "agy", "antigravity", "gemini"]
+const AGENT_COMMANDS: [str; 8] = ["claude", "codex", "opencode", "opencode2", "agy", "antigravity", "gemini", "grok"]
 const DEEPEST_ANCESTOR: u64 = 64
 
 /// Refuses inside a sandbox, whose own user manager and processes aren't Orca's.

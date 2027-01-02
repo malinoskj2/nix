@@ -185,6 +185,7 @@ fn Launch.program(launch: Launch, rest: [str]) -> Vec<str> {
         "codex" => ["codex", "--dangerously-bypass-approvals-and-sandbox"],
         "antigravity" => ["agy", "--dangerously-skip-permissions"],
         "opencode" => ["opencode"],
+        "grok" => ["grok", "--always-approve"],
         _ => [],
     }
     // A vote's own deny-all policy must hold, so it never skips permissions.

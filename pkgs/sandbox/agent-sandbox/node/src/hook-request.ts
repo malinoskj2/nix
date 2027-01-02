@@ -10,6 +10,8 @@ interface Root {
   keys: readonly string[];
   container: string;
   host: string;
+  /** Form fields that always get this value, whatever the form has. */
+  fields?: Readonly<Record<string, string>>;
 }
 
 type ProcessLookup = (peer: number, pid: number) => number | undefined | Promise<number | undefined>;
@@ -19,8 +21,9 @@ export function transcriptRoots(homes: {
   codexHost: string;
   geminiContainer: string;
   geminiHost: string;
+  grokHost: string;
 }): ReadonlyMap<string, Root> {
-  return new Map([
+  return new Map<string, Root>([
     [
       "/hook/codex",
       {
@@ -36,6 +39,11 @@ export function transcriptRoots(homes: {
         container: homes.geminiContainer,
         host: homes.geminiHost,
       },
+    ],
+    // Orca finds a Grok session's transcript from its home and session ID.
+    [
+      "/hook/grok",
+      { keys: [], container: homes.grokHost, host: homes.grokHost, fields: { grokHome: homes.grokHost } },
     ],
   ]);
 }
@@ -111,7 +119,7 @@ async function translatedForm(
   const result = new URLSearchParams();
   let changed = false;
   for (const [key, value] of fields) {
-    let replacement: string | undefined;
+    let replacement = root.fields?.[key];
     if (key === "payload") replacement = translatedPayload(value, root);
     if (key === "agentProcess" && value && process !== undefined) {
       replacement = await translateProcess(value, process.peer, process.lookup ?? hostPid);

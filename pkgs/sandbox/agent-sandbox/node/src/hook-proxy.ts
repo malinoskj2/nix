@@ -116,7 +116,7 @@ export function startProxy(path: string, options: ProxyOptions): Server {
   return server;
 }
 
-const [socket, endpoint, port, codexContainer, codexHost, geminiContainer, geminiHost, ...extra] =
+const [socket, endpoint, port, codexContainer, codexHost, geminiContainer, geminiHost, grokHost, ...extra] =
   process.argv.slice(2);
 if (
   socket === undefined ||
@@ -126,16 +126,17 @@ if (
   !hasText(codexHost) ||
   !hasText(geminiContainer) ||
   !hasText(geminiHost) ||
+  !hasText(grokHost) ||
   extra.length > 0 ||
   !/^\d+$/.test(port) ||
   Number(port) > 65535
 ) {
   process.stderr.write(
-    "usage: hook-proxy <socket> <endpoint-file> <fallback-port> <container-codex-home> <host-codex-home> <container-gemini-home> <host-gemini-home>\n",
+    "usage: hook-proxy <socket> <endpoint-file> <fallback-port> <container-codex-home> <host-codex-home> <container-gemini-home> <host-gemini-home> <host-grok-home>\n",
   );
   process.exitCode = 1;
 } else {
-  const roots = transcriptRoots({ codexContainer, codexHost, geminiContainer, geminiHost });
+  const roots = transcriptRoots({ codexContainer, codexHost, geminiContainer, geminiHost, grokHost });
   const server = startProxy(socket, { endpoint, fallback: Number(port), roots });
   server.on("error", (error) => {
     process.stderr.write(`hook-proxy: ${errorMessage(error)}\n`);

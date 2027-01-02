@@ -92,6 +92,21 @@ class PrepareOrcaHooksTest(unittest.TestCase):
                 {"model": "m", "trustedWorkspaces": ["/b", "/a", "/c"]},
             )
 
+    def test_grok_hooks_reach_the_sandbox_without_its_login(self):
+        with tempfile.TemporaryDirectory() as root:
+            host = Path(root) / "host"
+            sandbox = Path(root) / "sandbox"
+            (host / ".orca/agent-hooks").mkdir(parents=True)
+            (host / ".orca/agent-hooks/grok-hook.sh").write_text("hook\n")
+            (host / ".grok/hooks").mkdir(parents=True)
+            (host / ".grok/hooks/orca-status.json").write_text('{"hooks":{}}\n')
+            (host / ".grok/auth.json").write_text("{}\n")
+
+            subprocess.run([sys.executable, SCRIPT, host, sandbox], check=True)
+            self.assertEqual((sandbox / ".orca/agent-hooks/grok-hook.sh").read_text(), "hook\n")
+            self.assertEqual([p.name for p in (sandbox / ".grok").iterdir()], ["hooks"])
+            self.assertEqual((sandbox / ".grok/hooks/orca-status.json").read_text(), '{"hooks":{}}\n')
+
 
 if __name__ == "__main__":
     unittest.main()

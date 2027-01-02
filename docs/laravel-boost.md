@@ -3,7 +3,7 @@
 [Laravel Boost](https://laravel.com/docs/boost) is an MCP server that a Laravel
 project installs for itself. It gives agents the project's database schema, logs,
 Tinker and documentation for the versions it uses. In `home`'s agent sandbox,
-Claude Code, Codex, OpenCode and Antigravity all have a `laravel-boost` server
+Claude Code, Codex, OpenCode, Antigravity and Grok all have a `laravel-boost` server
 that offers no tools until you opt in for the session's folder.
 
 Boost runs the project's code, so it only works in the sandbox. Agents on the

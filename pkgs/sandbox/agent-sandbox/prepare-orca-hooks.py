@@ -12,6 +12,7 @@ import tomllib
 CODEX_RUNTIME_HOME = Path(".config/orca/codex-runtime-home/home")
 ANTIGRAVITY_HOOKS = Path(".gemini/config/hooks.json")
 ANTIGRAVITY_SETTINGS = Path(".gemini/antigravity-cli/settings.json")
+GROK_HOOKS = Path(".grok/hooks/orca-status.json")
 
 
 def atomic_write(destination: Path, content: bytes, mode: int) -> None:
@@ -147,10 +148,12 @@ def main() -> None:
         sandbox_hooks / "codex-hook.sh",
         sandbox_hooks / "claude-statusline.sh",
         sandbox_hooks / "antigravity-hook.sh",
+        sandbox_hooks / "grok-hook.sh",
         sandbox_home / ".codex/hooks.json",
         sandbox_home / ".codex/config.toml",
         sandbox_home / ANTIGRAVITY_HOOKS,
         sandbox_home / ANTIGRAVITY_SETTINGS,
+        sandbox_home / GROK_HOOKS,
     )
     for target in targets:
         if target.resolve() != target:
@@ -158,7 +161,7 @@ def main() -> None:
     sandbox_hooks.mkdir(parents=True, exist_ok=True)
     with (sandbox_hooks / ".prepare.lock").open("a+b") as lock:
         fcntl.flock(lock, fcntl.LOCK_EX)
-        for name in ("claude-hook.sh", "codex-hook.sh", "claude-statusline.sh", "antigravity-hook.sh"):
+        for name in ("claude-hook.sh", "codex-hook.sh", "claude-statusline.sh", "antigravity-hook.sh", "grok-hook.sh"):
             sync_managed_file(host_hooks / name, sandbox_hooks / name, 0o700)
         sync_managed_file(host_hooks / "claude-settings.json", sandbox_hooks / "claude-settings.json", 0o600)
         sync_managed_file(
@@ -169,6 +172,7 @@ def main() -> None:
         add_codex_trust(host_home, sandbox_home)
         sync_managed_file(host_home / ANTIGRAVITY_HOOKS, sandbox_home / ANTIGRAVITY_HOOKS, 0o600)
         add_antigravity_trust(host_home, sandbox_home)
+        sync_managed_file(host_home / GROK_HOOKS, sandbox_home / GROK_HOOKS, 0o600)
 
 
 if __name__ == "__main__":

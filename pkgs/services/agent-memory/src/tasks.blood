@@ -1,9 +1,9 @@
 namespace memory
 
 const STORE: str = "/nix/store/"
-const AGENT_PROGRAMS: [str; 5] = ["claude", "codex", "opencode", "agy", "gemini"]
+const AGENT_PROGRAMS: [str; 6] = ["claude", "codex", "opencode", "agy", "gemini", "grok"]
 /// What an agent's package or program file is called, `agy` being in Antigravity's.
-const AGENT_FILES: [str; 5] = ["claude", "codex", "opencode", "antigravity", "gemini"]
+const AGENT_FILES: [str; 6] = ["claude", "codex", "opencode", "antigravity", "gemini", "grok"]
 /// Packages that run other programs' files, and so may run an agent's.
 const RUNNERS: [str; 5] = ["bash", "nodejs", "bun", "deno", "glibc"]
 /// Claude's shell runs its own program under these names instead of `find` and `grep`.

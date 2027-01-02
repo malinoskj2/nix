@@ -41,7 +41,7 @@ export interface PolicyOptions {
   upstream: Upstream;
 }
 
-const sandboxAgents = new Set(["antigravity", "claude", "codex", "opencode"]);
+const sandboxAgents = new Set(["antigravity", "claude", "codex", "grok", "opencode"]);
 const previewProfileLabel = "Agent sandbox previews";
 const evidenceKeys = new Set(["terminalHandle", "paneKey", "launchToken", "agentSessionId"]);
 const lineageDepth = 8;

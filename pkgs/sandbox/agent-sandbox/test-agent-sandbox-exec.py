@@ -166,7 +166,7 @@ class LaunchTest(Harness):
             "*",
         ]
         self.launcher = self.script("launcher", 'printf "%s\\0" "$@"')
-        for agent, flag in (("codex", "--codex"), ("agy", "--antigravity")):
+        for agent, flag in (("codex", "--codex"), ("agy", "--antigravity"), ("grok", "--grok")):
             launched = self.run_exec(self.repo, "--display", agent, *arguments)
             self.assertEqual(launched.returncode, 0, launched.stderr)
             self.assertEqual(launched.stdout.split("\0")[:-1], ["--display", flag, *arguments])
@@ -220,9 +220,10 @@ class LaunchTest(Harness):
             socket = launched.stdout.strip()
             self.assertRegex(socket, rf"^{self.sessions}/session\.\w{{8}}/hook\.sock$")
             gemini = f"{self.data_home}/agent-sandbox/home/.gemini"
+            grok = f"{self.data_home}/agent-sandbox/home/.grok"
             self.assertEqual(
                 self.proxy()[1:],
-                [socket, "/endpoint.env", "4711", inside, outside, f"{self.home}/.gemini", gemini],
+                [socket, "/endpoint.env", "4711", inside, outside, f"{self.home}/.gemini", gemini, grok],
             )
             self.assert_bridge_closed()
 
@@ -372,6 +373,7 @@ class SandboxAliasTest(Harness):
             ("antigravity", "antigravity"),
             ("agy", "antigravity"),
             ("opencode", "opencode"),
+            ("grok", "grok"),
         ):
             with self.subTest(agent=agent):
                 selected = self.launch(subdirectory, agent)
@@ -442,7 +444,7 @@ class SandboxAliasTest(Harness):
 
     def test_bot_home_outside_git_uses_its_own_sandbox(self):
         bot = self.bot("elma")
-        for agent in ("claude", "codex", "antigravity", "agy", "opencode"):
+        for agent in ("claude", "codex", "antigravity", "agy", "opencode", "grok"):
             with self.subTest(agent=agent):
                 alias, cwd, args = self.alias(self.launch(bot, agent))
                 self.assertEqual(alias, "sandbox-bot-elma")
@@ -468,6 +470,14 @@ class SandboxAliasTest(Harness):
         # Orca lists OpenCode 2's models in the chat's folder, such as the home folder project.
         alias, _, _ = self.alias(self.launch(self.home, "opencode", OPENCODE_CLIENT="acp"))
         self.assertEqual(alias, "sandbox-opencode-chat")
+
+    def test_grok_chat_outside_git_keeps_chat_sandbox(self):
+        alias, _, args = self.alias(self.launch(self.home, "grok", GROK_HOME=str(self.home / ".grok")))
+        self.assertEqual(alias, "sandbox-grok-chat")
+        self.assertNotIn(str(self.home / ".grok"), args)
+        result = self.launch(self.home, "grok")
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("inside a Git repository", result.stderr)
 
     def test_opencode_terminal_outside_git_still_needs_git(self):
         result = self.launch(self.home, "opencode")
@@ -612,11 +622,13 @@ class SandboxAliasTest(Harness):
                 names.add(instance.rsplit("-h", 1)[0])
         self.assertEqual(len(names), 2, names)
 
-    def test_participation_refuses_opencode(self):
+    def test_participation_refuses_opencode_and_grok(self):
         isolated = self.home / "orca-participation-xyz"
-        result = self.launch(isolated, "opencode", ORCA_BOT_PARTICIPATION="1")
-        self.assertEqual(result.returncode, 2)
-        self.assertIn("supports only claude, codex and antigravity", result.stderr)
+        for agent in ("opencode", "grok"):
+            with self.subTest(agent=agent):
+                result = self.launch(isolated, agent, ORCA_BOT_PARTICIPATION="1")
+                self.assertEqual(result.returncode, 2)
+                self.assertIn("supports only claude, codex and antigravity", result.stderr)
         # Without ORCA_BOT_PARTICIPATION=1, default-account agents outside Git still fail closed.
         for agent in ("claude", "codex", "antigravity"):
             with self.subTest(non_participation=agent):
@@ -679,7 +691,7 @@ class ResumeTest(Harness):
     def setUp(self):
         super().setUp()
         self.script("agent-sandbox-exec", 'echo "sandbox $PWD $*"')
-        for agent in ("claude", "codex", "agy"):
+        for agent in ("claude", "codex", "agy", "grok"):
             self.script(agent, f'echo "host $PWD {agent} $*"')
         self.account = self.home / "codex-account"
         sessions = self.account / "sessions/2026/11/26"
@@ -704,7 +716,7 @@ class ResumeTest(Harness):
 
     def test_every_bot_agent_resumes_in_the_sandbox(self):
         bot = self.bot("elma", "2e1e0e3b-cc2b-4ec2-9d72-ab35480ba809")
-        for agent in ("claude", "codex", "antigravity"):
+        for agent in ("claude", "codex", "antigravity", "grok"):
             with self.subTest(agent=agent):
                 place, cwd, _ = self.where(self.resume(bot, agent, "--resume", "unknown"))
                 self.assertEqual((place, cwd), ("sandbox", str(bot)))
@@ -744,7 +756,7 @@ class ResumeTest(Harness):
     def test_host_bot_in_a_repository_resumes_on_the_host(self):
         bot = self.bot("tohru", TOHRU)
         for cwd in (git_init(bot / "project"), git_init(bot)):
-            for agent in ("claude", "codex", "antigravity"):
+            for agent in ("claude", "codex", "antigravity", "grok"):
                 with self.subTest(cwd=cwd, agent=agent):
                     place, _, args = self.where(self.resume(cwd, agent, "--resume", "abc"))
                     self.assertEqual((place, args[0]), ("host", "agy" if agent == "antigravity" else agent))
@@ -774,7 +786,12 @@ class ResumeTest(Harness):
         sessions.mkdir(parents=True)
         (sessions / "rollout-test-abc.jsonl").write_text("{}\n")
         (private / ".gemini/antigravity-cli/brain/abc").mkdir(parents=True)
-        for agent, args in (("codex", ("resume", "abc")), ("antigravity", ("--conversation", "abc"))):
+        (private / ".grok/sessions/%2Fgame/abc").mkdir(parents=True)
+        for agent, args in (
+            ("codex", ("resume", "abc")),
+            ("antigravity", ("--conversation", "abc")),
+            ("grok", ("--resume", "abc")),
+        ):
             with self.subTest(agent=agent):
                 self.assertEqual(self.where(self.resume(repo, agent, *args))[:2], ("sandbox", str(repo)))
                 self.assertEqual(self.where(self.resume(other, agent, *args))[0], "host")

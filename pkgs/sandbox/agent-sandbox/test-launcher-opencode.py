@@ -106,6 +106,7 @@ class LauncherOpenCode(unittest.TestCase):
             "AGENT_SANDBOX_ORCA_RELAY": str(bin_dir / "orca-relay"),
             "AGENT_SANDBOX_EGRESS_LIB": str(HERE / "egress.sh"),
             "AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB": str(HERE / "claude-credentials.sh"),
+            "AGENT_SANDBOX_GROK_CREDENTIALS_LIB": str(HERE / "grok-credentials.sh"),
             "AGENT_SANDBOX_SYNC_CREDENTIALS": str(self.sync_credentials),
             "AGENT_SANDBOX_EGRESS_CONFIG": str(self.root / "no-egress.json"),
             "AGENT_SANDBOX_EGRESS_ENV": "/dev/null",
@@ -374,6 +375,21 @@ class LauncherOpenCode(unittest.TestCase):
         self.assertEqual((captured / "custom-user.md").read_text(), "# Custom user rule\n")
         self.assertEqual((captured / "agent-sandbox-02.md").read_text(), "## Tools\n\nPart two.\n")
         self.assertEqual(sorted(p.name for p in host_rules.iterdir()), ["custom-user.md", "worktrees.md"])
+
+    def test_grok_mounts_its_instructions_read_only_and_never_its_login(self):
+        host_grok = self.home / ".grok"
+        (host_grok / "rules").mkdir(parents=True)
+        (host_grok / "AGENTS.md").write_text("# Global instructions\n")
+        (host_grok / "auth.json").write_text("{}\n")
+        (host_grok / "config.toml").write_text("")
+
+        argv, volumes = self.launched("--grok", "--resume", "abc")
+        self.assertEqual(argv[-4:], ["grok", "--always-approve", "--resume", "abc"])
+        for name in ("AGENTS.md", "rules"):
+            self.assertEqual(volumes[str(host_grok / name)], (str(host_grok / name), True))
+        for name in ("", "auth.json", "config.toml"):
+            self.assertNotIn(str(host_grok / name), volumes)
+            self.assertNotIn(str(host_grok / name), [source for source, _ in volumes.values()])
 
     def test_alternate_codex_home_uses_system_config_without_writing_account_dir(self):
         sandbox_instructions = self.root / "sandbox-instructions.md"

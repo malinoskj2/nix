@@ -13,6 +13,7 @@ in
         enabled = false;
         startup_timeout_sec = 30;
       };
+      grok.enabled = false;
       opencode.disabled = true;
       antigravity.disabled = true;
     };

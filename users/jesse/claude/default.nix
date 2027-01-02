@@ -92,16 +92,7 @@ in
         allow = [ "Bash" ];
         ask = [ "Bash(git push:*)" ];
         # Deny rules hold even when permission prompts are bypassed.
-        deny = [
-          "Read(~/.ssh/**)"
-          "Read(~/.gnupg/**)"
-          "Read(**/.env)"
-          "Read(**/secrets/**)"
-          "Bash(git push --force:*)"
-          "Bash(git push -f:*)"
-          "Bash(git reset --hard:*)"
-          "Bash(rm -rf /:*)"
-        ];
+        deny = import ./denied-tools.nix;
       };
     };
   };

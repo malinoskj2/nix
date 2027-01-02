@@ -22,6 +22,8 @@ pub struct Args {
     antigravity: bool
     @cli.Command(help: "Run OpenCode with the arguments that follow")
     opencode: bool
+    @cli.Command(help: "Run Grok with the arguments that follow")
+    grok: bool
     @cli.Command(positional: true, value_name: "COMMAND", help: "What to run instead of an agent; the image's default is Claude")
     command: Vec<str>
 }
@@ -38,6 +40,7 @@ pub fn main() -> u8
 /// launcher's own help.
 fn split_arguments(args: [str]) -> (Vec<str>, Vec<str>) {
     if args.len() == 1 && args[0] == "help" { return (args.to_vec(), []) }
+    let agents: Vec<str> = ["--claude", "--codex", "--antigravity", "--opencode", "--grok"]
     let own: Vec<str> = []
     let rest: Vec<str> = []
     let handed_over = false
@@ -51,7 +54,7 @@ fn split_arguments(args: [str]) -> (Vec<str>, Vec<str>) {
         } else if arg.starts_with("-") {
             own.push(arg.clone())
             value_next = arg == "--steam-workspace"
-            handed_over = arg == "--claude" || arg == "--codex" || arg == "--antigravity" || arg == "--opencode"
+            handed_over = agents.contains(arg)
         } else {
             rest.push(arg.clone())
             handed_over = true

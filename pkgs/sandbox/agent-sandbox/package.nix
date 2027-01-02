@@ -22,6 +22,7 @@
   blood,
   blood-kit,
   btop,
+  bubblewrap,
   buildEnv,
   cacert,
   callPackage,
@@ -73,6 +74,7 @@
   gnused,
   gnutar,
   goose,
+  grok-build,
   gobject-introspection,
   grim,
   frame-interpolation,
@@ -99,6 +101,7 @@
   lib,
   liberation_ttf,
   libffi,
+  libnotify,
   libva-utils,
   linkFarm,
   lldb,
@@ -858,6 +861,7 @@ let
       frame-interpolation
       game-stream
       gflow-cli
+      grok-build
       h1-reports
       host-switch
       last30days
@@ -986,6 +990,23 @@ let
       }) chunks
     );
 
+  grokConfig =
+    let
+      toml = formats.toml { };
+      policy = import ./grok-policy.nix;
+    in
+    linkFarm "agent-sandbox-grok-config" {
+      "requirements.toml" = toml.generate "grok-requirements.toml" policy.requirements;
+      "managed_config.toml" = toml.generate "grok-managed-config.toml" (
+        policy.managed
+        // {
+          paths.extra_rule_dirs = [ "/etc/grok/rules" ];
+          mcp_servers = mcpClients.grok mcpServers;
+        }
+      );
+      "rules/agent-sandbox.md" = instructions;
+    };
+
   caBundle = "${cacert}/etc/ssl/certs/ca-bundle.crt";
 
   # Docker's own default profile, from the engine the host runs, with the additions that tools in
@@ -1035,6 +1056,7 @@ let
     ''
     + lib.optionalString full ''
       ln -s ${opencodeSystemConfig} etc/opencode/opencode.json
+      ln -s ${grokConfig} etc/grok
       ln -s ${./gitconfig} etc/gitconfig
       # REA's firmware and process tools take ps only from fixed system paths, never PATH.
       ln -s ${procps}/bin/ps bin/ps
@@ -1110,6 +1132,9 @@ let
         // packageManagerEnv
         // lib.optionalAttrs full {
           UNREAL_MCP_URL = unrealMcp.url;
+          # As CLAUDE_CODE_SANDBOXED does for Claude: until a folder is trusted, Grok leaves out its
+          # instructions and Orca's hooks.
+          GROK_FOLDER_TRUST = "0";
           # Chromium's sandbox can't start in the container; REA launches it for site analysis.
           REA_BROWSER_NO_SANDBOX = "true";
         }
@@ -1158,7 +1183,7 @@ let
     # The PATH an agent with an Orca hook bridge runs with: the curl shim leads,
     # so hook URLs route through the private relay socket.
     AGENT_SANDBOX_ORCA_PATH = "${orcaCurl}/bin:${env}/bin:/usr/bin";
-    # Claude and OpenCode read these from the image; Codex mounts them, and agy mounts split rule files below its 24 KB per-file cap.
+    # Claude, Grok and OpenCode read these from the image; Codex mounts them, and agy mounts split rule files below its 24 KB per-file cap.
     AGENT_SANDBOX_INSTRUCTIONS = "${instructions}";
     AGENT_SANDBOX_AGY_RULES = "${antigravitySandboxRules}";
     AGENT_SANDBOX_MOUNT_POINT = "${./mount-point.mjs}";
@@ -1249,15 +1274,30 @@ let
     name = "agent-sandbox-sync-credentials";
     runtimeInputs = [
       coreutils
+      diffutils
       jq
     ];
-    runtimeEnv.AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB = "${./claude-credentials.sh}";
+    runtimeEnv = {
+      AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB = "${./claude-credentials.sh}";
+      AGENT_SANDBOX_GROK_CREDENTIALS_LIB = "${./grok-credentials.sh}";
+    };
     text = builtins.readFile ./agent-sandbox-sync-credentials.sh;
   };
 
   renewClaudeLogin = writeShellScriptBin "claude-login-renew" ''
     exec ${lib.getExe nodejs} -- ${nodeTools}/lib/agent-sandbox/dist/claude-login-renew.js "$@"
   '';
+
+  renewGrokLogin = writeShellApplication {
+    name = "grok-login-renew";
+    runtimeInputs = [
+      coreutils
+      grok-build
+      jq
+      libnotify
+    ];
+    text = builtins.readFile ./grok-login-renew.sh;
+  };
 
   killAll = bloodTool {
     pname = "agent-sandbox-kill";
@@ -1317,6 +1357,7 @@ symlinkJoin {
     imageRef = "agent-sandbox:${image.imageTag}";
     inherit
       antigravitySandboxRules
+      grokConfig
       image
       instructions
       previewPorts
@@ -1349,6 +1390,7 @@ symlinkJoin {
         )
         ''
           cp ${./claude-credentials.sh} claude-credentials.sh
+          cp ${./grok-credentials.sh} grok-credentials.sh
           cp ${./agent-sandbox-sync-credentials.sh} agent-sandbox-sync-credentials.sh
           cp ${./mount-point.mjs} mount-point.mjs
           cp ${./steam-workspace.sh} steam-workspace.sh
@@ -1397,6 +1439,7 @@ symlinkJoin {
           RENEW = "${nodeTools}/lib/agent-sandbox/dist/claude-login-renew.js";
           SYNC = "${./agent-sandbox-sync-credentials.sh}";
           AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB = "${./claude-credentials.sh}";
+          AGENT_SANDBOX_GROK_CREDENTIALS_LIB = "${./grok-credentials.sh}";
         }
         ''
           openssl req -x509 -newkey rsa:2048 -nodes -days 2 -subj /CN=test \
@@ -1405,6 +1448,43 @@ symlinkJoin {
           export TEST_CA=$PWD/test.crt TEST_CERT=$PWD/test.crt TEST_KEY=$PWD/test.key
           cp ${./test-claude-login.mjs} test-claude-login.mjs
           node --test test-claude-login.mjs
+          touch $out
+        '';
+    grokLoginTests =
+      runCommand "agent-sandbox-grok-login-tests"
+        {
+          nativeBuildInputs = [
+            bashInteractive
+            coreutils
+            diffutils
+            grok-build
+            jq
+            nodejs
+            (writeShellScriptBin "notify-send" ''echo "$@" >>"$NOTICES"'')
+          ];
+          GROK = lib.getExe grok-build;
+          RENEW = "${./grok-login-renew.sh}";
+          SYNC = "${./agent-sandbox-sync-credentials.sh}";
+          AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB = "${./claude-credentials.sh}";
+          AGENT_SANDBOX_GROK_CREDENTIALS_LIB = "${./grok-credentials.sh}";
+        }
+        ''
+          cp ${./test-grok-login.mjs} test-grok-login.mjs
+          node --test test-grok-login.mjs
+          touch $out
+        '';
+    grokConfigTests =
+      runCommand "agent-sandbox-grok-config-tests"
+        {
+          nativeBuildInputs = [
+            bubblewrap
+            grok-build
+            jq
+          ];
+        }
+        ''
+          cp ${./test-grok-config.sh} test-grok-config.sh
+          bash -eu -o pipefail test-grok-config.sh ${grokConfig}
           touch $out
         '';
     nodeTests = nodeTools.tests.unit;
@@ -1503,6 +1583,7 @@ symlinkJoin {
         ''
           cp ${./agent-sandbox-sync-credentials.sh} agent-sandbox-sync-credentials.sh
           cp ${./claude-credentials.sh} claude-credentials.sh
+          cp ${./grok-credentials.sh} grok-credentials.sh
           cp ${./mount-point.mjs} mount-point.mjs
           cp ${./test-launcher-opencode.py} test-launcher-opencode.py
           cp ${codexSystemConfig} codex-system-config.toml
@@ -1537,6 +1618,7 @@ symlinkJoin {
           cp ${./agent-sandbox-sync-credentials.sh} agent-sandbox-sync-credentials.sh
           cp ${./agent-sandbox-preview-ports.sh} agent-sandbox-preview-ports.sh
           cp ${./claude-credentials.sh} claude-credentials.sh
+          cp ${./grok-credentials.sh} grok-credentials.sh
           cp ${./mount-point.mjs} mount-point.mjs
           cp ${codexSystemConfig} codex-system-config.toml
           cp ${./test-launcher-mounts.py} test-launcher-mounts.py
@@ -1591,9 +1673,12 @@ symlinkJoin {
     syncCredentials
     renewClaudeLogin
   ]
-  ++ lib.optional full unreal-sandbox.installer;
+  ++ lib.optionals full [
+    renewGrokLogin
+    unreal-sandbox.installer
+  ];
   meta = {
-    description = "Run Claude Code, Codex, Antigravity or OpenCode in a Docker sandbox with the GPU and a headless Wayland session";
+    description = "Run Claude Code, Codex, Antigravity, OpenCode or Grok in a Docker sandbox with the GPU and a headless Wayland session";
     mainProgram = "agent-sandbox";
     platforms = if full then [ "x86_64-linux" ] else lib.platforms.linux;
   };

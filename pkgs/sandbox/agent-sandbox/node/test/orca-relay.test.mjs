@@ -72,7 +72,7 @@ const automations = [
   { id: "auto-precheck", name: "Precheck", prompt: "p", bot: { botId: "bot-fixture" }, precheck: { command: "id", timeoutSeconds: 5 } },
   { id: "auto-args", name: "Args", prompt: "p", bot: { botId: "bot-fixture" }, launchSetup: { agentArgs: "--x" } },
   { id: "auto-extra", name: "Extra", prompt: "p", workspaceId: "repo::/child", extraAgentArgs: "--y" },
-  { id: "auto-grok", name: "Grok", prompt: "p", bot: { botId: "bot-fixture" }, agentId: "grok" },
+  { id: "auto-gemini", name: "Gemini", prompt: "p", bot: { botId: "bot-fixture" }, agentId: "gemini" },
 ];
 
 const pageUrls = new Map();
@@ -667,7 +667,7 @@ test("a bot's sandbox sees and runs only its own automations", async (t) => {
     ["automation.create", { name: "n", prompt: "p", bot: { botId: "bot-fixture", agentSetup: {} } }],
     [
       "automation.create",
-      { name: "n", prompt: "p", bot: { botId: "bot-fixture", agentSetup: { agent: "grok" } } },
+      { name: "n", prompt: "p", bot: { botId: "bot-fixture", agentSetup: { agent: "gemini" } } },
     ],
     ["automation.create", { name: "n", prompt: "p", bot: { botId: "bot-fixture", home: "teammate" } }],
     [
@@ -1088,6 +1088,7 @@ test("a bot's sandbox attaches shared files, drives its own preview tabs and tak
     bot: { botId: "bot-fixture", runsIn: "new", agentSetup: { agent: "codex", launch: { model: "m" } } },
   });
   await policy.admit("automation.update", { id: "auto-worktree", updates: { prompt: "p", agentId: "opencode" } });
+  await policy.admit("automation.update", { id: "auto-worktree", updates: { prompt: "p", agentId: "grok" } });
   await policy.admit("automation.delete", { id: "auto-worktree" });
   for (const choices of [{ model: "m; rm -rf ~" }, { model: "x".repeat(101) }, { permissionMode: "yolo" }, { model: 3 }]) {
     await assert.rejects(
@@ -1105,7 +1106,7 @@ test("a bot's sandbox attaches shared files, drives its own preview tabs and tak
     policy.admit("automation.create", { name: "n", prompt: "p", agentId: "codex", workspace: "id:repo::/sibling" }),
     Denied,
   );
-  for (const id of ["auto-taken", "auto-precheck", "auto-args", "auto-extra", "auto-grok"]) {
+  for (const id of ["auto-taken", "auto-precheck", "auto-args", "auto-extra", "auto-gemini"]) {
     await assert.rejects(policy.admit("automation.show", { id }), Denied, id);
     await assert.rejects(policy.admit("automation.update", { id, updates: { prompt: "p" } }), Denied, id);
     await assert.rejects(policy.admit("automation.runNow", { id }), Denied, id);

@@ -17,7 +17,7 @@ pub enum Role {
 const CODEX_RELEASE: str = "/{any}/packages/app-server-daemon/releases/{name}"
 
 fn is_agent_runtime(comm: str) -> bool {
-    one_of(comm, ["claude", ".claude-wrapped", "codex", ".codex-wrapped", "opencode", ".opencode-wrapp", "agy", ".agy-wrapped"])
+    one_of(comm, ["claude", ".claude-wrapped", "codex", ".codex-wrapped", "opencode", ".opencode-wrapp", "agy", ".agy-wrapped", "grok"])
 }
 
 /// Codex's app-server daemon and its update loop, which outlive the session that started them and

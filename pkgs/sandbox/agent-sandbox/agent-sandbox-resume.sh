@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 
 if [[ $# -lt 1 ]]; then
-  echo 'usage: agent-sandbox-resume <claude|codex|antigravity> [agent arguments...]' >&2
+  echo 'usage: agent-sandbox-resume <claude|codex|antigravity|grok> [agent arguments...]' >&2
   exit 2
 fi
 
@@ -25,6 +25,7 @@ started_in_sandbox() {
     claude) return 0 ;;
     codex) [[ -n $session ]] && compgen -G "$sandbox_home/.codex/sessions/*/*/*/rollout-*-$session.jsonl" >/dev/null ;;
     antigravity) [[ -n $session && $session != */* && -e $sandbox_home/.gemini/antigravity-cli/brain/$session ]] ;;
+    grok) [[ -n $session && $session != */* ]] && compgen -G "$sandbox_home/.grok/sessions/*/$session" >/dev/null ;;
     *) return 1 ;;
   esac
 }
@@ -61,7 +62,7 @@ elif ! started_in_sandbox || ! safe-git --top-of . >/dev/null 2>&1; then
   # Steam workspaces keep their sandbox transcripts in their own home.
   # shellcheck source=/dev/null
   source "$AGENT_SANDBOX_STEAM_WORKSPACE_LIB"
-  if [[ $agent == codex || $agent == antigravity ]] && workspace=$(approved_steam_workspace); then
+  if [[ $agent == codex || $agent == antigravity || $agent == grok ]] && workspace=$(approved_steam_workspace); then
     sandbox_home=$(steam_state_dir "$workspace")/home
   else
     run_on_host "$@"

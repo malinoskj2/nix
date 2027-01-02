@@ -1,12 +1,13 @@
 namespace clean
 
-const KEPT: [str; 21] = [
+const KEPT: [str; 22] = [
     ".claude.json",
     ".claude/.credentials.json",
     ".codex/auth.json",
     ".gemini/oauth_creds.json",
     ".gemini/antigravity-cli/antigravity-oauth-token",
     ".local/share/opencode/auth.json",
+    ".grok/auth.json",
     ".local/share/arxiv-mcp-server/papers/watched_topics.json",
     ".zcode/cli/config.json",
     ".ssh",

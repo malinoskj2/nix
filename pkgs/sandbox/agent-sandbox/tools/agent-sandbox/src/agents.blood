@@ -214,6 +214,13 @@ fn Launch.set_up_opencode(mut launch: Launch) needs { std.sys.Fs } fails { kit.F
     for name in ["AGENTS.md", "skills"] { launch.mount_read_only("$opencode/$name", "$opencode/$name") }
 }
 
+/// Its settings, MCP servers and sandbox instructions are in the image's /etc/grok. The sync that
+/// gives the sandbox Claude's login gives it Grok's too.
+fn Launch.set_up_grok(mut launch: Launch) needs { std.sys.Fs } {
+    let grok = "${launch.places.home}/.grok"
+    for name in ["AGENTS.md", "rules", "skills"] { launch.mount_read_only("$grok/$name", "$grok/$name") }
+}
+
 /// `value` without the member that `path` leads to.
 fn without(value: std.json.Value, path: [str]) -> std.json.Value {
     let .Object { keys, values } = value else { return value.clone() }

@@ -134,16 +134,18 @@ fn plan(args: Args) -> Launch
 
 priv fn chosen_agent(args: Args) -> str {
     if args.claude { "claude" } else if args.codex { "codex" } else if args.antigravity { "antigravity" }
-    else if args.opencode { "opencode" } else { "" }
+    else if args.opencode { "opencode" } else if args.grok { "grok" } else { "" }
 }
 
 priv fn refuse_unsupported(args: Args, agent: str, work: bool) fails { kit.Failed } {
-    if work && (agent == "antigravity" || agent == "opencode") {
+    let personal: Vec<str> = ["antigravity", "opencode", "grok"]
+    if work && personal.contains(agent) {
         fail kit.usage("this host's sandbox runs only Claude and Codex")
     }
     if work && args.steam_workspace.is_some() { fail kit.usage("this host's sandbox has no Steam support") }
     if !args.participation { return }
-    if agent.is_empty() || agent == "opencode" {
+    let voters: Vec<str> = ["claude", "codex", "antigravity"]
+    if !voters.contains(agent) {
         fail kit.usage("--participation supports only claude, codex and antigravity")
     }
     if args.display || args.steam_workspace.is_some() {

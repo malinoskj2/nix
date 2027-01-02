@@ -27,6 +27,7 @@ in
     ../common/optional/docker.nix
     ../common/optional/fonts.nix
     ../common/optional/gdrive.nix
+    ../common/optional/grok.nix
     ../common/optional/gvisor.nix
     ../common/optional/hyprland.nix
     ../common/optional/iets.nix

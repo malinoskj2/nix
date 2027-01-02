@@ -155,6 +155,7 @@ class LauncherMounts(unittest.TestCase):
             "AGENT_SANDBOX_MOUNT_POINT": str(HERE / "mount-point.mjs"),
             "AGENT_SANDBOX_STEAM_WORKSPACE_LIB": str(HERE / "steam-workspace.sh"),
             "AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB": str(HERE / "claude-credentials.sh"),
+            "AGENT_SANDBOX_GROK_CREDENTIALS_LIB": str(HERE / "grok-credentials.sh"),
             "AGENT_SANDBOX_SYNC_CREDENTIALS": str(self.sync_credentials),
             "AGENT_SANDBOX_ORCA_PATH": "/usr/bin",
             "AGENT_SANDBOX_ORCA_RELAY": str(bin_dir / "orca-relay"),
@@ -1439,7 +1440,12 @@ require('node:module').syncBuiltinESMExports()
 
     def test_work_variant_runs_only_claude_and_codex(self):
         work = {"AGENT_SANDBOX_VARIANT": "work"}
-        for args in (("--opencode",), ("--antigravity",), ("--steam-workspace", str(self.worktree), "--claude")):
+        for args in (
+            ("--opencode",),
+            ("--antigravity",),
+            ("--grok",),
+            ("--steam-workspace", str(self.worktree), "--claude"),
+        ):
             result = self.launch(*args, env=work)
             self.assertEqual(result.returncode, 2, args)
             self.assertFalse((self.log / "create").exists(), args)
@@ -2416,6 +2422,7 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
         isolated.mkdir()
         for args in (
             ("--participation", "--opencode"),
+            ("--participation", "--grok"),
             ("--participation", "--display", "--antigravity"),
             ("--participation", "--display", "--claude"),
         ):

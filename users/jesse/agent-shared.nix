@@ -150,7 +150,7 @@ in
 
   claudeRules = builtins.listToAttrs (map (rule: lib.nameValuePair rule.name rule.path) allRules);
 
-  antigravityRules = builtins.listToAttrs (
+  plainRules = builtins.listToAttrs (
     map (rule: lib.nameValuePair rule.name (stripFrontmatter (builtins.readFile rule.path))) allRules
   );
 

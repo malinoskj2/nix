@@ -10,7 +10,7 @@ const TOOL: str = "agent-sandbox-exec"
 pub struct Args {
     @cli.Command(help: "Bring up sway and the nested Hyprland at startup")
     display: bool
-    @cli.Command(positional: true, help: "claude, codex, antigravity (or agy) or opencode")
+    @cli.Command(positional: true, help: "claude, codex, antigravity (or agy), opencode or grok")
     agent: str
     @cli.Command(positional: true, value_name: "AGENT ARGUMENTS", help: "Passed to the agent unchanged")
     arguments: Vec<str>
@@ -30,9 +30,9 @@ fn launch(args: Args, rest: Vec<str>) -> u8
     sandbox.refuse_malformed_arguments()?
     // Orca names Antigravity's harness after the product; its command is agy.
     let agent = if args.agent == "agy" { "antigravity" } else { args.agent.clone() }
-    let agents: Vec<str> = ["claude", "codex", "antigravity", "opencode"]
+    let agents: Vec<str> = ["claude", "codex", "antigravity", "opencode", "grok"]
     if !agents.contains(agent) {
-        fail kit.usage("unsupported agent: $agent; use claude, codex, antigravity or opencode")
+        fail kit.usage("unsupported agent: $agent; use claude, codex, antigravity, opencode or grok")
     }
     let places = sandbox.places()?
     let bot = bot_home()?

@@ -2,6 +2,8 @@
 
 # shellcheck source=/dev/null
 source "$AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB"
+# shellcheck source=/dev/null
+source "$AGENT_SANDBOX_GROK_CREDENTIALS_LIB"
 
 data=${XDG_DATA_HOME:-$HOME/.local/share}/agent-sandbox
 
@@ -25,6 +27,8 @@ status=0
 for home in "${homes[@]}"; do
   [[ -z $stopping ]] || break
   [[ -d $home && ! -L $home ]] || continue
+  # A failure here only leaves Grok signed out in that sandbox, so it never stops another agent's launch.
+  (sync_grok_login "$HOME/.grok/auth.json" "$home" "$data/credential-staging") || true
   sync_claude_credentials "$HOME/.claude/.credentials.json" "$home" "$data/credential-staging" &
   child=$!
   if [[ -n $stopping ]]; then

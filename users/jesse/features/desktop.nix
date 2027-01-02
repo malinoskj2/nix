@@ -27,9 +27,14 @@ let
         opencode = lib.getExe config.programs.opencode.package;
         opencode2 = lib.getExe config.programs.opencode.package;
       }
-      # Keeps host bots' Antigravity chats off the sandbox override.
+      # Keeps host bots' Antigravity and Grok chats off the sandbox override.
       // lib.optionalAttrs (config.orca.agentResumeWrapper != null) {
         antigravity = lib.getExe pkgs.antigravity-cli;
+        # Orca doesn't trust a folder for Grok itself, which without it leaves out the bot's
+        # instructions and Orca's hooks.
+        grok = lib.getExe (
+          pkgs.writeShellScriptBin "grok" ''exec ${lib.getExe pkgs.unstable.grok-build} --trust "$@"''
+        );
       }
     );
     sandboxRepos = lib.optional (
@@ -77,6 +82,7 @@ let
           "antigravity"
           "claude"
           "codex"
+          "grok"
           "opencode"
         ] sandboxAgentCommand
         # Orca files OpenCode 2's sessions under its opencode2 agent, so resuming them needs the same command.
@@ -137,7 +143,7 @@ in
   options.orca.agentResumeWrapper = lib.mkOption {
     type = lib.types.nullOr lib.types.str;
     default = null;
-    description = "Command that Orca's automatic Claude, Codex and Antigravity resumes in local workspaces run through.";
+    description = "Command that Orca's automatic Claude, Codex, Antigravity and Grok resumes in local workspaces run through.";
   };
 
   options.orca.package = lib.mkOption {

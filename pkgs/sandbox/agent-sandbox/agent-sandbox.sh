@@ -44,7 +44,7 @@ while [[ $# -gt 0 ]]; do
       participation=1
       shift
       ;;
-    --claude | --codex | --antigravity | --opencode)
+    --claude | --codex | --antigravity | --opencode | --grok)
       agent=${1#--}
       if [[ -n $work && $agent != claude && $agent != codex ]]; then
         echo "agent-sandbox: this host's sandbox runs only Claude and Codex" >&2
@@ -597,6 +597,15 @@ configure_opencode() {
   done
 }
 
+# Its settings, MCP servers and sandbox instructions are in the image's /etc/grok. The sync that
+# gives the sandbox Claude's login gives it Grok's too.
+configure_grok() {
+  local name
+  for name in AGENTS.md rules skills; do
+    mount_readonly "$HOME/.grok/$name"
+  done
+}
+
 # Proton and the Steam Linux Runtimes a sandbox client installs before launching a game, which
 # the sandbox keeps its own copies of so that it never rewrites the host's.
 is_steam_tool() {
@@ -1001,7 +1010,7 @@ if [[ -n $steam ]]; then
   prepare_mount_point "$data" dir "steam-workspaces/${steam_state##*/}/tools"
   chmod 700 -- "$steam_state_root" "$steam_state"
 fi
-prepare_mount_point "$sandbox_home" dir .claude .codex .config/git .gemini/antigravity-cli .gemini/config
+prepare_mount_point "$sandbox_home" dir .claude .codex .config/git .gemini/antigravity-cli .gemini/config .grok
 # OpenCode ran from the shared home in private workspaces until every agent took their home, so the
 # first OpenCode launch there takes a copy of its sessions. Sandboxes write the shared home, so a
 # symlink in it is refused rather than followed, and SQLite opens the database read-only.
@@ -1129,13 +1138,14 @@ sandbox_mount_point "$media"
 configure_ssh
 write_accounts
 
-# Codex reads it directly; the Claude and Antigravity skill folders link into it.
+# Codex and Grok read it directly; the Claude and Antigravity skill folders link into it.
 mount_readonly "$HOME/.agents/skills"
 configure_claude
 configure_codex
 if [[ -z $work ]]; then
   configure_antigravity
   configure_opencode
+  configure_grok
   prepare_mount_point "$HOME" dir .local/share/Steam/steamapps/common
   sandbox_mount_point "$steam_common"
 fi
@@ -1590,6 +1600,7 @@ case $agent in
   codex) set -- codex --dangerously-bypass-approvals-and-sandbox "$@" ;;
   antigravity) set -- agy --dangerously-skip-permissions "$@" ;;
   opencode) set -- opencode "$@" ;;
+  grok) set -- grok --always-approve "$@" ;;
 esac
 
 # The identity's own preview ports, kept across restarts. A sandbox stopping for a restart

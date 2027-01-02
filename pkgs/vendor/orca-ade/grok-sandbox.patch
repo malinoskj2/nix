@@ -1,0 +1,100 @@
+diff --git a/src/main/native-chat/nix-bot-command-settings.ts b/src/main/native-chat/nix-bot-command-settings.ts
+index 293b0ce621b9c2bc9d1d5c037547b947bd85ac9b..f47633c26eab7700de2547b56f07dca3a028efa5 100644
+--- a/src/main/native-chat/nix-bot-command-settings.ts
++++ b/src/main/native-chat/nix-bot-command-settings.ts
+@@ -18,7 +18,7 @@ function nixBotHostCommand(
+ ): string | undefined {
+   if (
+     platform !== 'linux' ||
+-    !['codex', 'claude', 'opencode', 'opencode2', 'antigravity'].includes(agent) ||
++    !['codex', 'claude', 'opencode', 'opencode2', 'antigravity', 'grok'].includes(agent) ||
+     !location ||
+     location.workspaceKind !== 'folder' ||
+     !isNativeLocalLocation(location)
+diff --git a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
+index 22b854699ccc32bb5df85f0874a145deb8ef3393..fd921b70ef1ca3c05a502b20542784eaba8182f9 100644
+--- a/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
++++ b/src/main/runtime/agent-session/launch/nix-generated-host-bot-launch.test.ts
+@@ -51,7 +51,8 @@ it('generates the host launch entries for exactly Tohru and Chad', () => {
+       [
+         ...agents,
+         ...(bot.name === 'tohru' ? ['opencode', 'opencode2'] : []),
+-        ...(settings.agentCmdOverrides?.antigravity === undefined ? [] : ['antigravity'])
++        ...(settings.agentCmdOverrides?.antigravity === undefined ? [] : ['antigravity']),
++        ...(settings.agentCmdOverrides?.grok === undefined ? [] : ['grok'])
+       ].sort()
+     )
+   }
+@@ -272,3 +273,59 @@ it.each([
+     )
+   }
+ )
++
++it.each([
++  { workspaceId: 'folder:tohru-home', workspaceKind: 'folder', host: true },
++  { workspaceId: 'folder:chad-home', workspaceKind: 'folder', host: true },
++  { workspaceId: 'aion2-mitm', workspaceKind: 'git-worktree', host: false }
++] as const)(
++  'runs Grok in $workspaceId where its launch says',
++  async ({ workspaceId, workspaceKind, host }) => {
++    const spec = acpLaunchSpecFor('grok')
++    if (!spec) {
++      throw new Error('Grok launch spec missing')
++    }
++    const home = await mkdtemp(join(tmpdir(), 'orca-grok-host-bot-'))
++    onTestFinished(() => rm(home, { recursive: true, force: true }))
++    const sandbox = join(home, '.orca/nix/bin/orca-sandbox-launch')
++    const sandboxConfigured = settings.agentCmdOverrides?.grok !== undefined
++    if (sandboxConfigured) {
++      expect(settings.agentCmdOverrides?.grok).toBe(
++        '~/.orca/nix/bin/orca-sandbox-launch orca-sandbox grok'
++      )
++      await mkdir(join(home, '.orca/nix/bin'), { recursive: true })
++      await symlink(process.execPath, sandbox)
++    }
++    const sandboxed = !host && sandboxConfigured
++    const location = {
++      executionHostId: 'local' as const,
++      wslDistro: null,
++      workspaceId,
++      workspaceKind
++    }
++    const commandSettings = nixBotCommandSettings('grok', location, bots, settings)
++    const invocation = await resolveAcpLaunchInvocation(
++      spec,
++      { variable: 'GROK_HOME', path: join(home, '.grok') },
++      {
++        resolveEnvironment: async () => ({ HOME: home, PATH: '/bin', ORCA_SANDBOX_LAUNCH: '1' }),
++        resolveLaunchEnv: (agent) => nixBotLaunchEnvironment(agent, location, bots, settings),
++        resolveCommandSettings: () => commandSettings,
++        resolveCommand: (command) => (command.startsWith('/') ? command : '/host/grok'),
++        sandboxChat: { marked: sandboxed },
++        chat: 'chat-1',
++        dataDirectory: home
++      }
++    )
++    expect(invocation.env.ORCA_SANDBOX_LAUNCH).toBe(sandboxed ? '1' : '0')
++    expect(invocation.command).toBe(
++      sandboxed
++        ? sandbox
++        : host && sandboxConfigured
++          ? nixHostBotCommands[bots[0].id].grok
++          : '/host/grok'
++    )
++    expect(invocation.prefixArgs).toEqual(sandboxed ? ['orca-sandbox', 'grok'] : [])
++    expect(invocation.env.GROK_HOME).toBe(join(home, '.grok'))
++  }
++)
+diff --git a/src/renderer/src/components/terminal-pane/pty-connection/startup/cold-restore-resume-startup.ts b/src/renderer/src/components/terminal-pane/pty-connection/startup/cold-restore-resume-startup.ts
+index 3d982659a935aadd55a706e1db471b8d140d7e7b..6868dee22f522dd2a32205e48a5882c17f37b86c 100644
+--- a/src/renderer/src/components/terminal-pane/pty-connection/startup/cold-restore-resume-startup.ts
++++ b/src/renderer/src/components/terminal-pane/pty-connection/startup/cold-restore-resume-startup.ts
+@@ -195,7 +195,7 @@ export function bindBuildColdRestoreAgentResumeStartup(
+   }
+ }
+ 
+-const WRAPPED_RESUME_AGENTS: ReadonlySet<TuiAgent> = new Set(['claude', 'codex', 'muse', 'antigravity'])
++const WRAPPED_RESUME_AGENTS: ReadonlySet<TuiAgent> = new Set(['claude', 'codex', 'muse', 'antigravity', 'grok'])
+ 
+ /** Local resumes of these agents run through the declared wrapper as `<wrapper> <agent> <args>`; a
+  *  command that is already wrapped, or doesn't start with the agent's own binary, is left as it is. */

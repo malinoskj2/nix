@@ -1,12 +1,13 @@
 { pkgs, ... }:
 {
   # jesse's own machine (home) only, never the work Mac's VM: the Discord bridge and
-  # sentiment shield, Antigravity and Unreal MCP, 3D, research, reverse-engineering
+  # sentiment shield, Antigravity, Grok and Unreal MCP, 3D, research, reverse-engineering
   # and Soulseek tools.
   imports = [
     ../antigravity
     ../arrpc
     ../discord-sentiment-shield
+    ../grok
     ../sculta-engines.nix
     ../soulseek-rs.nix
     ./nixos-mcp.nix
