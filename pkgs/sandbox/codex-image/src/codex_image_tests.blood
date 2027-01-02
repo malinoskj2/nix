@@ -1,0 +1,74 @@
+namespace images
+
+priv fn json(text: str) -> std.json.Value { std.json.Value.parse(text) ?? .Null }
+
+/// The frame a server sends for `payload`: unmasked, so nothing has to be undone.
+priv fn from_server(payload: str) -> std.bytes.Bytes {
+    let frame = encode_frame(.Text, std.bytes.of_str(payload).view_of(), [0, 0, 0, 0])
+    let sizes: u64 = if payload.len < 126 { 0 } else if payload.len < 65_536 { 2 } else { 8 }
+    let plain = std.bytes.Bytes.new()
+    plain.push_byte(frame.view_of()[0])
+    plain.push_byte(frame.view_of()[1] & 0x7f)
+    plain.push_bytes(frame.view_range(2, 2 + sizes))
+    plain.push_bytes(frame.view_range(6 + sizes, frame.len()))
+    plain
+}
+
+test "a masked frame has the bytes of RFC 6455's example" {
+    let frame = encode_frame(.Text, std.bytes.of_str("Hello").view_of(), [0x37, 0xfa, 0x21, 0x3d])
+    assert frame.view_of().to_vec() == [0x81, 0x85, 0x37, 0xfa, 0x21, 0x3d, 0x7f, 0x9f, 0x4d, 0x51, 0x58]
+}
+
+test "a frame of every length form arrives whole, and only once it is complete" {
+    for length in [0u64, 125, 126, 65_535, 65_536, 200_000] {
+        let text = "x".repeat(length)
+        let sent = from_server(text)
+        let received = std.bytes.Bytes.new()
+        received.push_bytes(sent.view_range(0, sent.len() - 1))
+        assert take_frame(mut received).is_none()
+        received.push_bytes(sent.view_range(sent.len() - 1, sent.len()))
+        received.push_bytes(sent.view_of())
+        assert take_frame(mut received) is .Some(frame) && frame.last && frame.payload.len() == length
+        assert received.len() == sent.len()
+    }
+}
+
+test "a close frame's code is read" {
+    assert close_code([3, 233]) == "1001"
+    assert close_code([]) == "no code"
+}
+
+test "a turn collects its own images and ends when it completes" {
+    provide { std.sys.Stdio.Capture } {
+        let turn = Turn { thread: "T1" }
+        for event in [
+            r#"{"method":"item/completed","params":{"threadId":"T1","item":{"type":"imageGeneration","savedPath":"/g/a.png"}}}"#,
+            r#"{"method":"item/completed","params":{"item":{"type":"imageGeneration","failure":{"why":"busy"}}}}"#,
+            r#"{"method":"item/completed","params":{"threadId":"T1","item":{"type":"agentMessage","text":"done"}}}"#,
+        ] { assert !turn.take(json(event))? }
+        assert turn.take(json(r#"{"method":"turn/completed","params":{"threadId":"T1","turn":{"status":"completed"}}}"#))?
+        assert turn.paths == ["/g/a.png"] && turn.reply == "done"
+        assert std.sys.Stdio.Capture.stderr_text()? == "codex-image: generation failed: {\"why\":\"busy\"}\n"
+        assert !turn.concerns(json(r#"{"params":{"threadId":"T2"}}"#))
+    }
+}
+
+test "a failed turn says why" {
+    provide { std.sys.Stdio.Capture } {
+        let turn = Turn { thread: "T1" }
+        let ended = try turn.take(json(r#"{"method":"turn/completed","params":{"turn":{"status":"failed","error":{"message":"quota"}}}}"#))
+        assert ended is .Err(failure) && failure.message == "turn failed: {\"message\":\"quota\"}"
+    }
+}
+
+test "only requests from the server are refused" {
+    assert refusal_of(json(r#"{"id":"s","method":"item/ask"}"#)) is .Some(text) && text.contains("\"id\":\"s\"")
+    assert refusal_of(json(r#"{"id":1,"result":{}}"#)).is_none()
+    assert refusal_of(json(r#"{"method":"item/started"}"#)).is_none()
+}
+
+test "a copied image keeps its extension" {
+    assert extension("a/b.c/pic.tar.png") == ".png"
+    assert extension("a.b/pic") == ""
+    assert extension(".hidden") == ""
+}

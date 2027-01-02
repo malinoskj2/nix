@@ -468,6 +468,7 @@
                   node ${../users/jesse/check-agent-instructions.ts} "$MANIFEST"
                   touch "$out"
                 '';
+            codex-image = self'.packages.codex-image.tests.unit;
             council = self'.packages.council.tests.unit;
             qwen-prompt = self'.packages.qwen-prompt.tests.launchers;
             basalt-pack-identity = self'.packages.basalt.tests.packIdentity;

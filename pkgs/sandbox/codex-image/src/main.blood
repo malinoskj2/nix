@@ -1,0 +1,102 @@
+namespace images
+
+const TOOL: str = "codex-image"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Generate or edit images through the Codex app-server that every agent sandbox shares.\n\nPrints the absolute path of each generated image, one per line. One takes about a minute.",
+    after_help: "The description completes \"Use $$imagegen to generate ...\". For an edit, attach the image and say what to change and what to keep.\n\nExamples:\n  codex-image 'a watercolour fox in snow, square'\n  codex-image -i fox.png,palette.png 'the fox in fox.png with the colours of palette.png'",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "DESCRIPTION", help: "What to generate, as one argument")
+    description: str
+    @cli.Command(short: "i", value_name: "FILES", help: "Images to attach, separated by commas; may be repeated")
+    image: Vec<str>
+    @cli.Command(short: "m", value_name: "MODEL", default: "gpt-6.3-astra", help: "The Codex model that drives the generator")
+    model: str
+    @cli.Command(value_name: "LEVEL", default: "medium", help: "The model's reasoning effort")
+    effort: str
+    @cli.Command(value_name: "SECONDS", default: "570", help: "Give up after this many seconds")
+    timeout: u64
+}
+
+pub fn main() -> u8
+    needs {
+        std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Unix,
+    }
+{
+    kit.run<Args>(TOOL) { args => try generate(args) }
+}
+
+fn generate(args: Args)
+    needs {
+        std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio, std.sys.Unix,
+    }
+    fails { kit.Failed }
+{
+    if args.timeout == 0 { fail kit.usage("--timeout must be at least 1 second") }
+    let socket = server_socket()?
+    let work = work_folder()?
+    let made = try {
+        let input = input_for(args, work)?
+        let connection = Connection.open(socket, args.timeout)?
+        let made = try converse(mut connection, args, work, input)
+        connection.close()
+        made?
+    }
+    std.sys.Fs.remove_tree(work) ?? ()
+    for path in made? { kit.print("$path\n")? }
+}
+
+/// Codex listens on a socket in its own /tmp and leaves a link at the address it was told. That
+/// folder is mounted here under another name, so only the last part of the link's target counts.
+fn server_socket() -> str needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let folder = std.sys.Env.var("AGENT_SANDBOX_CODEX_SOCKET_DIR") ?? "/run/agent-sandbox-codex"
+    let link = "$folder/app-server.sock"
+    if (try std.sys.Fs.read_link(link)) is .Ok(target) {
+        let socket = "$folder/${base_name(target)}"
+        if (try std.sys.Fs.stat(socket)) is .Ok(stat) && stat.kind == .Other { return socket }
+    }
+    fail kit.failed("the shared Codex app-server isn't running ($link has no socket); report it, and don't generate the image another way")
+}
+
+/// A folder for this run in the home that the server's container shares.
+fn work_folder() -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { kit.Failed } {
+    let scratch = "${std.sys.home_dir() ?? ""}/.cache/codex-image"
+    try {
+        std.sys.Fs.make_dir_all(scratch)?
+        let work = "$scratch/run-${std.Uuid.v4()?}"
+        std.sys.Fs.create_dir_mode(work, 0o700)?
+        work
+    } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot make a folder in $scratch: ${kind.message()}"),
+        std.os.Errno { .. } => fail kit.failed("the system gave no random number"),
+    }
+}
+
+/// The turn's input: the request, and a copy of each attached image where the server can read it.
+fn input_for(args: Args, work: str) -> Vec<Input> needs { std.sys.Fs } fails { kit.Failed } {
+    let input: Vec<Input> = [.Text { text: request_for(args.description) }]
+    for list in args.image {
+        for image in list.split(",") {
+            if image == "" { continue }
+            let copy = "$work/input-${input.len() - 1}${extension(image)}"
+            std.sys.Fs.copy_file_with(image, copy, .{}) catch {
+                std.sys.IoError { kind, .. } => fail kit.failed("cannot read the image $image: ${kind.message()}"),
+            }
+            input.push(.Image { path: copy })
+        }
+    }
+    input
+}
+
+fn base_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}
+
+fn extension(path: str) -> str {
+    let name = base_name(path)
+    let dot = std.text.rfind(name, ".") ?? 0
+    if dot == 0 { "" } else { name[dot..name.len].clone() }
+}

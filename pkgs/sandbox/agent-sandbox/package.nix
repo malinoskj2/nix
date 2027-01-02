@@ -109,6 +109,7 @@
   media-gallery,
   media-transcribe,
   qwen-prompt,
+  codex-image,
   council,
   mediainfo,
   mold,
@@ -637,10 +638,6 @@ let
     mkdir -p $out/bin
     $CC -static -O2 -Wall -Wextra -Werror ${./sandbox-steam-game.c} -o $out/bin/sandbox-steam-game
   '';
-  codexImage = writeShellScriptBin "codex-image" ''
-    exec ${lib.getExe nodejs} ${./codex-image.mjs} "$@"
-  '';
-
   codexServerEntrypoint = writeShellApplication {
     name = "agent-sandbox-codex-server-entrypoint";
     runtimeInputs = [
@@ -717,7 +714,7 @@ let
       claude
       clippy
       codex'
-      codexImage
+      codex-image
       coreutils
       curl
       dbus

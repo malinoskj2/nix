@@ -1,0 +1,6 @@
+Package {
+    name: "codex-image"
+    entry: "images.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+}

@@ -138,6 +138,7 @@
         };
         exportedPackages = [
           "colab-cli"
+          "codex-image"
           "council"
           "agent-sandbox"
           "arxiv-mcp-server"
