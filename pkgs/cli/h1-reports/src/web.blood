@@ -1,0 +1,116 @@
+namespace h1
+
+const USER_AGENT: str = "h1-reports/0.1 (+public disclosed report exporter)"
+const ATTEMPTS: u64 = 6
+const MAX_WAIT_MS: u64 = 60_000
+const MAX_TOLD_WAIT_MS: u64 = 300_000
+
+pub struct Ask { pub url: str, pub body: Option<str> = .None }
+
+/// The JSON at an address. Busy and broken answers are asked again, up to six times in all, and
+/// `chatty` says so on standard error.
+pub fn fetch_json(ask: Ask, chatty: bool) -> std.json.Value
+    needs { kit.Http, std.sys.Clock, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let attempt = 1
+    loop {
+        let wait = backoff(attempt)
+        let problem = match try kit.Http.send(request_for(ask)) {
+            .Ok(response) => {
+                if response.status >= 200 && response.status < 300 {
+                    if (try std.json.Value.parse_bytes(response.body)) is .Ok(value) { return value }
+                    "invalid JSON from ${ask.url}"
+                } else {
+                    let said = "HTTP ${response.status} for ${ask.url}"
+                    if response.status != 429 && response.status < 500 { fail kit.failed(said) }
+                    let told = told_wait(response.header("retry-after") ?? "", std.time.wall_ns())
+                    wait = std.num.min(std.num.max(wait, told), MAX_TOLD_WAIT_MS)
+                    said
+                }
+            },
+            .Err(.TimedOut) => "no answer within 30 s from ${ask.url}",
+            .Err(.Broken(reason)) => reason,
+        }
+        if attempt == ATTEMPTS { fail kit.failed(problem) }
+        if chatty { std.sys.Stdio.eprintln("retrying ${ask.url} in ${wait}ms (attempt $attempt/$ATTEMPTS): $problem") }
+        std.time.sleep(std.time.millis(wait.to_i64()))
+        attempt += 1
+    }
+}
+
+priv fn request_for(ask: Ask) -> kit.Request {
+    let headers: Vec<kit.Header> = [
+        .{ name: "Accept", value: "application/json" },
+        .{ name: "User-Agent", value: USER_AGENT },
+    ]
+    if ask.body.is_some() { headers.push(.{ name: "Content-Type", value: "application/json" }) }
+    kit.Request {
+        url: ask.url.clone(),
+        method: if ask.body.is_some() { "POST" } else { "GET" },
+        headers,
+        body: ask.body.clone(),
+        follow: true,
+    }
+}
+
+/// Doubles from a second and varies by half, so parallel fetches don't retry together.
+fn backoff(attempt: u64) -> u64 needs { std.sys.Clock } {
+    let whole = std.num.min(MAX_WAIT_MS, 1000 << (attempt - 1))
+    let chance = std.rand.seeded(std.time.wall_ns().to_u64())
+    whole / 2 + chance.below(whole / 2 + 1)
+}
+
+/// The wait a `Retry-After` header asks for, in milliseconds.
+pub fn told_wait(header: str, now_ns: i64) -> u64 {
+    let given: Option<u64> = try std.text.parse_u64(header)
+    if given is .Some(seconds) { return std.num.min(seconds, 86_400) * 1000 }
+    let words = header.split_whitespace()
+    if words.len() != 6 { return 0 }
+    let months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"]
+    for i in 0..12 {
+        if months[i] != words[2] { continue }
+        let month = if i < 9 { "0${i + 1}" } else { "${i + 1}" }
+        let .Ok(at) = try std.time.parse_rfc3339("${words[3]}-$month-${words[1]}T${words[4]}Z") else { return 0 }
+        return if at.ns > now_ns { ((at.ns - now_ns) / 1_000_000).to_u64() } else { 0 }
+    }
+    0
+}
+
+/// Runs a GraphQL query and answers its `data`. HackerOne reports some rate limits as an error in
+/// an HTTP 200.
+pub fn graphql(query: str, variables: std.json.Value, chatty: bool) -> std.json.Value
+    needs { kit.Http, std.sys.Clock, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let question = std.json.object()
+    question.push("query", words(query))
+    question.push("variables", variables)
+    let body = std.json.ObjectBuilder.finish(move question).encode()
+    let attempt = 1
+    loop {
+        let answer = fetch_json(.{ url: "$SITE/graphql", body: .Some(body.clone()) }, chatty)?
+        let errors = [text(error, "message") for error in items(answer, "errors")]
+        if errors.is_empty() {
+            let data = at(answer, "data")
+            if data.is_null() { fail kit.failed("GraphQL response had no data") }
+            return data
+        }
+        let message = std.text.join(errors, "; ")
+        if attempt == ATTEMPTS || !is_rate_limit(message) { fail kit.failed("GraphQL error: $message") }
+        let wait = backoff(attempt)
+        if chatty {
+            std.sys.Stdio.eprintln("GraphQL rate limited, retrying in ${wait}ms (attempt $attempt/$ATTEMPTS): $message")
+        }
+        std.time.sleep(std.time.millis(wait.to_i64()))
+        attempt += 1
+    }
+}
+
+priv fn is_rate_limit(message: str) -> bool {
+    let lower = std.text.ascii_lower_str(message)
+    for phrase in ["ratelimit", "rate limit", "rate-limit", "rate_limit", "too many requests", "throttl"] {
+        if lower.contains(phrase) { return true }
+    }
+    false
+}

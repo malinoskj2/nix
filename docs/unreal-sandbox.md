@@ -36,12 +36,14 @@ Inspect the `.uproject` change before committing it.
 The engine is extracted into `~/.local/share/unreal-engine/<archive-name>` and
 selected by the `current` symlink. The host shares that directory with every
 sandbox. Installation requires space for both the downloaded ZIP and extracted
-engine; it refuses to replace an existing installation directory. An extraction
-failure leaves the directory for inspection. Alternatively, set `UE_ROOT` inside
-the sandbox to an extracted Linux build in `~/projects` or another shared path.
+engine; it refuses to replace an existing installation directory. It extracts into
+a staging directory and renames it once the engine is complete, so a failed install
+leaves nothing behind. Alternatively, set `UE_ROOT` inside the sandbox to an
+extracted Linux build in `~/projects` or another shared path.
 Source checkouts must already have a compiled editor and the required plugins.
 
 The wrapper uses the sandbox display through Xwayland and the NVIDIA Vulkan ICD.
+When `DISPLAY` is unset it picks the Xwayland that belongs to the sandbox's sway.
 It keeps Derived Data Cache and temporary files in `~/.cache/unreal-engine` rather
 than the 4G `/tmp` tmpfs. Cache persists in the sandbox home. Build scripts and
 bundled compiler/.NET binaries use the sandbox's `nix-ld` loader and runtime
@@ -128,7 +130,7 @@ discovery. Issue calls serially, as required by Unreal's game-thread execution.
 A visible configuration entry or successful protocol fixture test is insufficient
 evidence that the real editor works.
 
-Epic recommends 32G RAM. The sandbox slice shares a 64G limit across all
+Epic recommends 32G RAM. The sandbox slice shares an 88G limit across all
 containers. Run one editor/heavy build at a time; full source-engine compilation
 requires a separately sized environment. Keep reusable engine/cache files and
 report their disk footprint. Store captures in the current repository root's
@@ -137,8 +139,8 @@ globally Git-ignored `.tmp/` directory and provide their absolute host paths.
 ## Validation status
 
 The runtime tools, project/config preservation and HTTP MCP client are testable
-without Epic credentials. The flake's `unreal-sandbox` check exercises those with
-a local MCP protocol fixture. Actual editor rendering, shader compilation,
+without Epic credentials. The flake's `unreal-sandbox-engine` check exercises those
+with a stand-in engine and a local MCP protocol fixture. Actual editor rendering, shader compilation,
 C++ compilation, packaging and native toolsets still require an Epic Linux
 engine build and must be verified with the commands above.
 

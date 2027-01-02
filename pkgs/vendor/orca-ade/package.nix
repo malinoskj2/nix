@@ -6,13 +6,10 @@
   dpkg,
   runCommand,
   bubblewrap,
-  coreutils,
   e2fsprogs,
-  findutils,
-  socat,
-  util-linux,
   writeShellApplication,
   makeDesktopItem,
+  orca-host-git,
   copyDesktopItems,
   autoPatchelfHook,
   makeBinaryWrapper,
@@ -171,67 +168,13 @@ let
     rev = "f0ac386a8f013ef89927dd42b9ad4ab6c8c05324";
     hash = "sha256-06QILPJFKilluXh8EaBXDtVRUyHirikBJLe7JRjZuZM=";
   };
-  hostGitHooks = writeShellApplication {
-    name = "pre-push";
-    text = builtins.readFile ./host-git-pre-push.sh;
-  };
-  # Repository hooks are switched off per event, which Git 2.56 added, and the jail binds by
-  # descriptor, which bubblewrap 0.9 added.
-  hostGitRefGuard = writeShellApplication {
-    name = "orca-host-git-ref-guard";
-    runtimeInputs = [ coreutils ];
-    text = builtins.readFile ./host-git-ref-guard.sh;
-  };
-  hostGitSsh = writeShellApplication {
-    name = "orca-host-git-ssh";
-    runtimeInputs = [
-      coreutils
-      socat
-    ];
-    text = builtins.readFile ./host-git-ssh.sh;
-  };
-  hostGit =
-    assert lib.versionAtLeast unstable.git.version "2.56";
-    assert lib.versionAtLeast bubblewrap.version "0.9";
-    writeShellApplication {
-      name = "git";
-      text =
-        builtins.replaceStrings
-          [
-            "@git@"
-            "@bwrap@"
-            "@prepush@"
-            "@mount@"
-            "@setpriv@"
-            "@unshare@"
-            "@refguard@"
-            "@socat@"
-            "@ssh@"
-            "@coreutils@"
-            "@xargs@"
-          ]
-          [
-            (lib.getExe unstable.git)
-            (lib.getExe bubblewrap)
-            "${hostGitHooks}/bin"
-            "${lib.getBin util-linux}/bin/mount"
-            "${lib.getBin util-linux}/bin/setpriv"
-            "${lib.getBin util-linux}/bin/unshare"
-            (lib.getExe hostGitRefGuard)
-            (lib.getExe socat)
-            (lib.getExe hostGitSsh)
-            "${coreutils}/bin"
-            "${findutils}/bin/xargs"
-          ]
-          (builtins.readFile ./host-git.sh);
-    };
   hostTool = writeShellApplication {
     name = "orca-host-tool";
     text = builtins.readFile ./host-tool.sh;
   };
   hostGitPath = runCommand "orca-host-git" { } ''
     mkdir $out
-    ln -s ${lib.getExe hostGit} $out/git
+    ln -s ${lib.getExe orca-host-git} $out/git
     ln -s ${lib.getExe hostTool} $out/gh
     ln -s ${lib.getExe hostTool} $out/glab
   '';

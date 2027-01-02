@@ -1,0 +1,76 @@
+namespace answers
+
+const HIDDEN: str = "<redacted>"
+
+const COOKIES: [str; 7] = ["token_v2", "loid", "csrf_token", "session_tracker", "reddit_session", "edgebucket", "csv"]
+
+/// Part of a text to hide: what stands before `from` stays.
+@derive(Copy)
+priv struct Secret { from: u64, end: u64 }
+
+/// `text` without the known `secrets` and without anything that looks like a token or cookie.
+pub fn redact(text: str, secrets: [str]) -> str {
+    let longest_first = [secret.clone() for secret in secrets]
+    longest_first.sort_by_key() { secret => std.u64.MAX - secret.len }
+    let out = text.clone()
+    for secret in longest_first { out = out.replace(secret, HIDDEN) }
+    hide(hide(hide(out, jwt_at), bearer_at), cookie_at)
+}
+
+priv fn hide(text: str, secret_at: (str, u64) -> Option<Secret>) -> str {
+    let out = ""
+    let at = 0
+    while at < text.len {
+        if secret_at(text, at) is .Some(secret) {
+            out.push("${text[at..secret.from]}$HIDDEN")
+            at = secret.end
+        } else {
+            let next = at + std.text.scalar_len(text.byte(at))
+            out.push(text[at..next])
+            at = next
+        }
+    }
+    out
+}
+
+priv fn jwt_at(text: str, at: u64) -> Option<Secret> {
+    if !text.matches_at(at, "eyJ") { return .None }
+    let head = token_end(text, at + 3)
+    if head < at + 11 || !text.matches_at(head, ".") { return .None }
+    let body = token_end(text, head + 1)
+    if body < head + 9 || !text.matches_at(body, ".") { return .None }
+    .Some(.{ from: at, end: token_end(text, body + 1) })
+}
+
+priv fn token_end(text: str, from: u64) -> u64 { std.text.skip_bytes(text, from) { b => is_word(b) || b == '-' } }
+
+priv fn bearer_at(text: str, at: u64) -> Option<Secret> {
+    if at + 6 > text.len || !text.is_char_boundary(at + 6) || !starts_word(text, at) { return .None }
+    if !std.text.eq_ignore_ascii_case(text[at..at + 6], "bearer") { return .None }
+    let from = run_end(text, at + 6) { char => is_space(char) }
+    let end = run_end(text, from) { char => !is_space(char) }
+    if from == at + 6 || end == from { return .None }
+    .Some(.{ from, end })
+}
+
+priv fn cookie_at(text: str, at: u64) -> Option<Secret> {
+    if !starts_word(text, at) { return .None }
+    for name in COOKIES {
+        if !text.matches_at(at, name) || !text.matches_at(at + name.len, "=") { continue }
+        let from = at + name.len + 1
+        let end = run_end(text, from) { char => char != ';' && !is_space(char) }
+        if end > from { return .Some(.{ from, end }) }
+    }
+    .None
+}
+
+/// Where the characters from `from` on stop passing `is_part`.
+priv fn run_end(text: str, from: u64, is_part: std.text.Char -> bool) -> u64 {
+    let at = from
+    while at < text.len && is_part(text.decode_char(at).c) { at += std.text.scalar_len(text.byte(at)) }
+    at
+}
+
+priv fn starts_word(text: str, at: u64) -> bool { at == 0 || !is_word(text.byte(at - 1)) }
+
+pub fn is_word(byte: u8) -> bool { std.text.is_ascii_alnum(byte) || byte == '_' }

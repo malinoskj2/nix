@@ -1,5 +1,7 @@
 {
   lib,
+  blood-kit,
+  broker-client,
   esbuild,
   openssl,
   nodejs-slim,
@@ -32,10 +34,10 @@ let
         ];
       }
       ''
-        esbuild ${sources false}/{broker,client}.ts --bundle --platform=node --format=esm --target=node24 \
+        esbuild ${sources false}/broker.ts --bundle --platform=node --format=esm --target=node24 \
           --out-extension:.js=.mjs --outdir="$out"
         cc -shared -fPIC -I ${lib.getDev nodejs-slim}/include/node \
-          ${../agent-github/push/unix-socket.c} -o "$out/unix-socket.node"
+          ${./unix-socket.c} -o "$out/unix-socket.node"
       '';
 
   server = writeShellApplication {
@@ -46,12 +48,11 @@ let
     '';
   };
 
-  client = writeShellApplication {
-    name = "fal";
-    text = ''
-      ${unsetNode}
-      exec ${lib.getExe nodejs-slim} ${programs}/client.mjs "$@"
-    '';
+  client = blood-kit.buildTool {
+    pname = "fal";
+    directory = ./.;
+    description = "Run fal.ai models through the host's fal broker";
+    libraries = [ broker-client ];
   };
 in
 symlinkJoin {
@@ -62,6 +63,7 @@ symlinkJoin {
   ];
   passthru = {
     inherit client;
+    tests.unit = client.tests.unit;
     tests.fal =
       runCommand "agent-fal-tests"
         {

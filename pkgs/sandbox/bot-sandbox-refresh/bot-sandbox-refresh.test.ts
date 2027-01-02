@@ -9,14 +9,16 @@ import { test, type TestContext } from "node:test";
 import { promisify } from "node:util";
 
 const run = promisify(execFile);
-const script = join(import.meta.dirname, "bot-sandbox-refresh.sh");
+const program = process.env["BOT_SANDBOX_REFRESH"];
+assert.ok(program, "BOT_SANDBOX_REFRESH must name the program to test");
 const previewPortsScript = join(import.meta.dirname, "../agent-sandbox/agent-sandbox-preview-ports.sh");
 const entrypointScript = join(import.meta.dirname, "../agent-sandbox/entrypoint.sh");
 
 const stubs = {
   docker: `#!/bin/sh
 case "$1" in
-  ps) printf 'agent-sandbox-sandbox-bot-elma-h1-2 old\\nagent-sandbox-sandbox-bot-ghost-h1-2 old\\n' ;;
+  ps) [ ! -f "$FIXTURE/ps-fails" ] || { echo 'Cannot connect to the Docker daemon' >&2; exit 1; }
+    printf 'agent-sandbox-sandbox-bot-elma-h1-2 old\\nagent-sandbox-sandbox-bot-ghost-h1-2 old\\n' ;;
   inspect) [ -f "$FIXTURE/top/$4" ] && echo 100 ;;
   top) [ -f "$FIXTURE/top/$2" ] && { echo 'PID PPID COMMAND COMMAND'; cat "$FIXTURE/top/$2"; [ ! -f "$FIXTURE/top-fails" ]; } ;;
   stop) shift; echo "$@" >>"$LOG/stops" ;;
@@ -24,12 +26,13 @@ esac
 `,
   orca: `#!/bin/sh
 case "$1 $2" in
-  "worktree ps") printf '{"result":{"worktrees":[{"path":"%s/elma","status":"idle","agents":[]},{"path":"%s/ghost","status":"idle","agents":[]}]}}' "$BOTS" "$BOTS" ;;
-  "bot list") echo '{"result":{"bots":[{"name":"Elma"},{"name":"Kanna"}]}}' ;;
+  "worktree ps") printf '{"ok":true,"result":{"worktrees":[{"path":"%s/elma","status":"idle","agents":[]},{"path":"%s/ghost","status":"idle","agents":[]}]}}' "$BOTS" "$BOTS" ;;
+  "bot list") echo '{"ok":true,"result":{"bots":[{"name":"Elma"},{"name":"Kanna"}]}}' ;;
   "orchestration worker-list") if [ -f "$FIXTURE/workers.json" ]; then cat "$FIXTURE/workers.json"; else echo '{"ok":true,"result":{"workers":[]}}'; fi ;;
   "orchestration send")
-    if [ -f "$FIXTURE/send-fails" ]; then printf 'error: bot_ask_waiting: Kanna is waiting on your answer,\\nso nothing was sent.\\n' >&2; exit 1; fi
-    shift 2; printf '%s\\n' "$@" >"$LOG/send" ;;
+    if [ -f "$FIXTURE/send-fails" ]; then echo '{"ok":false,"error":{"code":"bot_ask_waiting","message":"Kanna is waiting on your answer,\\nso nothing was sent."}}'; exit 1; fi
+    shift 2; printf '%s\\n' "$@" >"$LOG/send"
+    echo '{"ok":true,"result":{}}' ;;
 esac
 `,
   ip: "#!/bin/sh\necho '1.1.1.1 via 192.0.2.1 dev eth0 src 192.0.2.10 uid 1000'\n",
@@ -169,7 +172,7 @@ async function setSockets(root: string, tcp: string[], tcp6: string[] = []) {
 }
 
 async function refresh({ env, log }: Awaited<ReturnType<typeof createFixture>>) {
-  const { stdout } = await run("bash", ["-euo", "pipefail", script], { env, timeout: 30_000, killSignal: "SIGKILL" });
+  const { stdout } = await run(program, ["--yes"], { env, timeout: 30_000, killSignal: "SIGKILL" });
   const send = await readFile(join(log, "send"), "utf8").catch(() => "");
   return { stdout, send: send.replace(/\n$/, "").split("\n") };
 }
@@ -285,13 +288,14 @@ test("a sandbox it can't inspect still gets the notice", async (t) => {
 test("a dry run names what a restart would cost", async (t) => {
   const fixture = await createFixture(t);
   await setProcesses(fixture.root);
-  const { stdout } = await run("bash", ["-euo", "pipefail", script, "--dry-run"], {
+  const { stdout } = await run(program, ["--dry-run"], {
     env: fixture.env,
     timeout: 30_000,
     killSignal: "SIGKILL",
   });
   assert.match(stdout, /would restart elma \(agent-sandbox-sandbox-bot-elma-h1-2; nothing to lose, no mail\)/);
   assert.match(stdout, /would restart ghost \(agent-sandbox-sandbox-bot-ghost-h1-2; a background job or server \(zsh\)\)/);
+  await assert.rejects(readFile(join(fixture.log, "stops")), { code: "ENOENT" });
 });
 
 test("an idle Codex sandbox restarts without waking the bot", async (t) => {
@@ -396,10 +400,35 @@ test("a refused note logs Orca's error and moves on", async (t) => {
   const { stdout } = await refresh(fixture);
   assert.match(
     stdout,
-    /notify elma failed \(orca orchestration send: error: bot_ask_waiting: Kanna is waiting on your answer, so nothing was sent\. ?\)/,
+    /notify elma failed \(orca orchestration send: Kanna is waiting on your answer, so nothing was sent\.\)/,
   );
   assert.match(stdout, /notify ghost skipped/);
   assert.deepEqual((await readFile(join(fixture.log, "stops"), "utf8")).trim().split("\n").length, 2);
+});
+
+async function failure({ env }: Awaited<ReturnType<typeof createFixture>>, args: string[]) {
+  const error = await run(program, args, { env, timeout: 30_000, killSignal: "SIGKILL" }).then(
+    () => assert.fail(`${args.join(" ")} succeeded`),
+    (reason: { code: number; stderr: string }) => reason,
+  );
+  return { code: error.code, stderr: error.stderr };
+}
+
+test("a Docker that can't list the sandboxes fails the run", async (t) => {
+  const fixture = await createFixture(t);
+  await writeFile(join(fixture.root, "ps-fails"), "");
+  const { code, stderr } = await failure(fixture, ["--yes"]);
+  assert.equal(code, 1);
+  assert.match(stderr, /Cannot connect to the Docker daemon/);
+});
+
+test("only --dry-run or --yes alone runs", async (t) => {
+  const fixture = await createFixture(t);
+  for (const args of [[], ["--dry-run", "--yes"], ["--yes", "extra"], ["--force"]]) {
+    const { code } = await failure(fixture, args);
+    assert.equal(code, 2, args.join(" "));
+  }
+  await assert.rejects(readFile(join(fixture.log, "stops")), { code: "ENOENT" });
 });
 
 test("an idle sccache server left by a build restarts without waking the bot", async (t) => {

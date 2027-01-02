@@ -1,0 +1,263 @@
+namespace models
+
+/// In order from the best to the worst for somebody who wants to load the model.
+@derive(Copy, Eq, Ord, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Status { Ready, Pending, Failed, Disabled, Missing }
+
+@derive(std.Json)
+pub struct RunnerSource { pub repository: str, pub revision: str, pub path: str, pub status: Status }
+
+@derive(std.Json)
+pub struct AliasStatus {
+    pub alias: str
+    pub status: Status
+    @std.Json(omit_empty)
+    pub reason: Option<str> = .None
+    @std.Json(omit_empty)
+    pub usage: Option<str> = .None
+    @std.Json(rename: "runnerSources", omit_empty)
+    pub runner_sources: Option<Vec<RunnerSource>> = .None
+}
+
+/// A line of scanned code.
+@derive(Eq, std.Json)
+pub struct Place { pub file: str, pub line: u64 }
+
+@derive(std.Json)
+pub struct Result {
+    pub reference: str
+    pub kind: str
+    pub status: Status
+    pub aliases: Vec<AliasStatus>
+    @std.Json(omit_empty)
+    pub note: Option<str>
+    pub sources: Vec<Place>
+}
+
+/// Everything that says what a model's state is.
+pub struct Preflight {
+    pub deployed: Deployed
+    pub readiness: Option<Readiness>
+    pub retained: Option<Catalog>
+    pub source: Option<Catalog>
+    pub root: str
+}
+
+/// Which aliases hold what a reference asks for, or why none does.
+priv struct Resolution { aliases: Vec<str>, note: Option<str> }
+
+priv fn held(move aliases: Vec<str>) -> Resolution { Resolution { aliases, note: .None } }
+
+priv fn unheld(note: str) -> Resolution { Resolution { aliases: [], note: .Some(note.clone()) } }
+
+/// Whether the last host sync ran on the deployed catalog.
+fn Preflight.is_current(preflight: Preflight) -> bool {
+    preflight.readiness is .Some(report) && report.fingerprint == .Some(preflight.deployed.fingerprint.clone())
+}
+
+/// Every known model: the deployed ones, then those kept but disabled, then those not deployed yet.
+fn Preflight.models(preflight: Preflight) -> std.OrderedMap<str, Model> {
+    let models = preflight.deployed.catalog.entries.clone()
+    for other in [preflight.retained.clone(), preflight.source.clone()] {
+        let .Some(catalog) = other else { continue }
+        for (alias, model) in catalog.entries.entries() {
+            if !models.contains(alias) { models.insert(alias.clone(), model.clone()) }
+        }
+    }
+    models
+}
+
+fn Preflight.check(preflight: Preflight, models: std.OrderedMap<str, Model>, reference: Reference, sources: Vec<Place>) -> Result
+    needs { std.sys.Fs }
+{
+    let found = resolve(models, reference)
+    let aliases: Vec<AliasStatus> = []
+    for alias in found.aliases {
+        if preflight.status_of(alias, []) is .Some(status) { aliases.push(preflight.with_extras(status)) }
+    }
+    aliases.sort_by { (a: AliasStatus, b: AliasStatus) -> std.Ordering =>
+        if a.status != b.status { a.status.cmp(b.status) } else { by_name(a.alias, b.alias) }
+    }
+    let status = if aliases.is_empty() { Status.Missing } else { aliases[0].status }
+    Result { reference: reference.key(), kind: reference.kind(), status, aliases, note: found.note.clone(), sources: sources.clone() }
+}
+
+/// `above` holds the models whose dependencies are being looked at, which a cycle would come back to.
+priv fn Preflight.status_of(preflight: Preflight, alias: str, above: Vec<str>) -> Option<AliasStatus> {
+    if above.contains(alias) { return .Some(as_is(alias, .Pending, "dependency cycle")) }
+    if preflight.deployed.catalog.entries.get_view(alias) is .Some(model) { return .Some(preflight.deployed_status(alias, model, above)) }
+    let retained = preflight.retained is .Some(catalog) && catalog.entries.contains(alias)
+    let source: Option<Model> = if preflight.source is .Some(catalog) { catalog.entries.get_cloned(alias) } else { .None }
+    if retained { return .Some(as_is(alias, .Disabled, "disabled in the catalog")) }
+    let .Some(model) = source else { return .None }
+    .Some(if model.enabled {
+        as_is(alias, .Pending, "in the Nix repository catalog but not deployed; needs a switch")
+    } else {
+        as_is(alias, .Disabled, "disabled in the catalog")
+    })
+}
+
+priv fn as_is(alias: str, status: Status, reason: str) -> AliasStatus {
+    AliasStatus { alias: alias.clone(), status, reason: .Some(reason.clone()) }
+}
+
+priv fn Preflight.deployed_status(preflight: Preflight, alias: str, model: Model, above: Vec<str>) -> AliasStatus {
+    let .Some(report) = preflight.readiness else {
+        return as_is(alias, .Pending, "no readiness report yet; host sync has not run")
+    }
+    let synced = report.entries.get_cloned(alias)
+    if preflight.is_current() {
+        let .Some(item) = synced else { return as_is(alias, .Pending, "waiting for host sync") }
+        return match item.status {
+            "pending" => as_is(alias, .Pending, "waiting for host sync"),
+            "ready" => AliasStatus { alias: alias.clone(), status: .Ready },
+            _ => as_is(alias, .Failed, if item.reason is .Some(reason) { "${item.status}: $reason" } else { item.status.clone() }),
+        }
+    }
+    let here = above.clone()
+    here.push(alias.clone())
+    let ready = synced is .Some(item) && item.status == "ready"
+        && model.files.all({ file => file.is_recorded(item.files) })
+        && model.dependencies.all({ name => preflight.status_of(name, here) is .Some(AliasStatus { status: .Ready, .. }) })
+    if ready { return AliasStatus { alias: alias.clone(), status: .Ready } }
+    as_is(alias, .Pending, "catalog changed since the last host sync")
+}
+
+/// Whether an older sync recorded this very file, by everything that identifies it.
+priv fn File.is_recorded(file: File, recorded: Vec<Recorded>) -> bool {
+    let path: Option<str> = .None
+    for item in recorded {
+        if item.target == file.target { path = item.path.clone() }
+    }
+    let .Some(at) = path else { return false }
+    let inside = file.path ?? ""
+    if file.store_path is .Some(stored) {
+        return at == stored || ends_at(at, "files/${text_fingerprint(stored)}/${std.path.file_name(stored) ?? ""}")
+    }
+    if file.url.is_some() { return ends_at(at, "files/${file.sha256 ?? ""}/$inside") }
+    let folder = (file.repository ?? "").replace("/", "--")
+    ends_at(at, "huggingface/models--$folder/snapshots/${file.revision ?? ""}/$inside")
+}
+
+priv fn ends_at(path: str, relative: str) -> bool { path == relative || path.ends_with("/$relative") }
+
+priv fn Preflight.with_extras(preflight: Preflight, status: AliasStatus) -> AliasStatus needs { std.sys.Fs } {
+    let entry = preflight.deployed.catalog.entries.get_cloned(status.alias)
+    if !(entry is .Some(Model { extras: .Some(_), .. })) { return status.clone() }
+    let extras = (entry ?? Model { files: [] }).extras ?? Extras {}
+    let sources: Vec<RunnerSource> = []
+    for repository in extras.sources {
+        if preflight.runner_source(repository) is .Some(source) { sources.push(source) }
+    }
+    let usage: Option<str> = if extras.usage.is_some() { .Some("${preflight.root}/extras/${status.alias}/USAGE.md") } else { .None }
+    AliasStatus {
+        alias: status.alias.clone()
+        status: status.status
+        reason: status.reason.clone()
+        usage
+        runner_sources: if sources.is_empty() { .None } else { .Some(sources) }
+    }
+}
+
+priv fn Preflight.runner_source(preflight: Preflight, repository: str) -> Option<RunnerSource> needs { std.sys.Fs } {
+    let .Some(pins) = preflight.deployed.catalog.runtime_sources else { return .None }
+    let .Some(revision) = pins.get_cloned(repository) else { return .None }
+    let path = "${preflight.root}/sources/$repository/$revision"
+    let synced: Option<Checkout> = if preflight.readiness is .Some(Readiness { sources: .Some(known), .. }) {
+        known.get_cloned(repository)
+    } else {
+        .None
+    }
+    // Sync publishes a checkout by renaming it into place, so one that exists is complete.
+    let published = is_folder(path) || synced is .Some(checkout) && checkout.revision == revision && checkout.status == "ready"
+    .Some(RunnerSource { repository: repository.clone(), revision, path, status: if published { .Ready } else { .Pending } })
+}
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))) is .Ok(found) && found.kind == .Dir
+}
+
+priv fn holding(models: std.OrderedMap<str, Model>, wanted: File -> bool) -> Vec<str> {
+    let aliases: Vec<str> = []
+    for (alias, model) in models.entries() {
+        if model.files.any({ file => wanted(file) }) { aliases.push(alias.clone()) }
+    }
+    aliases
+}
+
+priv fn resolve(models: std.OrderedMap<str, Model>, reference: Reference) -> Resolution {
+    match reference {
+        .Alias { alias } => if models.contains(alias) { held([alias.clone()]) } else { unheld("unknown alias") },
+        .Url { url } => resolve_url(models, url),
+        .Torchvision { arch, tag } => resolve_torchvision(models, arch, tag),
+        .TorchHub { .. } => unheld("torch.hub.load fetches code from GitHub and weights at run time; catalog the weight files it downloads"),
+        .Hub { repository, revision, path } => resolve_hub(models, repository, revision, path),
+    }
+}
+
+priv fn resolve_url(models: std.OrderedMap<str, Model>, url: str) -> Resolution {
+    let exact = holding(models) { file => file.url == .Some(url.clone()) }
+    if !exact.is_empty() { return held(exact) }
+    let name = file_in(url)
+    let similar = holding(models) { file => if file.url is .Some(other) { file_in(other) == name } else { false } }
+    if similar.is_empty() { return unheld("URL not in the catalog") }
+    Resolution { aliases: similar, note: .Some("matched by file name; check the catalogued URL") }
+}
+
+priv fn file_in(url: str) -> str {
+    let .Ok(parsed) = try std.url.parse(url) else { return "" }
+    std.path.file_name(parsed.path) ?? ""
+}
+
+priv fn resolve_torchvision(models: std.OrderedMap<str, Model>, arch: str, tag: str) -> Resolution {
+    let alias = torchvision_alias(arch, tag)
+    if tag != "DEFAULT" && models.contains(alias) { return held([alias]) }
+    let similar = holding(models) { file =>
+        if file.url is .Some(url) && (try std.url.parse(url)) is .Ok(parsed) {
+            parsed.host == "download.pytorch.org" && file_in(url).starts_with("$arch-")
+        } else {
+            false
+        }
+    }
+    let unproven = if similar.is_empty() { "" } else { "; ${std.text.join(similar, ", ")} holds $arch weights of an unproven tag" }
+    unheld(if tag == "DEFAULT" {
+        "DEFAULT depends on the torchvision version; name the concrete tag, catalogued as ${torchvision_alias(arch, "TAG")}$unproven"
+    } else {
+        "not in the catalog; expected alias $alias$unproven"
+    })
+}
+
+priv fn resolve_hub(models: std.OrderedMap<str, Model>, repository: str, revision: Option<str>, path: Option<str>) -> Resolution {
+    let wanted = std.text.ascii_lower_str(repository)
+    let holders = holding(models) { file => file.is_from(wanted) }
+    if holders.is_empty() { return unheld("repository not in the catalog") }
+    if revision is .Some(name) && !matches(r"^[a-f0-9]{40}\z", name) {
+        return unheld("revision $name is not a commit; the catalog pins commits, so name one")
+    }
+    let covering = holding(models) { file =>
+        file.is_from(wanted) && (revision.is_none() || file.revision == revision) && file.is_under(path)
+    }
+    if !covering.is_empty() { return held(covering) }
+    let revisions: Vec<str> = []
+    for alias in holders {
+        let model = models.get_cloned(alias) ?? Model { files: [] }
+        for file in model.files {
+            let known = (file.revision ?? "").clone()
+            if file.is_from(wanted) && !revisions.contains(known) { revisions.push(known) }
+        }
+    }
+    let lacking: Vec<str> = []
+    if revision is .Some(name) { lacking.push("revision $name") }
+    if path is .Some(name) && !name.is_empty() { lacking.push(name.clone()) }
+    unheld("repository catalogued as ${std.text.join(holders, ", ")} at ${std.text.join(revisions, ", ")}, without ${std.text.join(lacking, " with ")}")
+}
+
+priv fn File.is_from(file: File, repository: str) -> bool {
+    file.repository is .Some(name) && std.text.ascii_lower_str(name) == repository
+}
+
+priv fn File.is_under(file: File, path: Option<str>) -> bool {
+    let .Some(wanted) = path else { return true }
+    file.path is .Some(own) && (own == wanted || own.starts_with("$wanted/"))
+}

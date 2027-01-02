@@ -84,7 +84,16 @@ let
     }
   );
 
-  tool = pkgs.callPackage ./gpu-undervolt/package.nix { inherit expected; };
+  tool =
+    pkgs.runCommand "gpu-undervolt-configured"
+      {
+        nativeBuildInputs = [ pkgs.makeBinaryWrapper ];
+        meta.mainProgram = "gpu-undervolt";
+      }
+      ''
+        makeWrapper ${lib.getExe pkgs.gpu-undervolt} "$out/bin/gpu-undervolt" \
+          --set-default GPU_UNDERVOLT_EXPECTED ${expected}
+      '';
 
   tuned = {
     environment.systemPackages = [ tool ];

@@ -63,8 +63,9 @@ of links into `$MODEL_LOAD_ROOT/<alias>` inside the leased command:
 - `infer.py` has no CPU offload or quantisation switch. A 5090 run needs your
   own offload (for example accelerate's sequential offload with
   `--fwd standard`), or the ComfyUI route with the INT8 checkpoints.
-- Every sandbox shares a 64 GB memory limit, so holding a 62 GB component in
-  CPU RAM alongside anything else will be killed.
+- Every sandbox shares an 88 GiB memory limit with the host's Nix builds. One
+  62 GB component fits in CPU RAM only while they use little of it; holding both
+  components at once will be killed.
 
 ## Command template
 

@@ -1,0 +1,133 @@
+namespace answers
+
+priv const CHECK: str = "<script>(async e=>e+e)(\"deadbeef12345678\")</script><form action=\"/answers/\"><input name=\"jsc_token\" value=\"abc\"/></form>"
+priv const SOLVED: str = "GET https://www.reddit.com/answers/?jsc_token=abc&solution=deadbeef12345678deadbeef12345678"
+priv const STREAM: str = r#"event: userQuota
+data: {"queriesRemaining":29,"timeUntilResetSeconds":3600}
+
+event: patch
+data: [{"op":"replace","path":"","value":{"posts":[{"ID":"t3_aaa111"},{"ID":"t3_bbb222"}],"followUps":[{"query":"A vs C"}],"subreddits":[{"ID":"t5_w1"}],"richtext":{"document":[{"e":"par","c":[{"e":"text","t":"Most people pick A."}]}]}}}]
+
+event: success
+data: {}
+
+"#
+priv const CARD: str = r#"<ac data-faceplate-tracking-context="{&quot;post&quot;:{&quot;id&quot;:&quot;t3_aaa111&quot;,&quot;title&quot;:&quot;Best?&quot;,&quot;url&quot;:&quot;/r/w/comments/aaa111/s/&quot;,&quot;score&quot;:5,&quot;number_comments&quot;:3},&quot;subreddit&quot;:{&quot;name&quot;:&quot;w&quot;}}"></ac>"#
+
+priv struct Ran { code: u8, stdout: str, stderr: str, stamp: str }
+
+priv fn cookies(values: Vec<str>) -> Vec<kit.Header> { [.{ name: "set-cookie", value: "$value; Path=/" } for value in values] }
+
+/// What Reddit answers up to and including the token.
+priv fn opening() -> Vec<kit.Exchange> {
+    [
+        .{ request: "GET https://www.reddit.com/answers/", headers: cookies(["edgebucket=edge-one"]), body: CHECK },
+        .{ request: SOLVED, sends: ["Cookie: edgebucket=edge-one"], headers: cookies(["csrf_token=csrf-secret", "loid=loid-secret"]) },
+        .{
+            request: "POST https://www.reddit.com/svc/shreddit/token",
+            sends: ["{\"csrf_token\":\"csrf-secret\"}", "Cookie: edgebucket=edge-one; csrf_token=csrf-secret; loid=loid-secret"],
+            body: "{\"token\":\"opaque-bearer\"}",
+            headers: cookies(["loid=loid-rotated"]),
+        },
+    ]
+}
+
+priv fn opening_then(rest: Vec<kit.Exchange>) -> Vec<kit.Exchange> {
+    let all = opening()
+    for exchange in rest { all.push(exchange.clone()) }
+    all
+}
+
+priv fn stream(body: str) -> kit.Exchange {
+    .{
+        request: "POST https://answers.reddit.com/v1/answers/e220a839-7b1d-4daf-ae78-9e6aa1b965f4",
+        sends: ["Authorization: Bearer opaque-bearer", "\"query\":\"which widget lasts\"", "__2026-12-05T12:00:00.000Z"],
+        headers: [.{ name: "content-type", value: "text/event-stream" }],
+        body: body.clone(),
+    }
+}
+
+priv fn cards(status: u64) -> kit.Exchange {
+    .{ request: "GET https://www.reddit.com/svc/shreddit/guides-recommended-posts/%5B%22t3_aaa111%22%2C%22t3_bbb222%22%5D?tl=en", status, body: CARD }
+}
+
+priv fn ran_with(words: Vec<str>, move exchanges: Vec<kit.Exchange>, last: str) -> Ran fails { std.Malformed, std.sys.IoError } {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture, std.sys.Clock.Test, std.sys.Random.Fixed, kit.Recorded(move exchanges) } {
+        std.sys.Clock.Test.advance(std.time.seconds(1796472000))
+        std.sys.Env.Test.set("XDG_RUNTIME_DIR", "/run")
+        std.sys.Fs.make_dir_all("/run/reddit-answers")?
+        if last != "" { std.sys.write_text("/run/reddit-answers/last-request", last)? }
+        for word in words { std.sys.Env.Test.push_arg(word) }
+        let code = run()
+        Ran {
+            code,
+            stdout: std.sys.Stdio.Capture.stdout_text()?,
+            stderr: std.sys.Stdio.Capture.stderr_text()?,
+            stamp: if std.sys.Fs.exists("/run/reddit-answers/last-request")? { std.sys.Fs.read_text("/run/reddit-answers/last-request")? } else { "" },
+        }
+    }
+}
+
+test "an answer is followed by its threads and questions, without extra requests" {
+    let ran = ran_with(["which", "widget", "lasts"], opening_then([stream(STREAM), cards(200)]), "")?
+    assert ran.stderr == ""
+    assert ran.code == 0
+    assert ran.stdout == "Most people pick A.\n\nCited threads:\n1. Best? (r/w, 5 points, 3 comments)\n   https://www.reddit.com/r/w/comments/aaa111/s/\n2. t3_bbb222\n   https://www.reddit.com/comments/bbb222/\n\nSuggested follow-ups:\n- A vs C\n"
+}
+
+test "--json gives every part and the raw state" {
+    let ran = ran_with(["--json", "which widget  lasts"], opening_then([stream(STREAM), cards(500)]), "")?
+    let found = std.json.Value.parse(ran.stdout)?
+    assert ran.code == 0
+    assert text(found, "query") == .Some("which widget lasts")
+    assert at(found, "quota").encode() == r#"{"queriesRemaining":29,"timeUntilResetSeconds":3600}"#
+    assert at(found, "subreddits").encode() == r#"["t5_w1"]"#
+    assert at(at(found, "state"), "posts").len() == 2
+    assert ran.stderr == "reddit-answers: warning: could not look up thread titles (Looking up cited threads returned unexpected HTTP 500); listing thread IDs only\n"
+}
+
+test "every failure has its kind, a hint and another way to search" {
+    let refused = opening()
+    refused[2] = .{ request: refused[2].request.clone(), status: 403 }
+    let ran = ran_with(["--json", "which widget lasts"], move refused, "")?
+    assert ran.code == 1
+    assert ran.stderr.starts_with("reddit-answers: Requesting an anonymous token was refused with HTTP 403\n")
+    assert ran.stderr.contains("last30days --search reddit 'which widget lasts'")
+    assert ran.stderr.contains("https://www.reddit.com/search/?q=which%20widget%20lasts")
+    let report = at(std.json.Value.parse(ran.stdout)?, "error")
+    assert text(report, "kind") == .Some("blocked") && text(report, "hint").is_some()
+    assert ran_with(["which widget lasts"], opening_then([.{ request: stream("").request, status: 429 }]), "")?.stderr.contains("rate limiting")
+    assert ran_with(["which widget lasts"], opening_then([.{ request: stream("").request }]), "")?.stderr.contains("did not return an event stream")
+    assert ran_with(["which widget lasts"], [.{ request: "GET https://www.reddit.com/answers/", body: "<div class=\"g-recaptcha\">" }], "")?.stderr.contains("CAPTCHA")
+    assert ran_with(["which widget lasts"], [.{ request: "GET https://www.reddit.com/answers/", unanswered: .Some(.TimedOut) }], "")?.stderr.contains("did not finish in time")
+}
+
+test "nothing the server repeats shows a cookie or a token" {
+    let told = "event: error\ndata: {\"message\":\"rejected opaque-bearer (was loid-secret, now loid-rotated; csrf-secret)\"}\n\n"
+    let ran = ran_with(["--json", "which widget lasts"], opening_then([stream(told)]), "")?
+    assert ran.code == 1
+    assert ran.stderr.contains("rejected <redacted> (was <redacted>, now <redacted>; <redacted>)")
+    for secret in ["opaque-bearer", "loid-secret", "loid-rotated", "csrf-secret"] { assert !ran.stdout.contains(secret) }
+}
+
+test "calls are ten seconds apart, and the limit counts while waiting" {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Clock.Test } {
+        std.sys.Clock.Test.advance(std.time.seconds(20))
+        std.sys.write_text("/last-request", "16000\n")?
+        let limit = limit_of(30)
+        wait_turn("/", limit)?
+        assert std.sys.Fs.read_text("/last-request")? == "26000\n"
+        assert !std.sys.Fs.exists("/lock")?
+        std.sys.Fs.create_dir("/lock")?
+        let held = try wait_turn("/", limit)
+        assert held is .Err(trouble) && trouble.kind == .Timeout
+        assert std.sys.Fs.read_text("/last-request")? == "26000\n"
+    }
+}
+
+test "a question and a limit that can't be used are refused" {
+    for words in ["hi", "--timeout=5 question", "--timeout=601 question", "--bogus question", "--timeout"] {
+        assert ran_with([word.clone() for word in words.split(" ")], [], "")?.code == 2
+    }
+    assert ran_with([], [], "")?.code == 2
+}

@@ -7,19 +7,21 @@ import os
 from pathlib import Path
 import re
 import shlex
+import shutil
+import signal
 import subprocess
 import sys
 import tempfile
 import unittest
 
 HERE = Path(__file__).parent
-CLEAN = HERE / "agent-sandbox-clean.sh"
-EXEC = HERE / "agent-sandbox-exec.sh"
+CLEAN = shlex.split(os.environ["AGENT_SANDBOX_CLEAN"])
+EXEC = shlex.split(os.environ["AGENT_SANDBOX_EXEC"])
 PREPARE_HOOKS = HERE / "prepare-orca-hooks.py"
 RESUME = HERE / "agent-sandbox-resume.sh"
 BOT_HOME = HERE / "agent-sandbox-bot-home.sh"
 TOHRU = "3001d2e5-f2ec-4efc-965d-7be4b9e99e02"
-SAFE_GIT = Path(os.environ.get("SAFE_GIT_SCRIPT", HERE.parent / "safe-git" / "safe-git.sh"))
+SAFE_GIT = os.environ.get("SAFE_GIT") or shutil.which("safe-git")
 
 
 def git_init(path):
@@ -37,7 +39,7 @@ class Harness(unittest.TestCase):
         self.bin = self.home / "bin"
         self.bin.mkdir()
         self.script("agent-sandbox-bot-home", f'exec bash "{BOT_HOME}"')
-        self.script("safe-git", f'SAFE_GIT_REAL="$(command -v git)" exec bash -euo pipefail "{SAFE_GIT}" "$@"')
+        self.script("safe-git", f'SAFE_GIT_REAL="$(command -v git)" exec "{SAFE_GIT}" "$@"')
         self.prepare_hooks = self.script(
             "agent-sandbox-prepare-orca-hooks", f'exec {shlex.join([sys.executable, str(PREPARE_HOOKS)])} "$@"'
         )
@@ -58,6 +60,12 @@ class Harness(unittest.TestCase):
         return home
 
     def run_script(self, script, cwd, *args, **extra):
+        return self.run_tool(["bash", "-euo", "pipefail", str(script), *args], cwd, **extra)
+
+    def run_exec(self, cwd, *args, **extra):
+        return self.run_tool([*EXEC, *args], cwd, **extra)
+
+    def environment(self, cwd, **extra):
         env = {
             key: value
             for key, value in os.environ.items()
@@ -68,6 +76,7 @@ class Harness(unittest.TestCase):
             HOME=str(self.home),
             PWD=str(cwd),
             XDG_DATA_HOME=str(self.data_home),
+            XDG_RUNTIME_DIR=str(self.home),
             PATH=f"{self.bin}:{env['PATH']}",
             AGENT_SANDBOX_PREPARE_ORCA_HOOKS=str(self.prepare_hooks),
             AGENT_SANDBOX_LAUNCHER=str(self.launcher),
@@ -75,10 +84,13 @@ class Harness(unittest.TestCase):
             AGENT_SANDBOX_STEAM_WORKSPACE_LIB=str(HERE / "steam-workspace.sh"),
             **extra,
         )
+        return env
+
+    def run_tool(self, command, cwd, **extra):
         return subprocess.run(
-            ["bash", "-euo", "pipefail", str(script), *args],
+            command,
             cwd=cwd,
-            env=env,
+            env=self.environment(cwd, **extra),
             capture_output=True,
             text=True,
             timeout=5,
@@ -91,7 +103,7 @@ class ContainerReportTest(Harness):
 
     def launch(self, code, **extra):
         self.launcher = self.script("launcher", f"exit {code}")
-        return self.run_script(EXEC, git_init(self.home / "project"), "claude", **extra)
+        return self.run_exec(git_init(self.home / "project"), "claude", **extra)
 
     def test_success_clears_only_this_terminal(self):
         result = self.launch(0, ORCA_PANE_KEY="test-pane")
@@ -110,6 +122,168 @@ class ContainerReportTest(Harness):
         self.assertNotIn(self.CLEAR, result.stderr)
 
 
+class LaunchTest(Harness):
+    def setUp(self):
+        super().setUp()
+        self.repo = git_init(self.home / "project")
+        self.sessions = self.home / "agent-sandbox-orca"
+
+    def bridge(self, body="server.bind(sys.argv[1]); signal.pause()"):
+        proxy = self.home / "proxy.py"
+        proxy.write_text(
+            "import json, os, signal, socket, sys\n"
+            f"open({str(self.home / 'proxy.json')!r}, 'w').write(json.dumps([os.getpid(), *sys.argv[1:]]))\n"
+            "server = socket.socket(socket.AF_UNIX)\n"
+            f"{body}\n"
+        )
+        return {
+            "AGENT_SANDBOX_HOOK_PROXY": str(self.script("proxy", f'exec {shlex.quote(sys.executable)} {proxy} "$@"')),
+            "ORCA_PANE_KEY": "pane",
+            "ORCA_AGENT_HOOK_PORT": "4711",
+            "ORCA_AGENT_HOOK_TOKEN": "token",
+        }
+
+    def proxy(self):
+        return json.loads((self.home / "proxy.json").read_text())
+
+    def assert_bridge_closed(self):
+        self.assertEqual(list(self.sessions.iterdir()), [])
+        with self.assertRaises(ProcessLookupError):
+            os.kill(self.proxy()[0], 0)
+
+    def test_agent_arguments_arrive_unchanged(self):
+        arguments = [
+            "exec",
+            "--json",
+            "--help",
+            "-h",
+            "--display",
+            "",
+            "two words\nand a line",
+            "$(id)",
+            "--",
+            "é",
+            "*",
+        ]
+        self.launcher = self.script("launcher", 'printf "%s\\0" "$@"')
+        for agent, flag in (("codex", "--codex"), ("agy", "--antigravity")):
+            launched = self.run_exec(self.repo, "--display", agent, *arguments)
+            self.assertEqual(launched.returncode, 0, launched.stderr)
+            self.assertEqual(launched.stdout.split("\0")[:-1], ["--display", flag, *arguments])
+
+    def test_the_environment_arrives_unchanged(self):
+        self.launcher = self.script("launcher", "exec env -0")
+        environment = {**self.environment(self.repo), b"ODD": b"\xff\n x", "EMPTY": "", "ORCA_X": "1"}
+        launched = subprocess.run([*EXEC, "claude"], cwd=self.repo, env=environment, capture_output=True, check=True)
+        seen = dict(entry.split(b"=", 1) for entry in launched.stdout.split(b"\0")[:-1])
+        expected = {os.fsencode(key): os.fsencode(value) for key, value in environment.items()}
+        for name in (b"AGENT_SANDBOX_NAME", b"AGENT_SANDBOX_IDENTITY"):
+            self.assertTrue(seen.pop(name))
+        for noise in (b"_", b"SHLVL"):
+            seen.pop(noise, None)
+            expected.pop(noise, None)
+        self.assertEqual(seen, expected)
+
+    def test_refused_command_lines_launch_nothing(self):
+        self.launcher = self.script("launcher", f"touch {self.home}/launched")
+        for args in ([], ["--display"], ["--nope"], ["gemini"], ["--nope", "claude"]):
+            with self.subTest(args=args):
+                refused = self.run_exec(self.repo, *args)
+                self.assertEqual(refused.returncode, 2)
+                self.assertIn("agent-sandbox-exec", refused.stderr)
+                self.assertFalse((self.home / "launched").exists())
+
+    def test_a_killed_launcher_gives_the_shell_status(self):
+        self.launcher = self.script("launcher", "kill -KILL $$")
+        self.assertEqual(self.run_exec(self.repo, "claude").returncode, 137)
+
+    def test_a_failed_hook_copy_launches_nothing(self):
+        self.prepare_hooks = self.script("prepare", "echo refused >&2; exit 7")
+        self.launcher = self.script("launcher", f"touch {self.home}/launched")
+        failed = self.run_exec(self.repo, "claude", ORCA_PANE_KEY="pane")
+        self.assertEqual(failed.returncode, 7)
+        self.assertIn("refused", failed.stderr)
+        self.assertFalse((self.home / "launched").exists())
+
+    def test_the_hook_bridge_lives_as_long_as_the_launch(self):
+        self.launcher = self.script(
+            "launcher", 'test -S "$ORCA_AGENT_HOOK_SOCKET" && echo "$ORCA_AGENT_HOOK_SOCKET" && exit 5'
+        )
+        for extra, inside, outside in (
+            ({}, f"{self.home}/.codex", f"{self.data_home}/agent-sandbox/home/.codex"),
+            ({"CODEX_HOME": "/account"}, "/account", "/account"),
+        ):
+            launched = self.run_exec(
+                self.repo, "codex", **self.bridge(), ORCA_AGENT_HOOK_ENDPOINT="/endpoint.env", **extra
+            )
+            self.assertEqual(launched.returncode, 5, launched.stderr)
+            socket = launched.stdout.strip()
+            self.assertRegex(socket, rf"^{self.sessions}/session\.\w{{8}}/hook\.sock$")
+            gemini = f"{self.data_home}/agent-sandbox/home/.gemini"
+            self.assertEqual(
+                self.proxy()[1:],
+                [socket, "/endpoint.env", "4711", inside, outside, f"{self.home}/.gemini", gemini],
+            )
+            self.assert_bridge_closed()
+
+    def test_a_hook_bridge_that_dies_launches_nothing(self):
+        self.launcher = self.script("launcher", f"touch {self.home}/launched")
+        failed = self.run_exec(self.repo, "claude", **self.bridge("sys.exit('no bind here')"))
+        self.assertEqual(failed.returncode, 1)
+        self.assertIn("Orca hook bridge failed", failed.stderr)
+        self.assertIn("no bind here", failed.stderr)
+        self.assertFalse((self.home / "launched").exists())
+        self.assertEqual(list(self.sessions.iterdir()), [])
+
+    def test_signals_wait_for_the_launcher_to_finish(self):
+        for number, whole_group, code in (
+            (signal.SIGTERM, False, 143),
+            (signal.SIGHUP, False, 143),
+            (signal.SIGINT, False, 130),
+            (signal.SIGINT, True, 130),
+            (signal.SIGTERM, True, 143),
+        ):
+            with self.subTest(signal=number.name, whole_group=whole_group):
+                finished = self.home / f"finished-{number.name}-{whole_group}"
+                self.launcher = self.script(
+                    "launcher",
+                    f"trap 'echo early >{finished}' INT TERM HUP\necho ready\nsleep 0.5\necho done >>{finished}",
+                )
+                launch = subprocess.Popen(
+                    [*EXEC, "claude"],
+                    cwd=self.repo,
+                    env=self.environment(self.repo, **self.bridge()),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                    start_new_session=True,
+                )
+                self.assertEqual(launch.stdout.readline(), "ready\n")
+                (os.killpg if whole_group else os.kill)(launch.pid, number)
+                _, stderr = launch.communicate(timeout=10)
+                self.assertEqual(launch.returncode, code, stderr)
+                self.assertEqual(finished.read_text(), "early\ndone\n" if whole_group else "done\n")
+                self.assertTrue(stderr.endswith(ContainerReportTest.CLEAR))
+                self.assert_bridge_closed()
+
+    def test_a_signal_ignored_from_the_start_stays_ignored(self):
+        self.launcher = self.script("launcher", "echo ready\nsleep 0.5\ngrep SigIgn /proc/self/status\nexit 3")
+        launch = subprocess.Popen(
+            [*EXEC, "claude"],
+            cwd=self.repo,
+            env=self.environment(self.repo),
+            stdout=subprocess.PIPE,
+            text=True,
+            start_new_session=True,
+            preexec_fn=lambda: signal.signal(signal.SIGHUP, signal.SIG_IGN),
+        )
+        self.assertEqual(launch.stdout.readline(), "ready\n")
+        os.killpg(launch.pid, signal.SIGHUP)
+        stdout, _ = launch.communicate(timeout=10)
+        self.assertEqual(launch.returncode, 3)
+        self.assertEqual(int(stdout.split()[1], 16) & 1, 1)
+
+
 class LaunchHooksTest(Harness):
     def test_hook_setup_rejects_a_link_to_another_sandbox_home(self):
         repo = git_init(self.home / "project")
@@ -118,7 +292,7 @@ class LaunchHooksTest(Harness):
         private.mkdir(parents=True)
         shared.mkdir(parents=True)
         (shared / ".codex").symlink_to(private, target_is_directory=True)
-        result = self.run_script(EXEC, repo, "codex")
+        result = self.run_exec(repo, "codex")
         self.assertNotEqual(result.returncode, 0, result.stderr)
         self.assertIn("refusing symlink", result.stderr)
         self.assertEqual(list(private.iterdir()), [])
@@ -139,7 +313,7 @@ class LaunchHooksTest(Harness):
         (sandbox / "tmp").mkdir()
         self.script("docker", "exit 0")
         self.script("systemctl", "exit 0")
-        cleaned = self.run_script(CLEAN, repo)
+        cleaned = self.run_tool([*CLEAN, "--now"], repo)
         self.assertEqual(cleaned.returncode, 0, cleaned.stderr)
         self.assertFalse(sandbox_hooks.exists())
 
@@ -155,7 +329,7 @@ class LaunchHooksTest(Harness):
             "  exit 1\n"
             "fi",
         )
-        launched = self.run_script(EXEC, repo, "claude", "--settings", str(settings))
+        launched = self.run_exec(repo, "claude", "--settings", str(settings))
         self.assertEqual(launched.returncode, 0, launched.stderr)
         self.assertEqual((sandbox_hooks / settings.name).read_bytes(), settings.read_bytes())
         sandbox_hook = sandbox_hooks / hook.name
@@ -212,7 +386,7 @@ class SandboxAliasTest(Harness):
 
     def test_display_flag_reaches_the_launcher(self):
         repo = git_init(self.home / "project")
-        launch = self.run_script(EXEC, repo, "--display", "codex", "--flag")
+        launch = self.run_exec(repo, "--display", "codex", "--flag")
         self.assertEqual(launch.returncode, 0, launch.stderr)
         self.assertTrue(launch.stdout.endswith(" --display --codex --flag\n"), launch.stdout)
 
@@ -257,7 +431,7 @@ class SandboxAliasTest(Harness):
     def launch(self, cwd, agent="claude", **extra):
         if not cwd.exists():
             cwd.mkdir(parents=True)
-        return self.run_script(EXEC, cwd, agent, "--flag", **extra)
+        return self.run_exec(cwd, agent, "--flag", **extra)
 
     def alias(self, result):
         self.assertEqual(result.returncode, 0, result.stderr)

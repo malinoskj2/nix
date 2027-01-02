@@ -1,37 +1,34 @@
 {
+  blood-kit,
   coreutils,
   git,
   gnupatch,
   gnutar,
   gzip,
-  lib,
-  nodejs_24,
+  nodejs-slim,
   runCommand,
-  writeShellApplication,
 }:
-let
-  report = writeShellApplication {
-    name = "orca-patch-report";
-    runtimeInputs = [
-      coreutils
-      git
-      gnupatch
-      gnutar
-      gzip
-    ];
-    text = ''
-      exec ${lib.getExe nodejs_24} ${./orca-patch-report.ts} "$@"
-    '';
+blood-kit.buildTool {
+  pname = "orca-patch-report";
+  directory = ./.;
+  description = "Report which orca-ade patches apply cleanly, moved or fail on an Orca release";
+  runtimeInputs = [
+    coreutils
+    git
+    gnupatch
+    gnutar
+    gzip
+  ];
+  tests = tool: {
+    report =
+      runCommand "orca-patch-report-tests"
+        {
+          nativeBuildInputs = [ nodejs-slim ];
+          ORCA_PATCH_REPORT = "${tool}/bin/orca-patch-report";
+        }
+        ''
+          node --test ${./test.mjs}
+          touch "$out"
+        '';
   };
-in
-report.overrideAttrs (old: {
-  passthru = (old.passthru or { }) // {
-    tests.report = runCommand "orca-patch-report-tests" { } ''
-      ORCA_PATCH_REPORT=${lib.getExe report} ${lib.getExe nodejs_24} --test ${./orca-patch-report.test.ts}
-      touch "$out"
-    '';
-  };
-  meta = (old.meta or { }) // {
-    description = "Report which orca-ade patches apply cleanly, moved or fail on an Orca release";
-  };
-})
+}

@@ -1,0 +1,35 @@
+namespace devbin
+
+const SOCKET: str = "/run/dev-bin/dev-bin.sock"
+const ANSWER_SECONDS: u64 = 300
+
+@derive(std.Json)
+priv struct Request {
+    op: str
+    path: str
+    @std.Json(omit_empty)
+    name: Option<str>
+    cwd: str
+}
+
+@derive(std.Json)
+priv struct Reply { ok: bool, entry: Option<Entry>, error: Option<str> }
+
+/// Has this sandbox's broker on the host copy `source`.
+fn ask_host(source: str, name: Option<str>, allow_shadow: bool, here: str) -> Entry
+    needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let command = "$TOOL install $source${if name is .Some(text) { " --name $text" } else { "" }}"
+    if allow_shadow { fail kit.failed("--allow-shadow is host-only; ask Tohru to run: $command --allow-shadow") }
+    let socket = setting("DEV_BIN_SOCKET") ?? SOCKET
+    let request = Request { op: "install", path: source.clone(), name: name.clone(), cwd: here.clone() }
+    let asking = broker.Asking { seconds: ANSWER_SECONDS, half_close: false }
+    let answer = broker.ask(socket, std.json.encode(request), asking) catch {
+        broker.Lost { trouble: .Missing, .. } => fail kit.failed("this sandbox has no dev-bin broker; ask Tohru to run: $command"),
+        lost => fail kit.failed("the host's dev-bin broker ${lost.reason()}"),
+    }
+    let reply = std.json.decode<Reply>(answer.encode()) catch { _ => fail kit.failed("the host sent an unreadable reply") }
+    if reply.ok && reply.entry is .Some(entry) { return entry }
+    fail kit.failed(reply.error ?? "the host sent an unreadable reply")
+}

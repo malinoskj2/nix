@@ -1,0 +1,7 @@
+Package {
+    name: "agent-job"
+    entry: "job.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+    ffi: Ffi { symbols: ["close", "pidfd_open", "statfs"] }
+}

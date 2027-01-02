@@ -95,7 +95,7 @@ stdenvNoCC.mkDerivation {
     makeWrapper ${python.interpreter} $out/bin/tooncrafter \
       --prefix LD_LIBRARY_PATH : ${nvrtc} \
       --add-flags "$share/tooncrafter/scripts/evaluation/inference.py" \
-      --run 'models=''${MODEL_ROOT:-/home/jesse/.local/share/models}/by-name' \
+      --run 'models=''${MODEL_ROOT:-''${XDG_DATA_HOME:-$HOME/.local/share}/models}/by-name' \
       --run 'export TOONCRAFTER_OPENCLIP=''${TOONCRAFTER_OPENCLIP:-$models/openclip-vit-h-14/open_clip_model.safetensors}' \
       --add-flags '--ckpt_path "$models/tooncrafter/model.ckpt"' \
       --add-flags "--config $share/tooncrafter/configs/inference_512_v1.0.yaml" \

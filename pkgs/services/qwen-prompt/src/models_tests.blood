@@ -1,0 +1,174 @@
+namespace qwen
+
+fn test_settings(root: str, extra: [(str, str)]) -> Settings needs { std.sys.Env } fails { kit.Failed } {
+    let env = std.sys.EnvMap.empty()
+    env = with_variable(env, "PATH", "$root/bin:${std.sys.Env.var("PATH") ?? ""}")?
+    env = with_variable(env, "ROOT", root)?
+    env = with_variable(env, "QWEN_BASALT_PACK_IDENTITY", "basalt-test")?
+    for (name, value) in extra { env = with_variable(env, name, value)? }
+    Settings {
+        env, program: "$root/bin/qwen-prompt", stop_seconds: "20", unload_s: 40, idle_minutes: "5", models: root.clone(), cache: "$root/cache",
+        state: "$root/state",
+    }
+}
+
+fn put(path: str, text: str, mode: u32) needs { std.sys.Fs } fails { kit.Failed } {
+    let .Ok(_) = try write_new(path, text, mode) else { fail kit.failed("couldn't write $path") }
+}
+
+fn write_new(path: str, text: str, mode: u32) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(folder_of(path))?
+    std.sys.Fs.remove(path) ?? ()
+    let fd = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, mode)?
+    let written = try std.sys.Fs.write_all(fd, std.bytes.of_str(text).view_of())
+    std.sys.Fs.close(move fd)?
+    written?
+}
+
+const GUARD_SCRIPT: str = r#"#!/bin/sh
+while [ "$1" != -- ]; do shift; done
+shift
+exec "$@" >&2
+"#
+
+const CONVERT_SCRIPT: str = r#"#!/bin/sh
+echo "$PACK_MODE" >>"$ROOT/pack.log"
+[ "$(cat "$2/config.json")" = '{}' ] || exit 9
+[ "$PACK_MODE" = crash ] && exit 1
+[ "$PACK_MODE" = partial ] && { : >"$4"; exit 0; }
+sleep 0.2
+echo basalt >"$4"
+"#
+
+fn put_checkpoint(root: str, digest: str, more: str) needs { std.sys.Fs } fails { kit.Failed } {
+    put("$root/by-name/$CHECKPOINT/config.json", "{}", 0o600)?
+    put("$root/readiness.json", "{\"entries\":{\"$CHECKPOINT\":{\"status\":\"ready\"}}}", 0o600)?
+    put("$root/catalog.json", "{\"entries\":{\"$CHECKPOINT\":{\"enabled\":true,\"files\":[{\"target\":\"config.json\",\"size\":2,\"sha256\":\"$digest\"}]}}$more}", 0o600)?
+    put("$root/bin/qwen-prompt", GUARD_SCRIPT, 0o700)?
+    put("$root/bin/basalt-convert", CONVERT_SCRIPT, 0o700)?
+}
+
+fn modes(root: str) -> Vec<str> needs { std.sys.Fs } {
+    std.text.split_whitespace(std.text.from_utf8_lossy(std.sys.Fs.read("$root/pack.log") ?? []))
+}
+
+fn built_folders(root: str) -> Vec<str> needs { std.sys.Fs } {
+    [entry.name.clone() for entry in std.sys.Fs.list("$root/cache/basalt") ?? [] if !entry.name.ends_with(".lock")]
+}
+
+fn error_of(result: Result<str, kit.Failed>) -> str { if result is .Err(reason) { reason.message.clone() } else { "" } }
+
+test "a pack is built once, and again after a failure or a change of its source" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Stdio.Null } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        put_checkpoint(root, "aa", "")?
+        let pack = "$root/cache/basalt/$CHECKPOINT"
+        assert prepared_pack(test_settings(root, [])?).is_none()
+        assert error_of(try find_or_build_pack(test_settings(root, [("LOCAL_MODELS_READ_ONLY", "1")])?)).contains("once on the host")
+        assert error_of(try find_or_build_pack(test_settings(root, [("PACK_MODE", "crash")])?)) == "basalt-convert exited with code 1"
+        assert error_of(try find_or_build_pack(test_settings(root, [("PACK_MODE", "partial")])?)).contains("is incomplete")
+        assert built_folders(root).is_empty()
+
+        put("$root/cache/basalt/.$CHECKPOINT.killed/pack/$PACK_FILE", "partial", 0o600)?
+        put("$pack/$PACK_FILE", "", 0o600)?
+        let good = test_settings(root, [("PACK_MODE", "good")])?
+        assert find_or_build_pack(good)? == pack
+        assert find_or_build_pack(good)? == pack
+        assert prepared_pack(good) == .Some(pack.clone())
+        assert built_folders(root) == [CHECKPOINT]
+        assert std.sys.Fs.read_text("$pack/source.json")? == r#"{"checkpoint":{"config.json":"aa"},"basalt":"basalt-test"}"#
+
+        put_checkpoint(root, "bb", "")?
+        assert prepared_pack(good).is_none()
+        find_or_build_pack(good)?
+        find_or_build_pack(test_settings(root, [("PACK_MODE", "other"), ("QWEN_BASALT_PACK_IDENTITY", "next")])?)?
+        assert modes(root) == ["crash", "partial", "good", "good", "other"]
+        assert find_or_build_pack(test_settings(root, [("MODEL_GENERATED_PATH", pack.clone()), ("QWEN_BASALT_PACK_IDENTITY", "next")])?)? == pack
+        assert error_of(try find_or_build_pack(test_settings(root, [("MODEL_GENERATED_PATH", root.clone())])?)).contains("is incomplete")
+    }
+}
+
+test "runs at the same time share one build" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Stdio.Null, std.tasks.PoolTasks } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        put_checkpoint(root, "aa", "")?
+        let config = test_settings(root, [("PACK_MODE", "good")])?
+        let packs = std.tasks.for_n_bounded(4, 4) { _ => (try find_or_build_pack(config)).is_ok() }
+        for is_built in packs { assert is_built }
+        assert modes(root) == ["good"]
+    }
+}
+
+test "with several disks the media disk's pack counts once local-models vouches for it" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Random.Live, std.sys.Stdio.Null } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        put_checkpoint(root, "aa", ",\"cacheTiers\":{},\"defaultStore\":\"media\",\"stores\":{\"media\":\"$root/media\"}")?
+        let config = test_settings(root, [("PACK_MODE", "good")])?
+        put("$root/bin/local-models", "#!/bin/sh\nexit 1\n", 0o700)?
+        assert prepared_pack(config).is_none()
+        assert error_of(try find_or_build_pack(config)) == "the media disk isn't available for Basalt's pack"
+        put("$root/lease/$PACK_FILE", "x", 0o600)?
+        put("$root/lease/source.json", r#"{"basalt":"basalt-test","checkpoint":{"config.json":"aa"}}"#, 0o600)?
+        put("$root/bin/local-models", "#!/bin/sh\n[ \"$$1 $$2 $$4\" = 'probe --root --generated' ] && echo \"$$ROOT/lease\"\n", 0o700)?
+        // The address the old version published packs under.
+        let digest = "64cd29d1a2659de1189463f6309e962af3be2b0099b9522a0144a145f1203ca0"
+        let found = prepared_pack(config) ?? ""
+        assert found.starts_with("$root/media/generated/basalt/$CHECKPOINT/") && name_of(found) == digest
+    }
+}
+
+test "a model is ready once every file is there in full" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        put("$root/catalog.json", r#"{"entries":{"m":{"files":[{"target":"a","size":4},{"target":"b","size":4}]}}}"#, 0o600)?
+        put("$root/readiness.json", r#"{"entries":{"m":{"status":"ready"}}}"#, 0o600)?
+        put("$root/by-name/m/a", "fake", 0o600)?
+        put("$root/by-name/m/b", "fa", 0o600)?
+        let config = test_settings(root, [])?
+        assert error_of(try resolve_model(config, "m", "a")) == "missing or incomplete model: $root/by-name/m/b"
+        put("$root/by-name/m/b", "fake", 0o600)?
+        assert resolve_model(config, "m", "a")? == "$root/by-name/m/a"
+        put("$root/readiness.json", r#"{"entries":{"m":{"status":"missing"}}}"#, 0o600)?
+        assert error_of(try resolve_model(config, "m", "a")).contains("is not ready")
+        assert resolve_model(test_settings(root, [("MODEL_LOAD_ROOT", "$root/by-name")])?, "m", "a")? == "$root/by-name/m/a"
+
+        put("$root/catalog.json", r#"{"cacheTiers":{},"entries":{}}"#, 0o600)?
+        put("$root/bin/local-models", "#!/bin/sh\n[ \"$$*\" = \"probe --root $$ROOT m\" ] && echo /warm\n", 0o700)?
+        assert resolve_model(config, "m", "a")? == "$root/by-name/m/a"
+        assert (try resolve_model(config, "n", "a")).is_err()
+    }
+}
+
+test "every server gets its key through a private file" {
+    provide { std.sys.SystemEnv, std.sys.SystemFs } {
+        let temp = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move temp)?
+        let root = temp.path().clone()
+        let config = test_settings(root, [("QWEN_UNCENSORED_BASALT_SERVER", "/next/basalt-server"), ("QWEN4_LLAMA_SERVER", "/new/llama-server")])?
+        let sources = [
+            (Source { model: .Uncensored, path: "/m/u" }, "/next/basalt-server", " --kv int8 "),
+            (Source { model: .Regular, pack: "/p" }, "basalt-server", " --kv fp16 "),
+            (Source { model: .Regular, path: "/m/r" }, "/new/llama-server", " --cache-type-v q4_0 --fit off --mmproj /m/$REGULAR_PROJECTOR "),
+            (Source { model: .Bonsai, path: "/m/b" }, "llama-server", " --cache-type-v q8_0 "),
+        ]
+        for (source, program, options) in sources {
+            let alias = "${source.model.alias()}-${source.pack.len}"
+            let words = server_command(config, source, .{ alias: alias.clone(), port: 5, key: "secret", folder: root.clone() })?
+            let line = std.text.join(words, " ")
+            assert words[0] == program
+            assert line.contains(options)
+            assert line.contains(" --port 5 --api-key-file $root/$alias.key ")
+            assert !line.contains("secret")
+            assert std.sys.Fs.read_text("$root/$alias.key")? == "secret\n"
+            assert std.sys.Fs.stat("$root/$alias.key")?.mode & 0o777 == 0o600
+        }
+    }
+}

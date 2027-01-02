@@ -1,0 +1,137 @@
+namespace h1
+
+const PAGE_SIZE: u64 = 100
+const SEARCH_WINDOW: u64 = 10_000
+
+/// One row of a program's Hacktivity.
+@derive(std.Json)
+pub struct Item {
+    pub id: str
+    pub title: str
+    pub url: str
+    pub severity: Option<str>
+    pub bounty: std.json.Value
+    pub currency: Option<str>
+    pub disclosedAt: Option<str>
+    pub weakness: Option<str>
+    pub reporter: Option<str>
+}
+
+pub fn item_of(node: std.json.Value) -> Option<Item> {
+    let report = at(node, "report")
+    let inner = at(report, "_id")
+    let id = if inner.is_null() { at(node, "_id") } else { inner }
+    if id.is_null() || shown(id) == "" { return .None }
+    .Some(.{
+        id: shown(id),
+        title: maybe(report, "title") ?? "(title not disclosed)",
+        url: maybe(report, "url") ?? "$SITE/reports/${shown(id)}",
+        severity: maybe(node, "severity_rating"),
+        bounty: tidy(at(node, "total_awarded_amount")),
+        currency: maybe(at(node, "team"), "currency"),
+        disclosedAt: maybe(report, "disclosed_at"),
+        weakness: maybe(node, "cwe"),
+        reporter: maybe(at(node, "reporter"), "username"),
+    })
+}
+
+/// A program's disclosed reports, newest first.
+pub fn list_disclosed(handle: str, chatty: bool) -> Vec<Item>
+    needs { kit.Http, std.sys.Clock, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let found: Vec<Item> = []
+    let from = 0
+    let total = SEARCH_WINDOW
+    while from < std.num.min(total, SEARCH_WINDOW) {
+        let variables = std.json.object()
+        variables.push("query", words("team_handle:$handle AND disclosed:true"))
+        variables.push("from", std.json.Value.from_u64(from))
+        variables.push("size", std.json.Value.from_u64(PAGE_SIZE))
+        let search = at(graphql(HACKTIVITY_QUERY, std.json.ObjectBuilder.finish(move variables), chatty)?, "search")
+        total = at(search, "total_count").as_u64() ?? 0
+        let nodes = items(search, "nodes")
+        if nodes.is_empty() { break }
+        for node in nodes {
+            if text(node, "__typename") != "HacktivityDocument" || at(node, "disclosed").as_bool() == .Some(false) { continue }
+            if !std.text.eq_ignore_ascii_case(text(at(node, "team"), "handle"), handle) { continue }
+            if item_of(node) is .Some(item) { keep(mut found, item) }
+        }
+        from += PAGE_SIZE
+    }
+    if chatty && total > SEARCH_WINDOW {
+        std.sys.Stdio.eprintln("warning: $total results exceed the $SEARCH_WINDOW-result search window; only the newest are listed")
+    } else if chatty && found.len() < total {
+        std.sys.Stdio.eprintln("warning: search reported $total reports but ${found.len()} were listed")
+    }
+    found
+}
+
+/// A report listed twice keeps its first place and its last details.
+priv fn keep(mut found: Vec<Item>, item: Item) {
+    for known in mut found { if known.id == item.id { known = item.clone(); return } }
+    found.push(item.clone())
+}
+
+pub fn is_handle(handle: str) -> bool {
+    let end = std.text.skip_bytes(handle, 0) { b => std.text.is_ascii_alnum(b) || b == '_' || b == '.' || b == '-' }
+    handle != "" && end == handle.len
+}
+
+/// The ID in `584603` or in a report's address.
+pub fn report_id(input: str) -> Option<u64> {
+    let rest = trimmed(input)
+    for start in ["https://", "http://"] {
+        rest = std.text.strip_prefix(rest, "${start}hackerone.com/reports/") ?? rest
+    }
+    rest = std.text.strip_suffix(rest, "/") ?? rest
+    rest = std.text.strip_suffix(rest, ".json") ?? rest
+    let digits = std.text.skip_bytes(rest, 0) { b => std.text.is_ascii_digit(b) }
+    if digits == 0 || digits != rest.len || digits > 10 { return .None }
+    try std.text.parse_u64(rest)
+}
+
+pub fn fetch_report(id: u64, chatty: bool) -> Full
+    needs { kit.Http, std.sys.Clock, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let report = fetch_json(.{ url: "$SITE/reports/$id.json" }, chatty)?
+    let activities: Vec<std.json.Value> = []
+    let total = 0
+    let after: std.json.Value = .Null
+    for _ in 0..100 {
+        let variables = std.json.object()
+        variables.push("id", std.json.Value.from_u64(id))
+        variables.push("after", after)
+        let data = graphql(activities_query(), std.json.ObjectBuilder.finish(move variables), chatty)?
+        let page = at(at(data, "report"), "activities")
+        if page.is_null() { break }
+        total = at(page, "total_count").as_u64() ?? 0
+        for edge in items(page, "edges") { activities.push(at(edge, "node")) }
+        let info = at(page, "pageInfo")
+        if !(at(info, "hasNextPage").as_bool() ?? false) || text(info, "endCursor") == "" { break }
+        after = at(info, "endCursor")
+    }
+    activities.sort_by_key() { activity => text(activity, "created_at") }
+    Full { report, activities, total, fetched_at: now_text() }
+}
+
+/// The time in milliseconds, as JavaScript writes it.
+pub fn now_text() -> str needs { std.sys.Clock } {
+    let ns = std.time.wall_ns()
+    let ms = "${ns / 1_000_000 % 1000 + 1000}"
+    let whole = std.time.format_rfc3339(.{ ns: ns - ns % 1_000_000_000 })
+    "${whole[0..19]}.${ms[1..4]}Z"
+}
+
+/// What `--json` saves beside a report's Markdown.
+pub fn raw_json(full: Full) -> str {
+    let activities: buf<std.json.Value> = std.buf.new()
+    for activity in full.activities { activities.push(tidy(activity)) }
+    let raw = std.json.object()
+    raw.push("report", tidy(full.report))
+    raw.push("activities", .List { items: activities })
+    raw.push("activitiesTotal", std.json.Value.from_u64(full.total))
+    raw.push("fetchedAt", words(full.fetched_at))
+    "${std.json.encode_pretty(std.json.ObjectBuilder.finish(move raw))}\n"
+}

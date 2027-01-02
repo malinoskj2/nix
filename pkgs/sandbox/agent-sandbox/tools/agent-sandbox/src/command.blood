@@ -1,0 +1,193 @@
+namespace launcher
+
+const PASSED_ON: [str; 18] = [
+    "ORCA_PANE_KEY", "ORCA_TAB_ID", "ORCA_WORKTREE_ID", "ORCA_TERMINAL_HANDLE",
+    "ORCA_AGENT_LAUNCH_TOKEN", "ORCA_AGENT_HOOK_ENDPOINT",
+    "ORCA_AGENT_HOOK_PORT", "ORCA_AGENT_HOOK_TOKEN", "ORCA_AGENT_HOOK_ENV",
+    "ORCA_AGENT_HOOK_VERSION", "ORCA_AGENT_HOOK_TRANSPORT",
+    "ORCA_STRUCTURED_SESSION", "ORCA_AGENT_SESSION_ID", "ORCA_AGENT_SESSION_SPAWN_TOKEN",
+    "ORCA_USER_DATA_PATH", "ORCA_CLI_COMMAND", "ORCA_ENVIRONMENT",
+    "ORCA_CHAT_SCRATCH_DIR",
+]
+
+const CLAUDE_ACCOUNT: [str; 8] = [
+    "CLAUDE_CODE_ENTRYPOINT", "CLAUDE_AGENT_SDK_VERSION",
+    "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL", "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_OAUTH_TOKEN", "AWS_BEARER_TOKEN_BEDROCK",
+]
+
+/// The Chat host has already selected Claude's account and scrubbed inherited credentials. This
+/// preserves that selection only for Claude, not other harnesses.
+fn Launch.pass_on_claude_account(mut launch: Launch) needs { std.sys.Env } fails { kit.Failed } {
+    if launch.agent != "claude" { return }
+    for name in CLAUDE_ACCOUNT { launch.pass_on(name)? }
+}
+
+/// The isolation and identity every sandbox gets.
+fn Launch.isolate(mut launch: Launch, instance: str) {
+    launch.option([
+        "--rm", "--init", "--name", instance.clone(), "--hostname", "agent-sandbox",
+        "--user", "${launch.user.uid}:${launch.user.gid}",
+        "--cap-drop", "ALL", "--security-opt", "no-new-privileges",
+    ])
+}
+
+fn Launch.runtime_folder(launch: Launch) -> str {
+    "${launch.places.runtime}:mode=0700,uid=${launch.user.uid},gid=${launch.user.gid}"
+}
+
+fn Launch.image_tag(launch: Launch) -> str { launch.image["agent-sandbox:".len()..launch.image.len()].clone() }
+
+fn Launch.describe_container(mut launch: Launch, instance: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let home = launch.places.home.clone()
+    let runtime = launch.places.runtime.clone()
+    let data = launch.places.data.clone()
+    let gallery = launch.gallery()
+    launch.isolate(instance)
+    launch.option([
+        // Steam's crash reporter would upload sandbox client dumps to Valve.
+        "--add-host", "crash.steampowered.com:0.0.0.0", "--add-host", "crash.steampowered.com:::",
+        "--pids-limit", "8192",
+        // Memory limits come from the slice, which reclaims before it kills.
+        "--cgroup-parent", "agent-sandbox.slice",
+        // The container's cgroup namespace hides the shared parent limit and usage.
+        "--mount", "type=bind,src=/sys/fs/cgroup/agent.slice/agent-sandbox.slice,dst=/run/agent-sandbox-cgroup,readonly",
+        // The parent also bounds the host's Nix builds alongside every sandbox.
+        "--mount", "type=bind,src=/sys/fs/cgroup/agent.slice,dst=/run/agent-cgroup,readonly",
+        // No Docker cpuset: the slice's AllowedCPUs changes while a game runs, and a container's
+        // own cpuset would pin it to whatever was set at launch.
+        // Under host-wide OOM, kill sandbox processes before the desktop's.
+        "--oom-score-adj", "500",
+        "--shm-size", "2g",
+        "--volume", "${launch.scratch}:/tmp",
+        "--tmpfs", launch.runtime_folder(),
+        "--mount", "type=bind,src=$gallery,dst=$gallery",
+        "--volume", "/nix/store:/nix/store:ro",
+        "--volume", "/nix/var/nix/daemon-socket:/nix/var/nix/daemon-socket",
+        "--volume", "$data/passwd:/etc/passwd:ro",
+        "--volume", "$data/group:/etc/group:ro",
+        "--volume", "/etc/localtime:/etc/localtime:ro",
+        "--volume", "${launch.home}:$home",
+        "--workdir", launch.folder.clone(),
+        "--env", "HOME",
+        "--env", "USER=${launch.user.name}",
+        "--env", "TERM",
+        "--env", "COLORTERM",
+        "--env", "AGENT_SANDBOX_INSTANCE=$instance",
+        "--env", "AGENT_SANDBOX_IMAGE_TAG=${launch.image_tag()}",
+        "--env", "AGENT_SANDBOX_RUNNER_SOCKET=/run/agent-sandbox-runner/runner.sock",
+        "--volume", "${launch.made.runner}:/run/agent-sandbox-runner:ro",
+        "--env", "AGENT_SANDBOX_RENDERERS",
+        "--env", "AGENT_SANDBOX_DISPLAY=${if launch.display { "1" } else { "" }}",
+        "--env", "XDG_RUNTIME_DIR=$runtime",
+        "--env", "DBUS_SESSION_BUS_ADDRESS=unix:path=$runtime/bus",
+        "--env", "SWAYSOCK=$runtime/sway.sock",
+        "--volume", "${launch.made.display}/display:/run/agent-display",
+    ])
+    launch.add_graphics()?
+    if launch.steam {
+        // Steam's FHS wrapper and Proton's pressure-vessel run bubblewrap, which needs
+        // unprivileged user namespaces and an unmasked /proc to mount a fresh one.
+        launch.option(["--security-opt", "seccomp=unconfined", "--security-opt", "systempaths=unconfined"])
+        // The container has no capabilities, so packet capture runs in a network namespace of its
+        // own, which pasta connects through a tun device it creates there. Creating one needs
+        // CAP_NET_ADMIN over the namespace, which a process has only in namespaces its own user
+        // namespace owns.
+        if is_character_device("/dev/net/tun") { launch.option(["--device", "/dev/net/tun"]) }
+    } else {
+        launch.option(["--security-opt", "seccomp=${std.sys.Env.var("AGENT_SANDBOX_SECCOMP") ?? ""}"])
+    }
+    if mail_bot(launch.folder, home) is .Some(bot) { launch.variable("AGENT_SANDBOX_SIGNUP_BOT", bot) }
+    // Only the specific Orca fields agents and hook scripts use, not the host environment. With a
+    // hook bridge socket, PATH switches to the Orca curl shim inside the container so hook URLs
+    // reach the desktop through the relay.
+    for name in PASSED_ON { launch.pass_on(name)? }
+    launch.pass_on_claude_account()?
+    launch.mount_hook_bridge()?
+}
+
+fn Launch.gallery(launch: Launch) -> str { "${launch.places.home}/.local/state/media-gallery" }
+
+priv fn is_character_device(path: str) -> bool needs { std.sys.Fs } {
+    target(path) is .Some(found) && found.mode & 0o170000 == 0o020000
+}
+
+priv fn Launch.add_graphics(mut launch: Launch)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let runtime = launch.places.runtime.clone()
+    if launch.work {
+        // The VM's virtual GPU, which the display and browsers render on; its node belongs to the
+        // render group, which the container's user otherwise lacks.
+        if is_present("/dev/dri/renderD128") {
+            let group = kit.capture(["stat", "-c", "%g", "/dev/dri/renderD128"], 30)?.trim()
+            launch.option(["--device", "/dev/dri", "--group-add", group])
+        }
+        return
+    }
+    if is_dir("$runtime/dory2") { launch.option(["--mount", "type=bind,src=$runtime/dory2,dst=/run/dory2,readonly"]) }
+    // The folder above it holds the host's own socket, which tells and allows more.
+    let memory = "$runtime/agent-memory/sandbox"
+    if is_dir(memory) {
+        launch.option([
+            "--mount", "type=bind,src=$memory,dst=/run/agent-memory,readonly",
+            "--env", "AGENT_MEMORY_SOCKET=/run/agent-memory/agent-memory.sock",
+        ])
+    }
+    // The driver adds GLCache to a configured cache path but never creates the path itself:
+    // without it, it silently caches nothing.
+    sandbox.mount_points(launch.home, "dir", [".cache/nvidia"])?
+    let models = launch.model_root()?
+    launch.option([
+        "--device", "nvidia.com/gpu=all",
+        "--mount", "type=bind,src=$runtime/basalt-a3b-bridge,dst=/run/basalt-a3b-bridge,readonly",
+        "--env", "MODEL_ROOT=$models",
+        "--env", "LOCAL_MODELS_READ_ONLY=1",
+        "--env", "HF_HUB_CACHE=$models/huggingface",
+        "--env", "IMG2VIDEO_MODELS=$models/by-name/img2video",
+        "--env", "SAM=$models/by-name/sam3.1",
+        "--env", "CUDA_CACHE_MAXSIZE=4294967296",
+        // The driver's GL and Vulkan shader cache, in the home the weekly clean keeps and bounded
+        // by the driver; it keys entries by driver and GPU and opens a file of its own for a
+        // process that finds another's in use.
+        "--env", "__GL_SHADER_DISK_CACHE=1",
+        "--env", "__GL_SHADER_DISK_CACHE_PATH=${launch.places.home}/.cache/nvidia",
+        "--env", "__GL_SHADER_DISK_CACHE_SIZE=4294967296",
+    ])
+    // Read-only still lets the sandbox connect to the host's stage socket, and nothing else.
+    if launch.has_tiered_models() {
+        launch.option(["--mount", "type=bind,src=$runtime/local-models,dst=$runtime/local-models,readonly"])
+    }
+}
+
+/// Each launch's hook bridge has its own directory; a sandbox sees only its own.
+priv fn Launch.mount_hook_bridge(mut launch: Launch) needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let .Some(socket) = sandbox.setting("ORCA_AGENT_HOOK_SOCKET") else { return }
+    let bridges = "${launch.places.runtime}/agent-sandbox-orca"
+    let folder = std.text.strip_suffix(socket, "/hook.sock") ?? ""
+    let name = std.text.strip_prefix(folder, "$bridges/") ?? ""
+    if !name.starts_with("session.") || name.contains("/") || !sandbox.is_real_folder(folder) {
+        fail kit.usage("refusing Orca hook socket outside $bridges")
+    }
+    launch.variable("PATH", std.sys.Env.var("AGENT_SANDBOX_ORCA_PATH") ?? "")
+    launch.variable("ORCA_AGENT_HOOK_SOCKET", socket)
+    launch.volume(folder, folder)
+}
+
+/// Docker's arguments for the program the container runs.
+fn Launch.program(launch: Launch, rest: [str]) -> Vec<str> {
+    let words: Vec<str> = match launch.agent {
+        "claude" => ["claude", "--dangerously-skip-permissions"],
+        "codex" => ["codex", "--dangerously-bypass-approvals-and-sandbox"],
+        "antigravity" => ["agy", "--dangerously-skip-permissions"],
+        "opencode" => ["opencode"],
+        _ => [],
+    }
+    // A vote's own deny-all policy must hold, so it never skips permissions.
+    if launch.participation { words = [words[0].clone()] }
+    sandbox.argv(words, rest)
+}

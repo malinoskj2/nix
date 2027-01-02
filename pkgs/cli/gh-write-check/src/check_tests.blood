@@ -1,0 +1,40 @@
+namespace ghcheck
+
+priv fn verdict(line: str) -> Option<str> needs { std.sys.Fs } { write_in(std.text.split_whitespace(line)) }
+
+test "writes that skip git are refused" {
+    provide { std.sys.MemFs } {
+        for line in [
+            "repo sync", "repo --force sync o/r", "api -X POST repos/o/r/git/refs", "api -XPATCH /repos/o/r/git/refs/heads/main",
+            "api --method=put repos/o/r/contents/a", "api repos/o/r/git/blobs -f content=a", "api repos/o/r/git/trees --input -",
+            "api -iXPOST repos/o/r/git/commits", "api -X=POST repos/o/r/git/tags", "-X POST api repos/o/r/merge-upstream",
+            "api --header x:y repos/o/r/git/refs --raw-field=sha=1", "api -X DELETE https://api.github.com/repos/o/r/git/refs/x",
+        ] { assert verdict(line).is_some() }
+        assert verdict("api -X POST repos/o/r/git/refs") == .Some("api POST repos/o/r/git/refs")
+    }
+}
+
+test "reads and other writes are allowed" {
+    provide { std.sys.MemFs } {
+        for line in [
+            "", "repo", "repo view sync", "repo clone o/r", "pr create --title sync", "api repos/o/r/git/refs",
+            "api -X GET repos/o/r/contents/a -f ref=main", "api --method HEAD repos/o/r/git/refs", "api repos/o/r/issues -f title=a",
+            "api -q .x repos/o/r/git/refs", "api user -H a:b --jq .login", "--help api", "--version", "auth status",
+        ] { assert verdict(line) == .None }
+    }
+}
+
+test "GraphQL is refused when it creates commits or can't be read" {
+    provide { std.sys.MemFs } {
+        std.sys.write_text("/commit.graphql", "mutation { createCommitOnBranch(input: {}) { clientMutationId } }")?
+        std.sys.write_text("/read.graphql", "query { viewer { login } }")?
+        for line in [
+            "api graphql -f query=mutation{createCommitOnBranch}", "api graphql -F query=@/commit.graphql",
+            "api /graphql --input /commit.graphql", "api graphql --input -", "api graphql -F query=@-",
+            "api https://api.github.com/graphql --input=/commit.graphql",
+        ] { assert verdict(line).is_some() }
+        for line in ["api graphql -f query={viewer{login}}", "api graphql -F query=@/read.graphql", "api graphql --input /missing"] {
+            assert verdict(line) == .None
+        }
+    }
+}

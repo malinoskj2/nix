@@ -1,0 +1,132 @@
+namespace setup
+
+/// What is known about a bot's App.
+@derive(Eq, Show)
+struct App {
+    id: Option<u64>
+    slug: str
+    client_id: str
+    user_id: Option<u64>
+    installation_id: Option<u64>
+}
+
+/// The file with everything found so far. It never holds a key.
+@derive(Eq, Show)
+struct Record {
+    owner_id: Option<u64>
+    owner_login: str
+    apps: Vec<(str, App)>
+}
+
+fn Record.load(path: str) -> Record needs { std.sys.Fs } fails { kit.Failed } {
+    if !broker.exists(path) { return Record { owner_id: .None, owner_login: "", apps: [] } }
+    let text = std.sys.Fs.read_text(path) catch { _ => fail kit.failed("cannot read $path") }
+    let .Some(value) = (try std.json.Value.parse(text)).ok() else {
+        fail kit.failed("$path isn't readable JSON; move it aside to start a fresh record")
+    }
+    Record.of(value)
+}
+
+fn Record.of(value: std.json.Value) -> Record {
+    let apps: Vec<(str, App)> = []
+    if broker.value_at(value, "bots") is .Object { keys, values } {
+        for i in 0..keys.len() {
+            let app = values.get(i)
+            let slug = said(app, "slug")
+            apps.push((keys.get(i).clone(), App {
+                id: id_at(app, "appId"),
+                slug: if is_slug(slug) { slug } else { "" },
+                client_id: said(app, "clientId"),
+                user_id: id_at(app, "botUserId"),
+                installation_id: id_at(app, "installationId"),
+            }))
+        }
+    }
+    Record { owner_id: id_at(value, "ownerUserId"), owner_login: said(value, "ownerLogin"), apps }
+}
+
+fn Record.app(record: Record, bot: str) -> App {
+    for entry in record.apps { if entry.0 == bot { return entry.1.clone() } }
+    App { id: .None, slug: "", client_id: "", user_id: .None, installation_id: .None }
+}
+
+fn Record.set(mut record: Record, bot: str, app: App) {
+    for i in 0..record.apps.len() {
+        if record.apps[i].0 == bot {
+            record.apps[i] = (bot.clone(), app.clone())
+            return
+        }
+    }
+    record.apps.push((bot.clone(), app.clone()))
+}
+
+fn Record.to_json(record: Record) -> std.json.Value {
+    let bots = std.json.object()
+    for entry in record.apps {
+        let fields = std.json.object()
+        put_id(mut fields, "appId", entry.1.id)
+        put_text(mut fields, "slug", entry.1.slug)
+        put_text(mut fields, "clientId", entry.1.client_id)
+        put_id(mut fields, "botUserId", entry.1.user_id)
+        put_id(mut fields, "installationId", entry.1.installation_id)
+        bots.push(entry.0, fields.finish())
+    }
+    let whole = std.json.object()
+    put_id(mut whole, "ownerUserId", record.owner_id)
+    put_text(mut whole, "ownerLogin", record.owner_login)
+    whole.push("bots", bots.finish())
+    whole.finish()
+}
+
+priv fn put_id(mut fields: std.json.ObjectBuilder, key: str, id: Option<u64>) {
+    if id is .Some(known) { fields.push(key, std.json.Value.from_u64(known)) }
+}
+
+priv fn put_text(mut fields: std.json.ObjectBuilder, key: str, value: str) {
+    if !value.is_empty() { fields.push(key, broker.text(value)) }
+}
+
+fn Record.save(record: Record, path: str) needs { std.sys.Fs } fails { kit.Failed } {
+    try {
+        private_parents(path)?
+        let file = std.sys.AtomicFile.create(path, 0o600)?
+        match try file.write_all("${std.json.encode_pretty(record.to_json())}\n") {
+            .Ok(_) => file.commit()?,
+            .Err(e) => {
+                file.abort()
+                fail e
+            },
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot write $path: ${kind.message()}"),
+    }
+}
+
+/// Creates the folders above `path` that are missing, for this user only.
+priv fn private_parents(path: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let parent: Option<str> = try std.path.parent(path)
+    let .Some(folder) = parent else { return }
+    if folder.is_empty() || folder == path || broker.exists(folder) { return }
+    private_parents(folder)?
+    std.sys.Fs.create_dir_mode(folder, 0o700)?
+}
+
+/// The Nix that configures the broker with what is known.
+fn Record.nix(record: Record, manifests: std.json.Value) -> str {
+    let lines: Vec<str> = ["agentBroker.github = {", "  enable = true;"]
+    if record.owner_id is .Some(id) { lines.push("  ownerUserId = $id;") }
+    lines.push("  bots = {")
+    for entry in record.apps {
+        let (bot, app) = entry.clone()
+        if !is_bot(bot) { continue }
+        let fields = ""
+        if app.id is .Some(id) { fields = "${fields}appId = $id; " }
+        if app.installation_id is .Some(id) { fields = "${fields}installationId = $id; " }
+        if app.user_id is .Some(id) { fields = "${fields}botUserId = $id; " }
+        if is_slug(app.slug) && app.slug != said(broker.value_at(manifests, bot), "name") { fields = "${fields}slug = \"${app.slug}\"; " }
+        lines.push("    $bot = { ${fields}repos = [ ]; };")
+    }
+    lines.push("  };")
+    lines.push("};")
+    std.text.join(lines, "\n")
+}

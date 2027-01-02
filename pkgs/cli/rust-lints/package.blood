@@ -1,0 +1,6 @@
+Package {
+    name: "rust-lints"
+    entry: "lints.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }, Dep { name: "toml", source: .Blood }]
+}

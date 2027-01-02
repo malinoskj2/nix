@@ -1,0 +1,112 @@
+namespace images
+
+pub enum Input { Text { text: str }, Image { path: str } }
+
+fn request_for(description: str) -> str {
+    "Use $$imagegen to generate $description. Don't run shell commands. Reply with only the absolute path of each generated image, one per line."
+}
+
+fn input_json(input: [Input]) -> str {
+    let items = [
+        match item {
+            .Text { text } => "{\"type\":\"text\",\"text\":${quoted(text)},\"text_elements\":[]}",
+            .Image { path } => "{\"type\":\"localImage\",\"path\":${quoted(path)}}",
+        } for item in input
+    ]
+    "[${std.text.join(items, ",")}]"
+}
+
+fn quoted(text: str) -> str { std.json.encode(text) }
+
+/// Asks for the images and answers their paths.
+fn converse(mut connection: Connection, args: Args, work: str, input: [Input]) -> Vec<str>
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    call(mut connection, 1, "initialize", "{\"clientInfo\":{\"name\":\"codex-image\",\"version\":\"2\"}}")?
+    connection.send("{\"jsonrpc\":\"2.0\",\"method\":\"initialized\"}")?
+    let started = call(mut connection, 2, "thread/start", "{\"model\":${quoted(args.model)},\"cwd\":${quoted(work)},\"sandbox\":\"read-only\",\"approvalPolicy\":\"never\",\"ephemeral\":true}")?
+    let turn = Turn { thread: text_at(field(started, "thread"), "id") }
+    call(mut connection, 3, "turn/start", "{\"threadId\":${quoted(turn.thread)},\"input\":${input_json(input)},\"effort\":${quoted(args.effort)}}")?
+    loop {
+        let message = parsed(connection.next()?)?
+        if !turn.concerns(message) { continue }
+        if turn.take(message)? { break }
+        if refusal_of(message) is .Some(refusal) { connection.send(refusal)? }
+    }
+    if turn.paths.is_empty() { fail kit.failed("no image was generated. Codex replied:\n${turn.reply}") }
+    turn.paths
+}
+
+/// Sends a request and waits for its result.
+priv fn call(mut connection: Connection, id: u64, method: str, params: str) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Random }
+    fails { kit.Failed }
+{
+    connection.send("{\"jsonrpc\":\"2.0\",\"id\":$id,\"method\":\"$method\",\"params\":$params}")?
+    loop {
+        let message = parsed(connection.next()?)?
+        if field(message, "id").as_u64() == .Some(id) && field(message, "method").is_null() {
+            let error = field(message, "error")
+            if !error.is_null() { fail kit.failed("$method failed: ${error.encode()}") }
+            return field(message, "result")
+        }
+        if refusal_of(message) is .Some(refusal) { connection.send(refusal)? }
+    }
+}
+
+priv fn parsed(text: str) -> std.json.Value fails { kit.Failed } {
+    std.json.Value.parse(text) catch { _ => fail kit.failed("the shared app-server sent something that isn't JSON") }
+}
+
+/// The answer to a request from the server. Generating images needs no approval, so each is refused.
+fn refusal_of(message: std.json.Value) -> Option<str> {
+    let id = field(message, "id")
+    if id.is_null() || field(message, "method").is_null() { return .None }
+    .Some("{\"jsonrpc\":\"2.0\",\"id\":${id.encode()},\"error\":{\"code\":-32601,\"message\":\"codex-image does not answer server requests\"}}")
+}
+
+/// What one turn has produced so far.
+pub struct Turn {
+    pub thread: str
+    pub paths: Vec<str> = []
+    pub reply: str = ""
+}
+
+pub fn Turn.concerns(turn: Turn, message: std.json.Value) -> bool {
+    let thread = text_at(field(message, "params"), "threadId")
+    thread == "" || thread == turn.thread
+}
+
+/// Notes what a message says of the turn, and says whether it ended it.
+pub fn Turn.take(mut turn: Turn, message: std.json.Value) -> bool needs { std.sys.Stdio } fails { kit.Failed } {
+    let params = field(message, "params")
+    match text_at(message, "method") {
+        "item/completed" => turn.note(field(params, "item")),
+        "turn/completed" => {
+            let ended = field(params, "turn")
+            let status = text_at(ended, "status")
+            if status != "completed" { fail kit.failed("turn $status: ${field(ended, "error").encode()}") }
+            return true
+        },
+        _ => {},
+    }
+    false
+}
+
+priv fn Turn.note(mut turn: Turn, item: std.json.Value) needs { std.sys.Stdio } {
+    match text_at(item, "type") {
+        "imageGeneration" => {
+            let path = text_at(item, "savedPath")
+            let failure = field(item, "failure")
+            if path != "" { turn.paths.push(path) }
+            else if !failure.is_null() { std.sys.Stdio.eprintln("$TOOL: generation failed: ${failure.encode()}") }
+        },
+        "agentMessage" => turn.reply = text_at(item, "text"),
+        _ => {},
+    }
+}
+
+priv fn field(value: std.json.Value, name: str) -> std.json.Value { (value.get(name) ?? .Null).clone() }
+
+priv fn text_at(value: std.json.Value, name: str) -> str { field(value, name).as_str() ?? "" }

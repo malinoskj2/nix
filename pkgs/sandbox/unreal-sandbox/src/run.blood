@@ -1,0 +1,44 @@
+namespace unreal
+
+/// A Linux call the standard library has no binding for.
+pub extern service Kernel {
+    fn chmod(@ptr path: [u8], mode: u32) -> i32 fails { std.os.Errno } = "chmod"
+}
+
+/// Runs `argv` on this terminal, and fails when it does.
+fn shown(argv: Vec<str>, env: Option<std.OrderedMap<str, str>>) needs { std.sys.Process } fails { kit.Failed } {
+    finished(argv, env, .Inherit)?
+}
+
+fn finished(argv: Vec<str>, env: Option<std.OrderedMap<str, str>>, move output: std.sys.Stream)
+    needs { std.sys.Process }
+    fails { kit.Failed }
+{
+    let command = std.sys.argv_command(argv)
+    command.stdout = output
+    command.stderr = .Inherit
+    command.env = env.clone().map { move values => assignments(values) }
+    let ended = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail kit.failed("${argv[0]} is not installed or not on PATH"),
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ${argv[0]}: ${kind.message()}"),
+    }
+    match ended.status {
+        .Code(0) => {},
+        .Code(code) => fail kit.failed("${std.text.join(argv, " ")} failed with exit code $code"),
+        .Signal(number) => fail kit.failed("${std.text.join(argv, " ")} was killed by signal $number"),
+        .Unknown => fail kit.failed("${std.text.join(argv, " ")} ended abnormally"),
+    }
+}
+
+/// Becomes the program `argv` names.
+fn become(argv: Vec<str>, env: std.OrderedMap<str, str>) needs { std.sys.ProcSys, std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let .Some(program) = std.sys.which(argv[0], .AllowScripts) else { fail kit.failed("${argv[0]} is not installed or not on PATH") }
+    let failure = try std.sys.ProcSys.execve(program, argv, assignments(env))
+    if failure is .Err(errno) { fail kit.failed("cannot run $program: $errno") }
+}
+
+fn assignments(env: std.OrderedMap<str, str>) -> Vec<str> {
+    let lines: Vec<str> = []
+    for (name, value) in env.entries() { lines.push("$name=$value") }
+    lines
+}

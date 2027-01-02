@@ -1,0 +1,49 @@
+namespace launcher
+
+/// Ends everything the launch started and removes what it made. The desktop owns the launcher, not
+/// the container's PID namespace, so the container is stopped explicitly on cancellation or Orca's
+/// exit, even if stdin is held open.
+fn Launch.clean_up(launch: Launch, move live: Live)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+{
+    // Orca reads this process's exit as the agent's, so a second signal must not cut this short.
+    if !launch.made.container.is_empty() { remove_container(launch.made.container) }
+    while (std.sys.Signals.try_recv(live.signals) ?? .None).is_some() {}
+    if !launch.made.network.is_empty() { let _ = holds(["docker", "network", "rm", launch.made.network.clone()], 60) }
+    launch.leave_egress(mut live)
+    live.end_runner()
+    let runner_folder = launch.made.runner
+    if !runner_folder.is_empty() {
+        for name in ["runner.sock", "runner.log"] { remove("$runner_folder/$name") }
+        std.sys.Fs.remove(runner_folder) ?? ()
+    }
+    let Live { signals, locks, runner, dev_bin, relay, forwarders, sweep } = move live
+    for child in move runner { sandbox.end(move child) }
+    for child in move sweep { sandbox.end(move child) }
+    for child in move forwarders { sandbox.end(move child) }
+    for child in move dev_bin { sandbox.end(move child) }
+    let sockets = launch.made.dev_bin
+    if !sockets.is_empty() {
+        let log = launch.dev_bin_log()
+        for file in ["$sockets/dev-bin.sock", log, "$log.1", "$log.stderr"] { remove(file) }
+        std.sys.Fs.remove(sockets) ?? ()
+    }
+    for child in move relay { sandbox.end(move child) }
+    for folder in [launch.made.relay.clone(), launch.made.relay_staged.clone(), launch.made.display.clone()] {
+        if !folder.is_empty() { remove(folder) }
+    }
+    remove_scratch(launch.scratch)
+    for lock in move locks { std.sys.Fs.Lock.release(move lock) }
+    std.sys.Signals.close(move signals) ?? ()
+}
+
+/// Asks the runner to end and waits for it, since it removes the sandboxes and stacks this one
+/// started before it exits. Another signal ends the wait.
+priv fn Live.end_runner(mut live: Live) needs { std.sys.Process, std.sys.Signals } {
+    if live.runner.is_empty() { return }
+    std.sys.Process.kill(live.runner[0].pid().to_u64(), 15) ?? ()
+    loop {
+        let ended = live.runner[0].wait_within(100_000_000) catch { std.sys.IoError { .. } => return }
+        if ended.is_some() || (std.sys.Signals.try_recv(live.signals) ?? .None).is_some() { return }
+    }
+}

@@ -1,0 +1,123 @@
+namespace clean
+
+const MAX_AGE_NS: i64 = 30 * DAY_NS
+const MAX_BYTES: u64 = 10 << 30
+
+/// What a download cache gives up at once: a file, or a whole Git database.
+@derive(Copy, Eq)
+enum Unit { File, Folder }
+
+pub struct Cache { path: str, unit: Unit }
+
+const CACHES: [Cache; 4] = [
+    Cache { path: ".cargo/registry/cache", unit: .File },
+    Cache { path: ".cargo/git/db", unit: .Folder },
+    Cache { path: ".npm/_cacache", unit: .File },
+    Cache { path: ".cache/pnpm", unit: .File },
+]
+
+/// One download. A Git database is as old as its newest file.
+struct Download { path: std.bytes.Bytes, modified: i64, size: u64 }
+
+/// The downloads past the age limit, then the oldest until the rest fits.
+fn stale(folder: str, unit: Unit, discarded: Vec<std.bytes.Bytes>) -> Vec<std.bytes.Bytes>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let files = downloads(folder, discarded)?
+    let entries = if unit == .File { files } else { databases(folder, files)? }
+    evict(entries, std.sys.Clock.wall().ns - MAX_AGE_NS, MAX_BYTES)
+}
+
+fn evict(entries: Vec<Download>, cutoff: i64, limit: u64) -> Vec<std.bytes.Bytes> {
+    let oldest_first = entries.clone()
+    oldest_first.sort_by_key(|entry| entry.modified)
+    let total: u64 = 0
+    for entry in entries { total += entry.size }
+    let gone: Vec<std.bytes.Bytes> = []
+    for entry in oldest_first {
+        if entry.modified >= cutoff && total <= limit { break }
+        gone.push(entry.path.clone())
+        total -= entry.size
+    }
+    gone
+}
+
+/// Every file below `folder` that isn't already in `discarded`.
+priv fn downloads(folder: str, discarded: Vec<std.bytes.Bytes>) -> Vec<Download>
+    needs { std.sys.Process }
+    fails { kit.Failed }
+{
+    let command = std.sys.argv_command(["find", folder.clone(), "-type", "f", "-printf", "%T@ %s %p\\0"])
+    command.stdout = .Capture
+    let output = std.sys.run_bytes(command, 0) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot list $folder: ${kind.message()}"),
+    }
+    if !(output.status is .Code(0)) { fail kit.failed("cannot list all of $folder") }
+    let found: Vec<Download> = []
+    for file in parse(output.stdout.view_of()) { if !is_inside(file.path, discarded) { found.push(file.clone()) } }
+    found
+}
+
+/// Reads NUL-ended `SECONDS.FRACTION SIZE PATH` records, whose path is whatever bytes the file
+/// system holds.
+fn parse(records: [u8]) -> Vec<Download> {
+    let found: Vec<Download> = []
+    let start: u64 = 0
+    while start < records.len() {
+        let end = std.bytes.find_byte(records, start, records.len(), 0)
+        let time_end = std.bytes.find_byte(records, start, end, 32)
+        let size_start = if time_end < end { time_end + 1 } else { end }
+        let size_end = std.bytes.find_byte(records, size_start, end, 32)
+        if size_end < end {
+            let at = size_start
+            found.push(Download {
+                path: bytes(records[size_end + 1..end]),
+                modified: nanoseconds(std.text.from_utf8_lossy(records[start..time_end])),
+                size: std.bytes.parse_u64(records, 10, mut at) ?? 0,
+            })
+        }
+        start = end + 1
+    }
+    found
+}
+
+/// `SECONDS.FRACTION` as whole nanoseconds.
+priv fn nanoseconds(text: str) -> i64 {
+    let parts = text.split(".")
+    let seconds = std.text.parse_i64(parts[0]) ?? 0
+    let fraction = if parts.len() > 1 { "${parts[1]}000000000" } else { "000000000" }
+    seconds * 1_000_000_000 + (std.text.parse_i64(fraction[0..9]) ?? 0)
+}
+
+/// The databases directly in `folder`, each with its files' newest time and total size.
+priv fn databases(folder: str, files: Vec<Download>) -> Vec<Download> needs { std.sys.Fs } fails { kit.Failed } {
+    let found: Vec<Download> = []
+    for entry in list(folder)?.entries {
+        if !(entry.kind is .Dir) || entry.name.starts_with(".") { continue }
+        let path = sandbox.path("$folder/${entry.name}")
+        let database = Download { path: path.clone(), modified: 0, size: 0 }
+        for file in files {
+            if !is_inside(file.path, [path.clone()]) { continue }
+            database.size += file.size
+            if file.modified > database.modified { database.modified = file.modified }
+        }
+        found.push(database)
+    }
+    found
+}
+
+priv fn is_inside(path: std.bytes.Bytes, folders: [std.bytes.Bytes]) -> bool {
+    for folder in folders {
+        let prefix = folder.clone()
+        prefix.push_str("/")
+        if std.bytes.starts_with(path.view_of(), prefix.view_of()) { return true }
+    }
+    false
+}
+
+priv fn bytes(view: [u8]) -> std.bytes.Bytes {
+    let copy = std.bytes.Bytes.new()
+    copy.push_bytes(view)
+    copy
+}

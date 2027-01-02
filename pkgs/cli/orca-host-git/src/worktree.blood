@@ -1,0 +1,66 @@
+namespace hostgit
+
+fn Session.worktree(mut session: Session, args: [std.bytes.Bytes]) -> u8
+    needs { Posix, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Stop }
+{
+    match if args.len() > 1 { text(args[1]) } else { "" } {
+        // The jail would show every worktree outside the repository as prunable. List only reads
+        // the administrative files and prints what they say.
+        "list" => fail session.hosted(args),
+        // Prune can't tell a moved or half-made worktree, hidden by the jail, from a deleted one, and
+        // on the host it deletes inside whatever an entry under worktrees/ links to.
+        "prune" => return skipped("worktree prune"),
+        "add" => return session.add_worktree(args)?,
+        "remove" | "move" | "lock" | "unlock" => {
+            let operands = worktree_operands(args)?
+            for index in 0..operands.len() {
+                let named = operands[index].clone()
+                let path = if index == 0 { session.worktree_path(named)? } else { named.clone() }
+                // Git writes beside a worktree when it moves or removes one.
+                if physical("${parent(absolute(path, session.cwd))}/") is .Some(above) { session.extra.push(above) }
+            }
+        },
+        // Repair writes a .git file into each worktree it finds, so only the ones named are exposed.
+        "repair" => {
+            for named in worktree_operands(args)? {
+                let .Some(path) = physical(absolute(named, session.cwd)) else { fail refusal("no such directory: $named") }
+                session.extra.push(path)
+            }
+        },
+        _ => {},
+    }
+    fail session.jailed(args)
+}
+
+priv fn Session.add_worktree(mut session: Session, args: [std.bytes.Bytes]) -> u8
+    needs { Posix, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Stop }
+{
+    let asked = read_worktree_add(args)?
+    if !asked.checkout { fail session.hosted(args) }
+    let .Some(named) = asked.path else { fail refusal("worktree add needs a path") }
+    let adding = words(["worktree", "add", "--no-checkout"])
+    // Locked like Git's own add until the checkout is done.
+    if !asked.lock { add_texts(mut adding, ["--lock", "--reason", "initializing"]) }
+    add(mut adding, asked.args)
+    session.need_hosted(adding)?
+    let .Some(path) = physical(absolute(named, session.cwd)) else { fail refusal("no such directory: $named") }
+    let inner = session.clone()
+    let checked_out = try inner.check_out_in(path)
+    session.broker = inner.broker
+    let code = match checked_out {
+        .Ok(code) => code,
+        .Err(stop) => { stop.say(); stop.code },
+    }
+    if !asked.lock { session.need_jailed(words(["worktree", "unlock", "--", path]))? }
+    code
+}
+
+/// Git also names a worktree by the last components of its path.
+priv fn Session.worktree_path(mut session: Session, named: str) -> str
+    needs { Posix, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Stop }
+{
+    let path = absolute(named, session.cwd)
+    if exists(path) { return path }
+    let (_, listing) = session.ask(["worktree", "list", "--porcelain", "-z"])?
+    worktree_named(listing, named, path)?
+}

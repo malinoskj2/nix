@@ -1,0 +1,57 @@
+namespace qwen
+
+/// `words` run by `local-models` with a lease on a catalog model or a pack.
+fn leased(config: Settings, wanted: [str], words: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = ["local-models", "run", "--root", config.models.clone()]
+    for word in wanted { all.push(word.clone()) }
+    all.push("--")
+    for word in words { all.push(word.clone()) }
+    all
+}
+
+/// A supervised server command that leases what it loads each time llama-swap starts it.
+fn leased_server(config: Settings, source: Source, words: Vec<str>) -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {
+    if !has_tiers(config)? { return words.clone() }
+    let wanted: Vec<str> = []
+    if source.path != "" && config.env.get("MODEL_LOAD_ROOT").is_none() { wanted.push(name_of(folder_of(source.path))) }
+    if source.pack != "" { wanted.push("--generated"); wanted.push(source.pack.clone()) }
+    if wanted.is_empty() { return words.clone() }
+    let staged: Vec<str> = [config.program.clone(), "model-server", source.path.clone(), source.pack.clone()]
+    for word in words { staged.push(word.clone()) }
+    leased(config, wanted, staged)
+}
+
+/// `model-server MODEL PACK qwen-supervise ...`: runs the command with its catalog paths replaced by
+/// the leased ones.
+fn model_server(config: Settings, args: [str]) -> u8
+    needs { std.sys.Fs, std.sys.ProcSys, std.sys.Process }
+    fails { kit.Failed }
+{
+    if args.len < 3 || args[2] != SUPERVISOR { fail kit.usage("expected a supervised model server command") }
+    let (model, pack) = (args[0].clone(), args[1].clone())
+    let words = args[2..args.len].to_vec()
+    if model == "" {
+        let leased = config.env.get("MODEL_GENERATED_PATH") ?? ""
+        if pack == "" || leased == "" { fail kit.failed("expected a leased Basalt pack") }
+        replace(mut words, "$pack/$PACK_FILE", "$leased/$PACK_FILE")
+    } else {
+        if (config.env.get("MODEL_LOAD_ROOT") ?? "") == "" { fail kit.failed("expected a leased model directory") }
+        let alias = name_of(folder_of(model))
+        let selected = resolve_model(config, alias, name_of(model))?
+        replace(mut words, model, selected)
+        replace(mut words, "${folder_of(model)}/$REGULAR_PROJECTOR", "${folder_of(selected)}/$REGULAR_PROJECTOR")
+    }
+    turn_into(words, config.env)?
+}
+
+priv fn replace(mut words: Vec<str>, old: str, new: str) {
+    for i in 0..words.len() { if words[i] == old { words[i] = new.clone() } }
+}
+
+const SUPERVISOR: str = "qwen-supervise"
+
+fn supervised(config: Settings, words: Vec<str>) -> Vec<str> {
+    let all: Vec<str> = [SUPERVISOR, "--kill-after", config.stop_seconds.clone(), "--"]
+    for word in words { all.push(word.clone()) }
+    all
+}

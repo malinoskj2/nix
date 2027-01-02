@@ -1,0 +1,62 @@
+namespace sweep
+
+const SIGNATURE: str = "Signature: 8a477f597d28d172789f06886806bc55"
+const TARGET_DEPTH: u64 = 3
+const SCAN_SECONDS: u64 = 3600
+
+/// Every `target` directory at most three levels below the worktree that holds a valid cache tag,
+/// relative to the worktree.
+fn target_directories(worktree: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    collect(worktree, "", 1, mut found)
+    found
+}
+
+priv fn collect(worktree: str, parent: str, depth: u64, mut found: Vec<str>) needs { std.sys.Fs } {
+    for entry in std.sys.Fs.list("$worktree/$parent") ?? [] {
+        if entry.kind != .Dir || entry.name == ".git" || entry.name == "node_modules" || entry.name == ".tmp" { continue }
+        let path = "$parent${entry.name}"
+        if entry.name == "target" && is_cache("$worktree/$path") { found.push(path.clone()) }
+        if depth < TARGET_DEPTH { collect(worktree, "$path/", depth + 1, mut found) }
+    }
+}
+
+priv fn is_cache(dir: str) -> bool needs { std.sys.Fs } {
+    head("$dir/CACHEDIR.TAG", SIGNATURE.len()) is .Some(tag) && tag.view_of() == std.bytes.of_str(SIGNATURE).view_of()
+}
+
+/// Cargo rewrites existing files in place, which leaves their directories' times alone, so every
+/// file counts. A directory that can't be read in full is kept.
+fn is_stale(target: str, cutoff: i64) -> bool needs { std.sys.Process, std.sys.Stdio } {
+    match try kit.capture(["find", target.clone(), "-newermt", "@$cutoff", "-print", "-quit"], SCAN_SECONDS) {
+        .Ok(newer) => newer.is_empty(),
+        .Err(failure) => {
+            std.sys.Stdio.eprintln("$TOOL: kept $target: ${failure.message}")
+            false
+        },
+    }
+}
+
+fn size_of(target: str) -> u64 needs { std.sys.Process } fails { kit.Failed } {
+    let words = std.text.split_whitespace(kit.capture(["du", "-sb", "--", target.clone()], SCAN_SECONDS)?)
+    let bytes: Option<u64> = if words.is_empty() { .None } else { try std.num.parse_u64(words[0]) }
+    bytes ?? { fail kit.failed("du printed no size") }
+}
+
+/// A process in the worktree can swap a directory for a link at any time, so every directory down
+/// to the target's parent is opened in turn without following one, and `rm` works below that open
+/// directory.
+fn remove(worktree: str, target: str)
+    needs { std.os.Libc, std.sys.Process }
+    fails { kit.Failed }
+{
+    let parts = target.split("/")
+    let dir = std.os.DirFd.open_dir_nofollow(worktree) catch { e => fail kit.failed("$worktree: ${e.message()}") }
+    defer dir.close_quiet()
+    for i in 0..parts.len() - 1 {
+        let inner = dir.open_dir_at_nofollow(parts[i]) catch { e => fail kit.failed("${parts[i]}: ${e.message()}") }
+        std.mem.replace(mut dir, move inner).close_quiet()
+    }
+    let parent = "/proc/${std.sys.Process.pid()}/fd/${dir.raw_fd()}"
+    let _ = kit.capture(["rm", "-rf", "--one-file-system", "--", "$parent/target"], SCAN_SECONDS)?
+}

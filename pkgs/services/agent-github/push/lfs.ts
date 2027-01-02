@@ -42,11 +42,6 @@ export function parsePointer(data: Buffer): LfsObject | undefined {
   return { oid, size };
 }
 
-export function objectPath(directory: string, oid: string): string {
-  return join(directory, oid.slice(0, 2), oid.slice(2, 4), oid);
-}
-
-// Reads blobs through the caller's git, so the client can use safe-git and the broker plain git.
 export async function pointersIn(
   revList: () => Promise<string>,
   catFile: (args: readonly string[], input: string) => Promise<Buffer>,

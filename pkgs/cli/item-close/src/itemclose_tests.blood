@@ -1,0 +1,30 @@
+namespace itemclose
+
+test "only a plain positive number is an item" {
+    for good in ["1", "42", "900"] { assert is_item_number(good) }
+    for bad in ["", "0", "042", "-1", "+1", "1.5", "4 2", "x"] { assert !is_item_number(bad) }
+}
+
+test "a landing names a dispatch, a tool and two full commits" {
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    let long = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+    assert parse_landing([])?.is_none()
+    assert parse_landing("ctx_a-B_1 nix-land $sha $long".split(" "))?.is_some()
+    for bad in [
+        "ctx_ nix-land $sha $sha", "ctx_a.b nix-land $sha $sha", "a nix-land $sha $sha", "ctx_a land $sha $sha",
+        "ctx_a nix-land 0123456 $sha", "ctx_a nix-land $sha ${sha.upper()}",
+    ] {
+        let parsed = try parse_landing(bad.split(" "))
+        assert parsed is .Err(failure) && failure.code == 2
+    }
+}
+
+test "a path follows the project in an ID" {
+    assert path_of("repo::/a/b") == "/a/b"
+    assert path_of("/a/b") == "/a/b"
+}
+
+test "a superseded dispatch is settled and its successor has the link's state" {
+    let item = std.json.decode<Item>("{\"status\":\"open\",\"links\":[{\"kind\":\"dispatch\",\"ref\":\"ctx_b\",\"latest\":\"ctx_c\",\"state\":\"running\"},{\"kind\":\"dispatch\",\"ref\":\"ctx_a\",\"latest\":null,\"state\":\"completed\"},{\"kind\":\"dispatch\",\"ref\":\"ctx_d\",\"state\":null},{\"kind\":\"dispatch\",\"ref\":\"ctx_e\",\"neverStarted\":true},{\"kind\":\"pr\",\"ref\":\"ctx_f\"},{\"kind\":\"dispatch\",\"ref\":\"ctx_g\",\"latest\":\"ctx_g\",\"state\":\"stopped\"}]}")?
+    assert dispatches(item.links ?? []) == [("ctx_a", true), ("ctx_b", true), ("ctx_c", false), ("ctx_d", false), ("ctx_g", true)]
+}

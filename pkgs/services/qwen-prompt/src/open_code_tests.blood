@@ -1,0 +1,60 @@
+namespace qwen
+
+fn two_models() -> Vec<Listed> { [listed(.Regular, "a", "A"), listed(.Bonsai, "b", "B \"x\"")] }
+
+test "reads OpenCode's version, colored or not" {
+    assert open_code_major("opencode v2.3.0\n")? == 2
+    assert open_code_major("2.1.0")? == 2
+    assert open_code_major("\u{1b}[1mopencode\u{1b}[0m \u{1b}[2mv\u{1b}[0m\u{1b}[1m3.0.0\u{1b}[0m\n")? == 3
+    for odd in ["", "junk", "v2", "opencode two.0"] { assert (try open_code_major(odd)).is_err() }
+}
+
+test "lists each model with the efforts its template accepts" {
+    let config = std.json.Value.parse(only_local(1234, two_models(), "b"))?
+    assert field(config, "model").as_str() == .Some("local-qwen/b")
+    assert field(config, "small_model").as_str() == .Some("local-qwen/b")
+    let provider = field(field(config, "providers"), "local-qwen")
+    assert field(field(provider, "settings"), "baseURL").as_str() == .Some("http://127.0.0.1:1234/v1")
+    let models = field(provider, "models")
+    assert field(field(models, "a"), "capabilities").encode() == r#"{"reasoning":{"supported":true,"effort":["low","xhigh","high"]}}"#
+    assert field(field(models, "a"), "settings").encode() == r#"{"reasoningEffort":"high"}"#
+    assert field(field(models, "b"), "capabilities").encode() == r#"{"reasoning":{"supported":true,"effort":["low","medium","xhigh"]}}"#
+    assert field(field(models, "b"), "limit").encode() == r#"{"context":262144,"output":16384}"#
+    assert field(field(models, "b"), "name").as_str() == .Some("B \"x\"")
+}
+
+test "small requests go to the model called qwen" {
+    let config = std.json.Value.parse(only_local(1, [listed(.Regular, "qwen", "Q")], "qwen"))?
+    assert field(config, "small_model").as_str() == .Some("local-qwen/qwen")
+}
+
+test "the local provider joins the user's configuration" {
+    let text = with_local(r#"{"model":"v/x","providers":{"v":{"name":"V"},"local":{"old":1}},"b":[1,2.50]}"#, 7, two_models())?
+    let config = std.json.Value.parse(text)?
+    assert text.starts_with(r#"{"$schema":"https://opencode.ai/config.json","providers":{"v":{"name":"V"},"local":{"package":"#)
+    assert text.ends_with(r#"},"model":"v/x","b":[1,2.50]}"#)
+    assert field(field(field(config, "providers"), "local"), "name").as_str() == .Some("Local")
+    for broken in ["{", "[]", "3"] { assert (try with_local(broken, 7, two_models())).is_err() }
+    assert with_local("", 7, two_models())?.starts_with(r#"{"$schema":"https://opencode.ai/config.json","providers":{"local":"#)
+}
+
+test "a chosen model overrides the starting agent's and keeps its other settings" {
+    let text = with_startup_model(r#"{"agents":{"custom":{"model":"v/x","temperature":0.5},"z":{}},"b":1}"#, "custom", "local/a")?
+    assert text == r#"{"agents":{"custom":{"model":"local/a","temperature":0.5},"z":{}},"b":1,"model":"local/a"}"#
+    assert with_startup_model(" ", "build", "m/n")? == r#"{"model":"m/n","agents":{"build":{"model":"m/n"}}}"#
+}
+
+test "finds the address of OpenCode's server" {
+    assert address_in("starting\nserver listening on http://127.0.0.1:4096\n") == "http://127.0.0.1:4096"
+    assert address_in("server listening on http://127.0.0.1:40") == ""
+    assert address_in("server listening on http://10.0.0.1:4096\n") == ""
+}
+
+test "llama-swap's settings quote commands for its shell" {
+    provide { std.sys.SystemEnv } {
+        let config = test_settings("/r", [])?
+        let plan = SwapPlan { folder: "/f", port: 1, key: "k", load_timeout_s: 3, shows_loading: true }
+        let text = swap_config(config, plan, [Served { alias: "qwen", title: "T", port: 9, words: ["run", "a b", "it's", "", "-x=1,2"], ttl_s: 30 }])
+        assert text == r#"{"apiKeys":["k"],"healthCheckTimeout":15,"sendLoadingState":true,"logToStdout":"proxy,upstream,http","models":{"qwen":{"name":"T","cmd":"run 'a b' 'it'\"'\"'s' '' -x=1,2","proxy":"http://127.0.0.1:9","checkEndpoint":"/health","ttl":30,"unloadTimeout":40}}}"#
+    }
+}

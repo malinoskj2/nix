@@ -34,6 +34,7 @@
     reddit-read
     tiktok-search
     vulkan-tools
+    youtube-captions
     yt-dlp
 
     media-web

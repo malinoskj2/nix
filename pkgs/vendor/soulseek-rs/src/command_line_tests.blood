@@ -1,0 +1,39 @@
+namespace soulseek
+
+test "an option's value is not taken for the command" {
+    let line = read_command_line(["--username", "someone", "-c", "4", "search", "aphex twin"])
+    assert line.words == ["search", "aphex twin"]
+    assert line.has(["-u", "--username"])
+    assert line.logs_in()
+}
+
+test "the config file is read from both spellings" {
+    assert read_command_line(["--config", "a.toml", "get"]).config == .Some("a.toml")
+    assert read_command_line(["--config=b.toml", "get"]).config == .Some("b.toml")
+    assert read_command_line(["get", "--config"]).config == .None
+}
+
+test "words after -- are never options" {
+    let line = read_command_line(["search", "--", "--help", "-u"])
+    assert line.words == ["search", "--help", "-u"]
+    assert line.options.is_empty()
+}
+
+test "only a daemon start gets the watchdog" {
+    assert read_command_line(["daemon"]).starts_daemon()
+    assert read_command_line(["--bind", "127.0.0.1", "daemon", "--foreground"]).starts_daemon()
+    for control in ["status", "stop", "token", "help"] { assert !read_command_line(["daemon", control.clone()]).starts_daemon() }
+    assert !read_command_line(["daemon", "--help"]).starts_daemon()
+    assert !read_command_line(["search", "daemon"]).starts_daemon()
+}
+
+test "asking for help or the version only informs" {
+    for option in ["--help", "-h", "-V", "--version", "help"] { assert read_command_line([option.clone()]).only_informs() }
+    assert read_command_line(["search", "-h"]).only_informs()
+    assert !read_command_line(["config", "list"]).only_informs()
+}
+
+test "no command opens the interface, which shares and logs in" {
+    assert !read_command_line([]).only_informs()
+    assert !read_command_line(["--no-daemon"]).only_informs()
+}

@@ -1,0 +1,74 @@
+namespace video
+
+/// Local containers only: a playlist or a network address in the input can't reach another file.
+const DEMUX: [str; 4] = ["-protocol_whitelist", "file", "-format_whitelist", "mov,matroska,webm"]
+
+const ENTRIES: str = "stream=codec_type,codec_name,pix_fmt,width,height,field_order,color_space,color_range,color_transfer,color_primaries,sample_aspect_ratio,nb_frames:stream_disposition=attached_pic:stream_side_data=side_data_type"
+
+@derive(Copy, std.Json)
+priv struct Disposition { attached_pic: i64 = 0 }
+
+@derive(std.Json)
+pub struct Stream {
+    pub codec_type: str
+    pub codec_name: str = ""
+    pub pix_fmt: str = ""
+    pub width: i64 = 0
+    pub height: i64 = 0
+    pub field_order: str = ""
+    pub color_space: str = ""
+    pub color_range: str = ""
+    pub color_transfer: str = ""
+    pub color_primaries: str = ""
+    pub sample_aspect_ratio: str = ""
+    pub nb_frames: str = ""
+    disposition: Disposition = Disposition {}
+    side_data_list: Vec<std.json.Value> = []
+}
+
+@derive(std.Json)
+priv struct Probed { streams: Vec<Stream> = [] }
+
+pub struct Media { pub video: Stream, pub audio: Vec<str> }
+
+fn probe(path: str) -> Media needs { std.sys.Process } fails { kit.Failed } {
+    let argv: Vec<str> = ["ffprobe", "-v", "error"]
+    argv.append_cloned(DEMUX.to_vec())
+    argv.append_cloned(["-show_entries", ENTRIES, "-of", "json", path.clone()])
+    read_probe(kit.capture(argv, 15)?)?
+}
+
+fn read_probe(text: str) -> Media fails { kit.Failed } {
+    let probed = std.json.decode<Probed>(text) catch { e => fail kit.failed("ffprobe gave no stream list: $e") }
+    let audio = [stream.codec_name.clone() for stream in probed.streams if stream.codec_type == "audio"]
+    let videos = [stream.clone() for stream in probed.streams if stream.codec_type == "video"]
+    if videos.len() != 1 || !videos[0].is_plain() || audio.len() + 1 != probed.streams.len() {
+        fail kit.failed("unsupported media or metadata; use ffmpeg with explicit settings")
+    }
+    Media { video: videos[0].clone(), audio }
+}
+
+/// Whether re-encoding as 8-bit BT.709 4:2:0 loses nothing the stream declares.
+fn Stream.is_plain(video: Stream) -> bool {
+    let plain_color = [tag.is_empty() || tag == "bt709" for tag in [video.color_space.clone(), video.color_primaries.clone(), video.color_transfer.clone()]]
+    video.disposition.attached_pic == 0 && video.pix_fmt == "yuv420p" && video.width % 2 == 0 && video.height % 2 == 0
+        && video.side_data_list.is_empty()
+        && (video.field_order.is_empty() || video.field_order == "progressive")
+        && (video.color_range.is_empty() || video.color_range == "tv")
+        && !plain_color.contains(false)
+}
+
+/// Whether `result` is H.264 with every property this source declares.
+fn Media.kept_by(source: Media, result: Media) -> bool {
+    let declared = source.video.properties()
+    let kept = result.video.properties()
+    for i in 0..declared.len() { if !declared[i].is_empty() && declared[i] != kept[i] { return false } }
+    result.video.codec_name == "h264" && source.audio == result.audio
+}
+
+priv fn Stream.properties(s: Stream) -> Vec<str> {
+    [
+        "${s.width}x${s.height}", s.color_space.clone(), s.color_primaries.clone(), s.color_transfer.clone(),
+        s.color_range.clone(), s.sample_aspect_ratio.clone(), s.nb_frames.clone(),
+    ]
+}

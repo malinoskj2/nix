@@ -12,6 +12,21 @@ LOGIN_USERS = Path.home() / ".local/share/Steam/config/loginusers.vdf"
 TMP = Path("/tmp")
 PROC = Path("/proc")
 PROXY_VARIABLES = {"http_proxy", "https_proxy", "all_proxy", "no_proxy"}
+HELP = """\
+Usage: sandbox-steam [--online] [STEAM_ARGUMENT...]
+       sandbox-steam [--online] -- STEAM_ARGUMENT...
+
+Start Steam on the sandbox display, offline when a saved login allows it.
+
+Options:
+  --online    start Steam online; a game launched then ends one the human is playing on the host
+  -h, --help  show this help
+
+Both options count anywhere before `--`; everything else goes to Steam.
+
+Example:
+  swaymsg exec -- sandbox-steam -applaunch 3010850
+"""
 
 
 def log(message: str) -> None:
@@ -72,7 +87,20 @@ def sway_xwayland_display() -> str | None:
     return displays[0] if len(displays) == 1 else None
 
 
+def split_arguments(args: list[str]) -> tuple[set[str], list[str]]:
+    """Return our own options and the arguments for Steam."""
+    end = args.index("--") if "--" in args else len(args)
+    own = {"--online", "-h", "--help"}
+    return own.intersection(args[:end]), [arg for arg in args[:end] if arg not in own] + args[end + 1 :]
+
+
 def main() -> None:
+    options, args = split_arguments(sys.argv[1:])
+    if options & {"-h", "--help"}:
+        print(HELP, end="")
+        return
+    online = "--online" in options
+
     # Steam's bubblewrap needs user namespaces, which Docker's default seccomp profile refuses.
     if seccomp_filtered():
         log(
@@ -90,11 +118,6 @@ def main() -> None:
     if display is None:
         log("can't find sway's Xwayland display; run `sandbox-display up` and check $XDG_RUNTIME_DIR/logs")
         sys.exit(1)
-
-    args = sys.argv[1:]
-    online = args[:1] == ["--online"]
-    if online:
-        args = args[1:]
 
     # A running client keeps its mode and rewrites the file when it exits.
     if steam_running():

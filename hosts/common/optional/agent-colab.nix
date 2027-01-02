@@ -23,11 +23,11 @@ in
       description = "User whose desktop keyring holds the login of the `colab` command.";
     };
     unitsPerDay = lib.mkOption {
-      type = lib.types.numbers.positive;
-      default = 15;
+      type = lib.types.nullOr lib.types.numbers.positive;
+      default = null;
       description = ''
-        Compute units after which no further job starts in a UTC day. A job that is already
-        running may go past it.
+        Compute units after which no further job starts in a UTC day, or null for no limit. A job
+        that is already running may go past it.
       '';
     };
     gpus = lib.mkOption {

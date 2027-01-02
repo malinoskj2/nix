@@ -1,0 +1,58 @@
+namespace qwen
+
+/// A request to a server on this computer.
+pub struct Ask {
+    pub url: str
+    pub method: str = "GET"
+    pub authorization: str = ""
+    pub timeout_ms: u64
+}
+
+@derive(Eq, Show)
+pub struct Reply { pub status: u64, pub body: str }
+
+fn Reply.is_ok(reply: Reply) -> bool { reply.status >= 200 && reply.status < 300 }
+
+priv const ASK_SLICE_NS: u64 = 20_000_000
+
+/// Sends through curl, which reads the key from a pipe. Calls `meanwhile` as it waits; a failure
+/// there ends the request.
+fn send(ask: Ask, env: std.sys.EnvMap, meanwhile: || -> Result<(), kit.Failed>) -> Reply
+    needs { std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let config = "url = ${quoted(ask.url)}\nrequest = ${ask.method}\nmax-time = ${(ask.timeout_ms + 999) / 1000}\n"
+    if ask.authorization != "" { config.push("header = ${quoted("Authorization: ${ask.authorization}")}\n") }
+    config.push("max-filesize = 1048576\nnoproxy = \"*\"\nproto = \"=http\"\nsilent\nshow-error\ngloboff\nwrite-out = \"%{stderr}%{http_code}\"\n")
+    let command = command_for(["curl", "--disable", "--config", "-"], env)?
+    let child = std.sys.spawn_io(command, .{ stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true }) catch {
+        e => fail cannot("run", e),
+    }
+    let sent = try {
+        try { child.write_all(std.bytes.of_str(config).view_of())? } catch { e => fail cannot("write to", e) }
+        child.close_stdin()
+        loop {
+            if (child.wait_within(ASK_SLICE_NS) catch { e => fail cannot("wait for", e) }).is_some() { break }
+            meanwhile()?
+        }
+    }
+    if sent is .Err(reason) {
+        std.sys.IoChild.abort(move child)
+        fail reason.clone()
+    }
+    let output = std.sys.IoChild.close(move child) catch { e => fail cannot("read from", e) }
+    if !(output.status is .Code(0)) { fail kit.failed("no answer from ${ask.url}: ${output.stderr.trim()}") }
+    Reply { status: std.num.parse_u64(output.stderr.trim()) ?? 0, body: output.stdout }
+}
+
+/// A port nothing listens on now.
+fn free_port() -> u64 needs { std.sys.Net } fails { kit.Failed } {
+    try {
+        let probe = std.sys.Net.listen(std.sys.SocketAddr.localhost(0), .{})?
+        let port = try std.sys.Net.local_port(probe)
+        std.sys.Net.close_quiet(move probe)
+        port?.to_u64()
+    } catch {
+        e => fail cannot("find a free port", e),
+    }
+}

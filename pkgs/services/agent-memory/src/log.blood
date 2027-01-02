@@ -1,0 +1,88 @@
+namespace memory
+
+const EVENT_LINES: u64 = 1_000
+const EVENT_BYTES: u64 = 2_097_152
+const MOST_TRIES: u64 = 3
+
+/// Something that happened to the jobs. `kind` is `closed`, `would-close`, `not-closed`,
+/// `nothing-to-close`, `room` or `limit`.
+@derive(std.Json)
+pub struct Event {
+    pub id: u64 = 0
+    pub at: str
+    pub kind: str
+    pub message: str
+    pub place: str = ""
+    pub free: u64 = 0
+    pub stalled_percent: u64 = 0
+    /// How many jobs may run from then on, `.None` for any number.
+    pub allowed: Option<u64> = .None
+    @std.Json(omit_empty)
+    pub job: Option<Job> = .None
+}
+
+/// An event Orca hasn't heard of yet.
+@derive(Copy, std.Json)
+pub struct Untold { pub id: u64, pub tries: u64 = 0 }
+
+/// What outlives a restart.
+@derive(std.Json)
+pub struct Kept {
+    pub next: u64 = 1
+    pub allowed: Option<u64> = .None
+    pub lowered: bool = false
+    pub untold: Vec<Untold> = []
+}
+
+fn read_kept(folder: str) -> Kept needs { std.sys.Fs } {
+    (try std.json.decode<Kept>(text_of("$folder/state.json"))).ok() ?? Kept {}
+}
+
+fn Kept.save(k: Kept, folder: str) needs { std.sys.Fs, std.sys.Stdio } {
+    try { std.sys.Fs.write_atomic("$folder/state.json", std.json.encode(k))? } catch {
+        e => std.sys.Stdio.eprintln("$TOOL: cannot save the number of jobs: $e"),
+    }
+}
+
+fn append_event(folder: str, event: Event) needs { std.sys.Fs, std.sys.Stdio } {
+    let path = "$folder/events.jsonl"
+    try { append_line(path, std.json.encode(event))? } catch {
+        e => std.sys.Stdio.eprintln("$TOOL: cannot write the event down: $e"),
+    }
+}
+
+priv fn append_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let fd: std.os.Fd = std.sys.Fs.open(path, .Append)?
+    defer std.sys.Fs.close_quiet(move fd)
+    std.sys.Fs.write_all(fd, "$line\n")?
+    if std.sys.Fs.size(fd)? < EVENT_BYTES { return }
+    let lines = text_of(path).trim().lines()
+    let text = ""
+    for i in lines.len() - std.num.min(lines.len(), EVENT_LINES)..lines.len() { text = "$text${lines[i]}\n" }
+    std.sys.Fs.write_atomic(path, text)?
+}
+
+/// The newest `most` events since `since`, oldest first.
+fn read_events(folder: str, since: std.time.Timestamp, most: u64) -> Vec<Event> needs { std.sys.Fs } {
+    let found: Vec<Event> = []
+    for line in text_of("$folder/events.jsonl").lines() {
+        let .Some(event) = (try std.json.decode<Event>(line)).ok() else { continue }
+        let .Some(at) = (try std.time.parse_rfc3339(event.at)).ok() else { continue }
+        if at >= since { found.push(event) }
+    }
+    let skipped = found.len() - std.num.min(found.len(), most)
+    [found[i].clone() for i in skipped..found.len()]
+}
+
+/// Whether Orca should hear of an event: a job went, or there is room again.
+fn is_news(event: Event) -> bool { event.kind == "closed" || event.kind == "not-closed" || event.kind == "room" }
+
+/// Takes the answer of one attempt to tell Orca about everything untold.
+fn Kept.told(mut k: Kept, heard: bool) {
+    if heard {
+        k.untold = []
+        return
+    }
+    for u in mut k.untold { u.tries += 1 }
+    k.untold.retain { u => u.tries < MOST_TRIES }
+}

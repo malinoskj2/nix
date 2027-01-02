@@ -1,0 +1,6 @@
+Package {
+    name: "orca-host-git"
+    entry: "hostgit.main"
+    caps: [.Env, .Fs, .Process, .Random, .Stdio]
+    ffi: Ffi { symbols: ["chdir", "close", "execve", "getgid", "getpid", "getuid", "kill", "open"] }
+}

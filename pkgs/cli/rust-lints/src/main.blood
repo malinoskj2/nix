@@ -1,0 +1,75 @@
+namespace lints
+
+const TOOL: str = "rust-lints"
+const FAILED: u8 = 2
+
+@derive(Copy, cli.Value)
+pub enum Format { Human, Json }
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Run Jesse's Rust lint set (Clippy levels, clippy.toml and Dylint) on a Cargo project without modifying it.",
+    after_help: "Exit codes: 0 clean, 1 findings, 2 the project failed to build, its configuration is invalid or a tool failed.\n\nExamples:\n  rust-lints\n  rust-lints --package app --json\n  rust-lints -- --features extra",
+)
+pub struct Args {
+    @cli.Command(value_name: "PATH", help: "Cargo.toml of the package or workspace")
+    manifest_path: Option<str>
+    @cli.Command(value_name: "FORMAT", help: "Report format, human or json [default: human]")
+    message_format: Option<Format>
+    @cli.Command(help: "Print one JSON document")
+    json: bool
+    @cli.Command(short: "v", help: "Print each rendered diagnostic")
+    verbose: bool
+    @cli.Command(help: "Pass --offline to Cargo")
+    offline: bool
+    @cli.Command(short: "p", value_name: "PACKAGE", help: "Lint only this workspace member (repeatable)")
+    package: Vec<str>
+    @cli.Command(help: "Skip the Clippy pass")
+    no_clippy: bool
+    @cli.Command(help: "Skip the Dylint pass")
+    no_dylint: bool
+    @cli.Command(help: "Print the merged lint flags and exit")
+    print_flags: bool
+    @cli.Command(help: "Print where the lint levels, clippy.toml and Dylint sources live")
+    paths: bool
+    @cli.Command(positional: true, value_name: "CARGO_ARGS", help: "Extra arguments for both Cargo passes, after --")
+    cargo_args: Vec<str>
+}
+
+/// What a failed run prints in place of a report.
+@derive(std.Json)
+priv struct Failure { status: str, errors: Vec<str> }
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    kit.run<Args>(TOOL) { args => try lint(args) }
+}
+
+fn lint(args: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let json = args.json || (args.message_format is .Some(format) && format is .Json)
+    let data = std.sys.Env.var_non_empty("RUST_LINTS_DATA") ?? ""
+    if data.is_empty() { fail stopped("RUST_LINTS_DATA isn't set; run the installed rust-lints") }
+    if args.paths { return kit.print(paths(data)?)? }
+    let report = run(args, data) catch {
+        failure => {
+            if !json { fail failure }
+            print_report(Failure { status: "failed", errors: [failure.message.clone()] })?
+            std.sys.Process.exit(FAILED)
+            return
+        },
+    }
+    let detail: Detail = if args.print_flags { .Flags } else if args.verbose { .Rendered } else { .Lines }
+    if json { print_report(report)? } else { kit.print(report.text(detail))? }
+    if !args.print_flags && report.outcome() != .Clean { std.sys.Process.exit(report.outcome().code()) }
+}
+
+/// Every failure is a 2, since 1 means findings.
+fn stopped(message: str) -> kit.Failed { kit.Failed { code: FAILED, ..kit.failed(message) } }
+
+priv fn paths(data: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    "lints.toml: $data/lints.toml\nclippy.toml: $data/clippy.toml\ndylint sources: $data/dylint/src\ndylint library: ${library(data)?}\n"
+}
+
+priv fn print_report<T: std.Json>(value: T) needs { std.sys.Stdio } fails { kit.Failed } {
+    let options = std.json.PrettyOptions { escape_non_ascii: true }
+    kit.print("${std.json.encode_pretty_with(value, options)}\n")?
+}

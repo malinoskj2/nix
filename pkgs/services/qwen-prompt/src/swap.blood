@@ -1,0 +1,157 @@
+namespace qwen
+
+/// A model llama-swap can start: its name there, its title, where it listens and the command.
+pub struct Served { pub alias: str, pub title: str, pub port: u64, pub words: Vec<str>, pub ttl_s: u64 = 0 }
+
+/// llama-swap's own settings.
+pub struct SwapPlan {
+    pub folder: str
+    pub port: u64
+    pub key: str
+    pub load_timeout_s: u64
+    /// Whether answers say that the model is loading.
+    pub shows_loading: bool
+}
+
+fn swap_config(config: Settings, plan: SwapPlan, models: Vec<Served>) -> str {
+    let listed = Members {}
+    for model in models {
+        let words = [shell_quoted(word) for word in model.words]
+        listed.set(model.alias, "{\"name\":${quoted(model.title)},\"cmd\":${quoted(std.text.join(words, " "))},\"proxy\":\"http://127.0.0.1:${model.port}\",\"checkEndpoint\":\"/health\",\"ttl\":${model.ttl_s},\"unloadTimeout\":${config.unload_s}}")
+    }
+    "{\"apiKeys\":[${quoted(plan.key)}],\"healthCheckTimeout\":${std.num.max(15, plan.load_timeout_s)},\"sendLoadingState\":${plan.shows_loading},\"logToStdout\":\"proxy,upstream,http\",\"models\":${listed.text()}}"
+}
+
+fn shell_quoted(word: str) -> str {
+    let is_plain = word != ""
+    for byte in std.bytes.of_str(word) {
+        let is_word = (byte >= 48 && byte <= 57) || is_letter(byte) || byte == 95
+        if !is_word && !"@%+=:,./-".contains(std.text.from_utf8_lossy([byte])) { is_plain = false }
+    }
+    if is_plain { word.clone() } else { "'${word.replace("'", "'\"'\"'")}'" }
+}
+
+/// A running llama-swap. With a log, its output goes there; otherwise to standard error.
+pub linear struct Swap { priv work: Work, priv log: Option<SessionLog>, pub port: u64, priv key: str }
+
+/// Starts llama-swap and waits until it answers. Takes the log in any case.
+fn Swap.start(config: Settings, plan: SwapPlan, models: Vec<Served>, move log: Option<SessionLog>, stops: Stops) -> Swap
+    needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let has_log = log.is_some()
+    let work = match try launch_swap(config, plan, models, has_log) {
+        .Ok(started) => move started,
+        .Err(reason) => { close_log(move log); fail reason },
+    }
+    let swap = Swap { work: move work, log: move log, port: plan.port, key: plan.key.clone() }
+    if (try swap.await_ready(config, stops)) is .Err(reason) {
+        swap.work.stop(10, true)
+        Swap.close(move swap)
+        fail reason.clone()
+    }
+    swap
+}
+
+priv fn launch_swap(config: Settings, plan: SwapPlan, models: Vec<Served>, has_log: bool) -> Work
+    needs { std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let path = "${plan.folder}/llama-swap.json"
+    write_private(path, swap_config(config, plan, models))?
+    let words: Vec<str> = ["llama-swap", "-config", path, "-listen", "127.0.0.1:${plan.port}"]
+    Work.start(if has_log { guarded_child(config, words) } else { guarded_to_stderr(config, words) }, config.env, .{
+        stdin: .Null,
+        stdout: if has_log { .Capture } else { .Inherit },
+        stderr: if has_log { .MergeStdout } else { .Inherit },
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    })?
+}
+
+priv fn close_log(move log: Option<SessionLog>) needs { std.sys.Fs } {
+    if move log is .Some(open) { SessionLog.close(move open) }
+}
+
+priv fn Swap.close(move swap: Swap) needs { std.sys.Fs, std.sys.Process } {
+    let Swap { work, log, .. } = move swap
+    Work.close(move work)
+    close_log(move log)
+}
+
+priv fn Swap.await_ready(mut swap: Swap, config: Settings, stops: Stops)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let timer = std.time.Timer.start()
+    let health = Ask { url: "http://127.0.0.1:${swap.port}/health", timeout_ms: 2000 }
+    loop {
+        let answer = try send(health, config.env) { => try { swap.follow()?; stops.check()? } }
+        match answer {
+            .Ok(reply) => if reply.status == 200 { return },
+            .Err(reason) => if reason.kind == INTERRUPTED { fail reason },
+        }
+        stops.check()?
+        if swap.work.ended_within(0)? is .Some(exit) { fail kit.failed("llama-swap exited with code ${status_of(exit)}") }
+        if timer.elapsed_ms() >= 30_000 { fail kit.failed("timed out starting llama-swap") }
+        std.time.sleep(std.time.millis(100))
+    }
+}
+
+/// Moves what llama-swap printed to the log.
+fn Swap.follow(mut swap: Swap) needs { std.sys.Fs } fails { kit.Failed } {
+    match move std.mem.replace(mut swap.log, .None) {
+        .None => {},
+        .Some(open) => {
+            let log = move open
+            let moved = try copy_output(mut swap.work, mut log)
+            close_log(move std.mem.replace(mut swap.log, .Some(move log)))
+            moved?
+        },
+    }
+}
+
+priv fn copy_output(mut work: Work, mut log: SessionLog) needs { std.sys.Fs } fails { kit.Failed } {
+    let printed = std.bytes.Bytes.new()
+    loop {
+        printed.clear()
+        let more = work.read(mut printed, 0)?
+        if printed.len() == 0 { return }
+        log.write(printed.view_of())?
+        if !more { return }
+    }
+}
+
+/// Loads the one model and waits for it.
+fn Swap.load(mut swap: Swap, config: Settings, timeout_s: u64, stops: Stops)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let ask = Ask {
+        url: "http://127.0.0.1:${swap.port}/upstream/qwen/health", authorization: "Bearer ${swap.key}", timeout_ms: (timeout_s + 15) * 1000,
+    }
+    let reply = send(ask, config.env) { => try { swap.follow()?; stops.check()? } }?
+    if !reply.is_ok() { fail kit.failed("loading Qwen failed with HTTP ${reply.status}: ${reply.body.trim()}") }
+}
+
+/// Unloads the models, then ends llama-swap and everything in its group.
+fn Swap.stop(move swap: Swap, config: Settings)
+    needs { std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Stdio }
+{
+    let grace_s = config.unload_s + 10
+    if !swap.work.ended() {
+        let ask = Ask {
+            url: "http://127.0.0.1:${swap.port}/api/models/unload", method: "POST", authorization: "Bearer ${swap.key}", timeout_ms: grace_s * 1000,
+        }
+        let answer = try send(ask, config.env) { => swap.follow() ?? (); .Ok(()) }
+        let problem = match answer {
+            .Ok(reply) => if reply.is_ok() { "" } else { "HTTP ${reply.status}" },
+            .Err(reason) => reason.message,
+        }
+        if problem != "" { std.sys.Stdio.eprintln("Unloading llama-swap's models failed: $problem") }
+    }
+    swap.work.stop(grace_s, true)
+    swap.follow() ?? ()
+    Swap.close(move swap)
+}

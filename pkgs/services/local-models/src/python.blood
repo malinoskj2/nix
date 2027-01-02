@@ -1,0 +1,124 @@
+namespace models
+
+/// A call in Python source, such as `snapshot_download("org/model", revision=pin)`.
+pub struct Call { pub name: str, pub args: Vec<Argument>, pub at: u64 }
+
+pub struct Argument { pub name: Option<str>, pub value: str }
+
+/// Bytes of one call's arguments that are read before it counts as unreadable.
+const LONGEST_CALL: u64 = 6000
+
+/// Python source with comments and triple-quoted strings blanked out, every line in its place.
+fn code_only(text: str) -> str {
+    let bytes = std.bytes.of_str(text)
+    let source = bytes.view_of()
+    let out = std.bytes.Bytes.with_capacity(source.len)
+    let at: u64 = 0
+    while at < source.len {
+        let quote = quote_length(source, at)
+        let end = at + 1
+        if quote > 0 { end = string_end(source, at, quote) } else if source[at] == '#' {
+            while end < source.len && source[end] != '\n' { end += 1 }
+        }
+        let blank = quote == 3 || source[at] == '#'
+        for i in at..end { out.push_byte(if blank && source[i] != '\n' { ' ' } else { source[i] }) }
+        at = end
+    }
+    std.text.from_utf8_lossy(out.view_of())
+}
+
+/// 3 or 1 when a triple-quoted or plain string starts at `at`, and 0 otherwise.
+priv fn quote_length(source: [u8], at: u64) -> u64 {
+    let c = source[at]
+    if c != '"' && c != '\'' { return 0 }
+    if at + 2 < source.len && source[at + 1] == c && source[at + 2] == c { 3 } else { 1 }
+}
+
+priv fn string_end(source: [u8], start: u64, quote: u64) -> u64 {
+    let c = source[start]
+    let at = start + quote
+    while at < source.len && !(source[at] == c && (quote == 1 || quote_length(source, at) == 3)) && (quote == 3 || source[at] != '\n') {
+        at += if source[at] == '\\' { 2 } else { 1 }
+    }
+    std.num.min(source.len, at + quote)
+}
+
+/// The arguments of the call whose bracket opens at `open`, unless the call never ends.
+fn arguments(text: str, open: u64) -> Option<Vec<Argument>> {
+    let bytes = std.bytes.of_str(text)
+    let source = bytes.view_of()
+    let parts: Vec<Argument> = []
+    let depth: u64 = 0
+    let start = open + 1
+    let at = open + 1
+    while at < source.len && at - open < LONGEST_CALL {
+        let quote = quote_length(source, at)
+        if quote > 0 {
+            at = string_end(source, at, quote)
+            continue
+        }
+        match source[at] {
+            '(' | '[' | '{' => depth += 1,
+            ')' | ']' | '}' if depth > 0 => depth -= 1,
+            ')' | ',' if depth == 0 => {
+                let part = std.text.from_utf8_lossy(source[start..at]).trim()
+                if !part.is_empty() { parts.push(Argument.read(part)) }
+                if source[at] == ')' { return .Some(parts) }
+                start = at + 1
+            },
+            _ => (),
+        }
+        at += 1
+    }
+    .None
+}
+
+priv fn Argument.read(part: str) -> Argument {
+    if groups(r"(?s)^([A-Za-z_]\w*)\s*=(?!=)(.*)\z", part) is .Some(found) {
+        return Argument { name: found.get(1), value: found.text(2).trim() }
+    }
+    Argument { name: .None, value: part.clone() }
+}
+
+/// The argument called one of `names`, or the one at `position` among those without a name.
+fn Call.argument(call: Call, position: Option<u64>, names: [str]) -> Option<Argument> {
+    for arg in call.args {
+        if arg.name is .Some(name) && names.any({ wanted => wanted == name }) { return .Some(arg.clone()) }
+    }
+    let .Some(wanted) = position else { return .None }
+    let seen: u64 = 0
+    for arg in call.args {
+        if arg.name.is_some() { continue }
+        if seen == wanted { return .Some(arg.clone()) }
+        seen += 1
+    }
+    .None
+}
+
+/// What a plain string literal holds.
+fn literal(value: str) -> Option<str> {
+    let .Some(found) = groups(r#"^[rRuU]?(['"])([^'"\\\n]*)\1\z"#, value) else { return .None }
+    found.get(2)
+}
+
+/// Where each line of `text` starts.
+fn line_starts(text: str) -> Vec<u64> {
+    let starts: Vec<u64> = [0]
+    let bytes = std.bytes.of_str(text)
+    let source = bytes.view_of()
+    for i in 0..source.len {
+        if source[i] == '\n' { starts.push(i + 1) }
+    }
+    starts
+}
+
+/// The number, from 1, of the line that holds `at`.
+fn line_of(starts: Vec<u64>, at: u64) -> u64 {
+    let low: u64 = 0
+    let high = starts.len()
+    while low + 1 < high {
+        let middle = (low + high) / 2
+        if starts[middle] <= at { low = middle } else { high = middle }
+    }
+    low + 1
+}

@@ -1,0 +1,54 @@
+namespace refresh
+
+test "a container's bot is its name between the prefix and the pids" {
+    assert bot_of("agent-sandbox-sandbox-bot-elma-h1-2") == .Some("elma")
+    assert bot_of("agent-sandbox-sandbox-bot-old-timer-h12-345") == .Some("old-timer")
+    for other in [
+        "agent-sandbox-sandbox-bot--h1-2", "agent-sandbox-sandbox-bot-h1-2", "agent-sandbox-sandbox-bot-elma-x1-2",
+        "agent-sandbox-sandbox-bot-elma-h-2", "agent-sandbox-sandbox-bot-elma-h1-", "agent-sandbox-sandbox-elma-h1-2", "",
+    ] { assert bot_of(other) == .None }
+}
+
+test "a shape covers the whole word" {
+    assert fits("python3.13", "python3.{digits}")
+    assert !fits("python3.", "python3.{digits}")
+    assert !fits("python3.13x", "python3.{digits}")
+    assert fits("/nix/store/3f9dx2fh65r95i8cwrr1qqsjnqbbgf9w-sccache-0.15.0/bin/sccache", "{store}sccache-{name}/bin/sccache")
+    assert !fits("/nix/store/3f9dx2fh65r95i8cwrr1qqsjnqbbgf9w-sccache-0.15.0/x/bin/sccache", "{store}sccache-{name}/bin/sccache")
+    assert !fits("/nix/store/short-sccache-0.15.0/bin/sccache", "{store}sccache-{name}/bin/sccache")
+    assert !fits("/tmp/nix/store/3f9dx2fh65r95i8cwrr1qqsjnqbbgf9w-sccache-0.15.0/bin/sccache", "{store}sccache-{name}/bin/sccache")
+}
+
+test "a starred word stands for any number of words" {
+    assert runs("tool mcp", "tool mcp {any}*")
+    assert runs("tool mcp --root x", "tool mcp {any}*")
+    assert !runs("tool mcpx", "tool mcp {any}*")
+    assert !runs("tool mcp", "tool mcp {any} {any}*")
+    assert !runs("tool mcp extra", "tool mcp")
+    assert !runs("tool  mcp", "tool mcp")
+}
+
+test "only the services of a fresh session have a role" {
+    let store = "/nix/store/3f9dx2fh65r95i8cwrr1qqsjnqbbgf9w-"
+    assert agent_service("wireplumber", "wireplumber --profile sandbox") == .Some(.Leaf)
+    assert agent_service("wireplumber", "wireplumber") == .None
+    assert agent_service("photocraft-cli", "${store}photocraft-1/bin/photocraft-cli mcp --headless") == .Some(.Mcp)
+    assert agent_service("photocraft-cli", "${store}pdfcraft-1/bin/photocraft-cli mcp") == .None
+    assert agent_service("codex-code-mode", "${store}codex-1/bin/codex-code-mode-host --listen grpc+stdio://") == .Some(.Mcp)
+    assert agent_service("codex-code-mode", "${store}codex-1/bin/codex-code-mode-host --listen") == .None
+    assert agent_service("zsh", "zsh -c build") == .None
+    assert lazy_server("mcp-lazy", "anything") == .None
+}
+
+test "an error for the log is one line of at most 400 characters" {
+    assert one_line(" a\n\tb\u{1b} c ") == "a b c"
+    assert one_line("") == ""
+    assert one_line(std.text.repeat("x", 500)).len() == 400
+    assert one_line("${std.text.repeat("x", 399)} y").len() == 399
+}
+
+test "a workspace is the bot's only at or below its home" {
+    assert is_within("/bots/elma", "/bots/elma")
+    assert is_within("/bots/elma/work", "/bots/elma")
+    assert !is_within("/bots/elma2", "/bots/elma")
+}

@@ -69,7 +69,7 @@ export async function run(
     // Lexical path normalization can change what '..' means after a symlink.
     await writeFile(`${args.outputDir}/results.json`, report, { flag: "wx" });
     await writeFile(`${args.outputDir}/links.txt`, selected.map((item) => `${item.url}\n`).join(""), { flag: "wx" });
-    return { status: pages > 0 && successfulStops.has(reason) ? 0 : 2, stdout: report, stderr: "" };
+    return { status: pages > 0 && successfulStops.has(reason) ? 0 : 1, stdout: report, stderr: "" };
   } catch (error) {
     if (!(error instanceof ArgumentError)) throw error;
     return { status: 2, stdout: "", stderr: formatError(error.message) };

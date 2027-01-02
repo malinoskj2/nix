@@ -1,0 +1,6 @@
+Package {
+    name: "gh-write-check"
+    entry: "ghcheck.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+}

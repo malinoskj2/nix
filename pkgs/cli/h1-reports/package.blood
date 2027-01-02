@@ -1,0 +1,6 @@
+Package {
+    name: "h1-reports"
+    entry: "h1.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Scheduler, .Stdio]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+}

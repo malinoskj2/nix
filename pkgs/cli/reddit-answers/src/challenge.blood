@@ -1,0 +1,62 @@
+namespace answers
+
+/// The address that answers Reddit's JavaScript check: the page's form with its doubled code.
+pub fn solve_challenge(html: str) -> Option<str> {
+    let code = code_in(html)?
+    let .Ok(form) = try tags(html, "form").get(0) else { return .None }
+    if std.text.ascii_upper_str(attribute(form, "method") ?? "GET") != "GET" { return .None }
+    let .Ok(target) = try std.url.resolve(ANSWERS_PAGE, attribute(form, "action") ?? ANSWERS_PAGE) else { return .None }
+    let address = target.text.split("#")[0].split("?")[0].clone()
+    if !address.starts_with("$SITE/") { return .None }
+    let fields: Vec<(str, str)> = []
+    for input in tags(html, "input") {
+        if attribute(input, "name") is .Some(name) && name != "solution" { set(mut fields, name, attribute(input, "value") ?? "") }
+    }
+    set(mut fields, "solution", "$code$code")
+    let query = ""
+    for (name, value) in fields {
+        if query != "" { query.push("&") }
+        std.url.push_query(mut query, name, value)
+    }
+    .Some("$address?$query")
+}
+
+priv fn set(mut fields: Vec<(str, str)>, name: str, value: str) {
+    for field in mut fields { if field.0 == name { field.1 = value.clone(); return } }
+    fields.push((name.clone(), value.clone()))
+}
+
+/// The code in `(async e=>e+e)("0123456789abcdef")`.
+priv fn code_in(html: str) -> Option<str> {
+    let packed = ""
+    for part in html.split_whitespace() { packed.push(part) }
+    for part in packed.split("(asynce=>e+e)(\"") {
+        let end = std.text.skip_bytes(part, 0) { b => std.text.is_ascii_digit(b) || (b >= 'a' && b <= 'f') }
+        if end >= 8 && end <= 128 && part.matches_at(end, "\")") { return .Some(part[0..end].clone()) }
+    }
+    .None
+}
+
+/// The opening tags called `name`.
+priv fn tags(html: str, name: str) -> Vec<str> {
+    let found: Vec<str> = []
+    let parts = html.split("<$name")
+    for i in 1..parts.len() {
+        if parts[i] != "" && is_word(parts[i].byte(0)) { continue }
+        if (try std.text.find(parts[i], ">")) is .Ok(end) { found.push("<$name${parts[i][0..end]}>") }
+    }
+    found
+}
+
+priv fn attribute(tag: str, name: str) -> Option<str> {
+    let from = 0
+    loop {
+        let .Ok(at) = try std.text.find_from(tag, name, from) else { return .None }
+        from = at + name.len
+        let sign = std.text.skip_bytes(tag, from) { b => std.text.is_ascii_space(b) }
+        if at == 0 || !std.text.is_ascii_space(tag.byte(at - 1)) || !tag.matches_at(sign, "=") { continue }
+        let quote = std.text.skip_bytes(tag, sign + 1) { b => std.text.is_ascii_space(b) }
+        if !tag.matches_at(quote, "\"") { continue }
+        if (try std.text.find_from(tag, "\"", quote + 1)) is .Ok(end) { return .Some(tag[quote + 1..end].clone()) }
+    }
+}

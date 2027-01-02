@@ -1,0 +1,231 @@
+namespace vault
+
+const TOOL: str = "agent-vault"
+
+@derive(cli.Command)
+pub enum Action {
+    @cli.Command(help: "List this bot's entries, or every bot's as the owner")
+    List {
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Use the owner's grant to create an entry with a generated password")
+    Create {
+        @cli.Command(positional: true, help: "The entry's name")
+        name: str
+        @cli.Command(positional: true, help: "The website's exact HTTPS origin, such as https://example.com")
+        origin: str
+        @cli.Command(positional: true, allow_hyphen_values: true, help: "The account name")
+        username: str
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Replace a stored value with the one on standard input")
+    Store {
+        @cli.Command(positional: true, help: "The entry's name")
+        name: str
+        @cli.Command(positional: true, help: "username, password, notes, recovery (one code a line) or totp (a setup URI)")
+        field: str
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Open a page in this bot's browser")
+    Navigate {
+        @cli.Command(positional: true, help: "The page's address")
+        url: str
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Click an element")
+    Click {
+        @cli.Command(positional: true, help: "A tag, class, ID or field-name CSS selector")
+        selector: str
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Type text that isn't a secret into an element")
+    Type {
+        @cli.Command(positional: true, help: "A tag, class, ID or field-name CSS selector")
+        selector: str
+        @cli.Command(positional: true, allow_hyphen_values: true, help: "The text")
+        text: str
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Wait for an element")
+    Wait {
+        @cli.Command(positional: true, help: "A tag, class, ID or field-name CSS selector")
+        selector: str
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Print the page's text")
+    Text {
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Print the page's structure")
+    Tree {
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Save a PNG of the page")
+    Screenshot {
+        @cli.Command(positional: true, help: "The new file to write")
+        file: str
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Fill stored values into the page")
+    Fill {
+        @cli.Command(positional: true, help: "The entry's name")
+        name: str
+        @cli.Command(positional: true, value_name: "FIELD SELECTOR", help: "Pairs of a stored field, or totp for a current code, and the element it goes into")
+        pairs: Vec<str>
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Store the TOTP setup that the page shows")
+    Capture {
+        @cli.Command(positional: true, help: "The entry's name")
+        name: str
+        @cli.Command(positional: true, help: "The QR image or the element with the TOTP URI")
+        selector: str
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Owner: print an entry with its secrets")
+    Show {
+        @cli.Command(positional: true, help: "The bot")
+        bot: str
+        @cli.Command(positional: true, help: "The entry's name")
+        name: str
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Owner: delete an entry and its secrets")
+    Remove {
+        @cli.Command(positional: true, help: "The bot")
+        bot: str
+        @cli.Command(positional: true, help: "The entry's name")
+        name: str
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Owner: write every entry with its secrets to a new file")
+    Export {
+        @cli.Command(positional: true, help: "The new file to write")
+        file: str
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Owner: let a bot create entries for a website")
+    Grant {
+        @cli.Command(positional: true, help: "The bot")
+        bot: str
+        @cli.Command(positional: true, help: "The website's exact HTTPS origin, such as https://example.com")
+        origin: str
+        @cli.Command(positional: true, value_name: "TTL_SECONDS", help: "How long the grant lasts, at most 604800")
+        ttl: u64
+        @cli.Command(positional: true, value_name: "MAX_USES", help: "How many entries it allows")
+        uses: u64
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Owner: list the live grants")
+    GrantList {
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Owner: end a grant")
+    GrantRevoke {
+        @cli.Command(positional: true, help: "The bot")
+        bot: str
+        @cli.Command(positional: true, help: "The website's exact HTTPS origin, such as https://example.com")
+        origin: str
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+}
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Create and use a bot's website accounts through the host's vault broker, which keeps the passwords and fills them into a browser of its own.\n\nSandboxed bots use their own vault. On the host, a bot names itself with --host-bot. The commands marked Owner run as 'secret agent-vault COMMAND'. Pass secrets on standard input, never as arguments.",
+    after_help: "Exit codes:\n  0 success, 1 failure, 2 refused command line\n\nExamples:\n  agent-vault list\n  agent-vault create example https://example.com my-account\n  agent-vault navigate https://example.com/signup\n  agent-vault fill example username '#email' password '#password'\n  agent-vault click 'button[type=submit]'\n  agent-vault store example recovery <codes.txt\n  agent-vault screenshot page.png\n  agent-vault --host-bot tohru list\n  secret agent-vault grant kanna https://example.com 900 1\n  secret agent-vault show kanna example",
+)
+priv struct Options {
+    @cli.Command(value_name: "BOT", conflicts: "owner", help: "Host only: use this bot's vault")
+    host_bot: Option<str>
+    @cli.Command(help: "Act as the owner, which needs root. 'secret agent-vault' sets it")
+    owner: bool
+}
+
+pub struct Args { pub host_bot: Option<str>, pub owner: bool, pub action: Action }
+
+impl cli.Command for Args {
+    fn header() -> cli.Header { Options.header() }
+    fn spec(mut s: cli.Spec, cmd: cli.CmdId) {
+        Options.spec(mut s, cmd)
+        Action.spec(mut s, cmd)
+    }
+    fn decode(m: cli.Matches, cmd: cli.CmdId) -> Args fails { cli.Usage } {
+        let options = Options.decode(m, cmd)?
+        Args { host_bot: options.host_bot.clone(), owner: options.owner, action: Action.decode(m, cmd)? }
+    }
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } {
+    kit.run<Args>(TOOL) { args => try work(args) }
+}
+
+fn work(args: Args)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    check_role(args)?
+    let request = request_for(args.action.clone())?
+    let vault = vault_for(args)?
+    match args.action {
+        .Screenshot { file, json } => {
+            save(vault, request, file, Form.Picture)?
+            if json { kit.print_json(saved_as(file))? }
+        },
+        .Export { file, json } => {
+            save(vault, request, file, Form.Json)?
+            if json { kit.print_json(saved_as(file))? }
+        },
+        _ => {
+            let result = vault.ask(request)?
+            if result.as_str() is .Some(text) && !wants_json(args.action) { kit.print("$text\n")? } else { kit.print_json(result)? }
+        },
+    }
+}
+
+priv fn saved_as(file: str) -> std.json.Value {
+    let saved = std.json.object()
+    saved.push("file", broker.text(file))
+    saved.finish()
+}
+
+priv fn wants_json(action: Action) -> bool {
+    match action {
+        .List { json } => json,
+        .Create { json, .. } => json,
+        .Store { json, .. } => json,
+        .Navigate { json, .. } => json,
+        .Click { json, .. } => json,
+        .Type { json, .. } => json,
+        .Wait { json, .. } => json,
+        .Text { json } => json,
+        .Tree { json } => json,
+        .Screenshot { json, .. } => json,
+        .Fill { json, .. } => json,
+        .Capture { json, .. } => json,
+        .Show { json, .. } => json,
+        .Remove { json, .. } => json,
+        .Export { json, .. } => json,
+        .Grant { json, .. } => json,
+        .GrantList { json } => json,
+        .GrantRevoke { json, .. } => json,
+    }
+}

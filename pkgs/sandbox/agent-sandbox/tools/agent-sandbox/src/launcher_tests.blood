@@ -1,0 +1,151 @@
+namespace launcher
+
+test "an agent's option or the first plain word ends the launcher's own arguments" {
+    let (own, rest) = split_arguments(["--display", "--codex", "resume", "--display"])
+    assert own == ["--display", "--codex"]
+    assert rest == ["resume", "--display"]
+    let (bare, command) = split_arguments(["--display", "bash", "-c", "--codex"])
+    assert bare == ["--display"]
+    assert command == ["bash", "-c", "--codex"]
+    let (workspace, agent) = split_arguments(["--steam-workspace", "--codex", "--claude", "-p", ""])
+    assert workspace == ["--steam-workspace", "--codex", "--claude"]
+    assert agent == ["-p", ""]
+    let (none, literal) = split_arguments(["--", "--codex"])
+    assert none.is_empty()
+    assert literal == ["--codex"]
+}
+
+test "a model is a provider and a name without spaces or control characters" {
+    for good in ["local-basalt/qwen4", "a/b/c", "é/b", "a//b"] { assert is_model(good) }
+    for bad in ["", "nomodel", "/x", "x/", "a b/c", "a/b\tc", "a/\u{7f}b", "a/${std.text.repeat("x", 1023)}"] { assert !is_model(bad) }
+}
+
+test "only closed frontmatter is taken off a rule" {
+    assert without_frontmatter("---\npaths: x\n---\n\n\n# b\ntext\n") == "# b\ntext\n"
+    assert without_frontmatter("---\npaths: x\n---\nend") == "end\n"
+    assert without_frontmatter("---\nno end\n") == "---\nno end\n"
+    assert without_frontmatter("# a\n---\n") == "# a\n---\n"
+    assert without_frontmatter("---\n---\n") == ""
+}
+
+test "Claude names a project after its folder with every other character dashed" {
+    assert project_name("/home/a/.orca/bots/Elma_1") == "-home-a--orca-bots-Elma-1"
+    assert project_name("/é b") == "---b"
+}
+
+test "a manifest value is read only from a line of its own" {
+    let manifest = "\"AppState\"\n{\n\t\"appid\"\t\t\"12\"\n\t\"installdir\"\t\t\"Some Game\"\n\t\"StateFlags\"\"4\"\n\t\"name\"\t\t\"a\" \"b\"\n}\n"
+    assert acf_value(manifest, "appid") == .Some("12")
+    assert acf_value(manifest, "installdir") == .Some("Some Game")
+    assert acf_value(manifest, "StateFlags") == .None
+    assert acf_value(manifest, "name") == .None
+    assert acf_value(manifest, "gone") == .None
+}
+
+test "only Proton and the Steam runtimes are kept apart from the host's" {
+    for tool in ["Proton Hotfix", "SteamLinuxRuntime_sniper", "Steamworks Shared"] { assert is_steam_tool(tool) }
+    for game in ["Some Game", "A Proton", "Steamworks Shared 2"] { assert !is_steam_tool(game) }
+}
+
+test "a vote learns which account Claude uses and nothing else of its settings" {
+    let kept = std.json.encode(onboarding("{\"oauthAccount\":{\"id\":1},\"projects\":{\"x\":1},\"hasCompletedOnboarding\":false}"))
+    assert kept == "{\"hasCompletedOnboarding\":true,\"oauthAccount\":{\"id\":1}}"
+    for settings in ["", "{", "[1]", "{\"oauthAccount\":\"x\"}", "{\"oauthAccount\":null}"] {
+        assert std.json.encode(onboarding(settings)) == "{\"hasCompletedOnboarding\":true}"
+    }
+}
+
+test "one MCP server is taken out of a configuration and the rest stays as it was" {
+    let config = std.json.Value.parse("{\"n\":1.50,\"mcp\":{\"servers\":{\"discord-context\":{\"url\":\"x\"},\"keep\":{}}},\"discord-context\":1}")?
+    assert std.json.encode(without(config, ["mcp", "servers", "discord-context"])) == "{\"n\":1.50,\"mcp\":{\"servers\":{\"keep\":{}}},\"discord-context\":1}"
+    assert std.json.encode(without(config, ["mcp", "gone", "x"])) == std.json.encode(config)
+}
+
+test "previews are published on every address and the displays only on this machine" {
+    let ports: [Published] = [
+        Published { host: 5930, inside: 5900, preview: false }, Published { host: 5931, inside: 5901, preview: false },
+        Published { host: 47100, inside: 8080, preview: true },
+    ]
+    let direct = publication(ports, "192.168.1.7", true)
+    for word in ["127.0.0.1:5930:5900", "127.0.0.1:5931:5901", "47100:8080", "AGENT_SANDBOX_VNC_URL=vnc://127.0.0.1:5930", "AGENT_PREVIEW_URL_8080=http://192.168.1.7:47100"] {
+        assert direct.contains(word)
+    }
+    let internal = publication(ports, "192.168.1.7", false)
+    assert !internal.contains("--publish")
+    assert internal.len() + 6 == direct.len()
+}
+
+test "a mailbox belongs to a folder that is exactly a bot's home" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs } {
+        let home = std.sys.Fs.resolve(kit.capture(["mktemp", "-d"], 10)?.trim())?
+        let bots = "$home/.orca/bots"
+        for made in ["elma/workspaces/x", "Bad", "9lives", "${std.text.repeat("a", 33)}"] { std.sys.Fs.make_dir_all("$bots/$made")? }
+        std.sys.Fs.make_dir_all("$home/projects")?
+        std.sys.Fs.symlink("$home/projects", "$bots/linked")?
+        std.sys.Fs.symlink("$bots/elma", "$home/projects/elma")?
+        assert mail_bot("$bots/elma", home) == .Some("elma")
+        assert mail_bot("$bots/elma/", home) == .Some("elma")
+        for other in [
+            bots, "$bots/elma/workspaces/x", "$bots/linked", "$bots/gone", "$bots/Bad", "$bots/9lives", "$bots/", "$bots/../bots/elma",
+            "$bots/${std.text.repeat("a", 33)}", "$home/projects/elma", "$home/projects",
+        ] { assert mail_bot(other, home) == .None }
+        std.sys.Fs.remove_tree(home)?
+    }
+}
+
+test "a worktree's branch prefix is read from its own plain files" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs } {
+        let home = std.sys.Fs.resolve(kit.capture(["mktemp", "-d"], 10)?.trim())?
+        let git = "$home/nix/.git"
+        for (name, head) in [("one", "ref: refs/heads/jesse/x\n"), ("plain", "ref: refs/heads/main\n"), ("loose", "0123\n"), ("empty", "ref: refs/heads//x\n")] {
+            std.sys.Fs.make_dir_all("$git/worktrees/$name")?
+            std.sys.Fs.make_dir_all("$home/w/$name/deep/er")?
+            std.sys.Fs.write_atomic("$git/worktrees/$name/HEAD", head)?
+            std.sys.Fs.write_atomic("$home/w/$name/.git", "gitdir: $git/worktrees/$name\n")?
+        }
+        assert own_prefix(git, "$home/w/one/deep/er", home) == .Some("jesse")
+        assert own_prefix(git, "$home/w/one", home) == .Some("jesse")
+        for other in ["$home/w/plain", "$home/w/loose", "$home/w/empty", "$home/w", home.clone(), "/"] { assert own_prefix(git, other, home) == .None }
+        std.sys.Fs.make_dir_all("$home/w/away")?
+        std.sys.Fs.write_atomic("$home/w/away/.git", "gitdir: $home/w/one\n")?
+        assert own_prefix(git, "$home/w/away", home) == .None
+        std.sys.Fs.make_dir_all("$home/w/link")?
+        std.sys.Fs.symlink("$home/w/one/.git", "$home/w/link/.git")?
+        assert own_prefix(git, "$home/w/link", home) == .None
+        std.sys.Fs.remove_tree(home)?
+    }
+}
+
+test "a process is known by its PID and start time" {
+    provide { std.sys.SystemFs } {
+        let own = process_identity("self") ?? ""
+        assert own.starts_with("self:")
+        assert is_number(own["self:".len()..own.len()])
+        assert process_identity("999999999") == .None
+    }
+}
+
+test "a launcher's PID is read from its label, or from the end of an older name" {
+    assert launcher_pid("12:345") == .Some("12")
+    for other in ["", "12", "12:", ":345", "x:345", "12:345x"] { assert launcher_pid(other) == .None }
+    assert pids_in("agent-sandbox-nix-4321") == ["4321"]
+    assert pids_in("agent-sandbox-sandbox-nix-h4321-77") == ["77", "4321"]
+    for fixed in ["", "77", "agent-sandbox-main", "agent-sandbox-nix-h77", "agent-sandbox-"] { assert pids_in(fixed).is_empty() }
+}
+
+test "a folder is within itself but not within its namesakes" {
+    assert is_within("/a/b", "/a/b") && is_within("/a/b/c", "/a/b")
+    assert !is_within("/a/bc", "/a/b") && !is_within("/a", "/a/b")
+}
+
+test "a chosen name is a container name that fits the egress gate's socket" {
+    provide { std.sys.Env.Test, std.sys.SystemProcess } {
+        std.sys.Env.Test.set("AGENT_SANDBOX_NAME", "agent-sandbox-main")
+        assert instance("x")? == "agent-sandbox-main"
+        for refused in ["a/../..", "-x", "a b", "${std.text.repeat("n", 57)}"] {
+            std.sys.Env.Test.set("AGENT_SANDBOX_NAME", refused)
+            let named = try instance("x")
+            assert named is .Err(failure) && failure.code == 2
+        }
+    }
+}

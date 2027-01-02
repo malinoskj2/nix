@@ -1,0 +1,34 @@
+namespace ghbot
+
+/// The automations give a precheck two minutes and read a timeout as nothing to do, so these
+/// answer well before that.
+const PRECHECK_SECONDS: u64 = 100
+
+@derive(Copy)
+struct Deadline { ends: u64 }
+
+fn Deadline.start() -> Deadline needs { std.sys.Clock } {
+    Deadline { ends: std.sys.Clock.now() + PRECHECK_SECONDS * 1_000_000_000 }
+}
+
+/// At least one, so that a wait which starts too late fails as a wait.
+fn Deadline.seconds_left(deadline: Deadline) -> u64 needs { std.sys.Clock } {
+    let now = std.sys.Clock.now()
+    if now >= deadline.ends { 1 } else { std.num.max((deadline.ends - now) / 1_000_000_000, 1) }
+}
+
+/// The exit code of a check whose 1 means that there is nothing to do. Orca skips a run for any
+/// code but 0, so a check that failed answers 0: the run it starts then meets and reports the
+/// failure, which would otherwise stay hidden.
+fn precheck(move checked: Result<u8, kit.Failed>) -> u8 fails { kit.Failed } {
+    match move checked {
+        .Ok(code) => code,
+        .Err(failure) => fail kit.Failed {
+            kind: failure.kind.clone(),
+            message: "${failure.message}. Exiting with 0, as if there were work, so that the failure gets noticed",
+            code: 0,
+        },
+    }
+}
+
+fn Deadline.has_passed(deadline: Deadline) -> bool needs { std.sys.Clock } { std.sys.Clock.now() >= deadline.ends }

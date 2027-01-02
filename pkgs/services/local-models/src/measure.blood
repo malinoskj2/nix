@@ -1,0 +1,28 @@
+namespace models
+
+const KIB: f64 = 1024.0
+
+fn human(bytes: u64) -> str {
+    let amount = bytes.to_f64()
+    if bytes < 1024 { return "$bytes B" }
+    if bytes < 1 << 20 { return "${std.text.fmt_f64_fixed(amount / KIB, 1)} KiB" }
+    if bytes < 1 << 30 { return "${std.text.fmt_f64_fixed(amount / KIB / KIB, 1)} MiB" }
+    "${std.text.fmt_f64_fixed(amount / KIB / KIB / KIB, 1)} GiB"
+}
+
+fn duration(ms: u64) -> str {
+    let seconds = (ms + 500) / 1000
+    if seconds < 60 { return "${seconds}s" }
+    let minutes = seconds / 60
+    if minutes < 60 { return "${minutes}m ${two_digits(seconds % 60)}s" }
+    "${minutes / 60}h ${two_digits(minutes % 60)}m"
+}
+
+priv fn two_digits(number: u64) -> str { if number < 10 { "0$number" } else { "$number" } }
+
+/// How far a transfer is, with its speed in bytes per second and the time it still needs.
+fn transfer(done: u64, total: u64, speed: f64) -> str {
+    let percent = if total > 0 { std.num.min(100.0, 100.0 * done.to_f64() / total.to_f64()) } else { 100.0 }
+    let eta = if speed > 0.0 && total > done { ", ETA ${duration(((total - done).to_f64() / speed * 1000.0).to_u64())}" } else { "" }
+    "${human(done)} of ${human(total)} (${std.text.fmt_f64_fixed(percent, 0)}%), ${human(speed.to_u64())}/s$eta"
+}

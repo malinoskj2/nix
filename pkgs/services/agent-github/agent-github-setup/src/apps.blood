@@ -1,0 +1,118 @@
+namespace setup
+
+const BOTS: [str; 5] = ["tohru", "kanna", "elma", "lucoa", "chad"]
+
+fn is_bot(name: str) -> bool { BOTS.any({ bot => bot == name }) }
+
+/// The refusal of a bot that has no manifest.
+fn unknown_bot(option: str, name: str) -> kit.Failed {
+    kit.usage("$option: no manifest for $name; one of ${std.text.join(BOTS.to_vec(), ", ")}")
+}
+
+/// Every bot's App manifest, by bot.
+fn read_manifests() -> std.json.Value needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let .Some(folder) = broker.setting("AGENT_GITHUB_MANIFESTS") else {
+        fail kit.failed("AGENT_GITHUB_MANIFESTS isn't set; run the packaged $TOOL")
+    }
+    let manifests = std.json.object()
+    for bot in BOTS {
+        let path = std.path.join(folder, "$bot.json")
+        let text = std.sys.Fs.read_text(path) catch { _ => fail kit.failed("cannot read the manifest $path") }
+        let manifest = std.json.Value.parse(text) ?? std.json.Value.Null
+        if broker.text_at(manifest, "name") is .None { fail kit.failed("$path isn't an App manifest") }
+        manifests.push(bot, manifest)
+    }
+    manifests.finish()
+}
+
+/// A name GitHub gives an App: lower-case letters, digits and hyphens, at most 34.
+fn is_slug(name: str) -> bool {
+    if name.is_empty() || name.len() > 34 || name.byte(0) == '-' { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !(c >= 'a' && c <= 'z') && !broker.is_digit(c) && c != '-' { return false }
+    }
+    true
+}
+
+/// The positive whole number at `key`.
+fn id_at(value: std.json.Value, key: str) -> Option<u64> {
+    let .Some(found) = value.get_view(key) else { return .None }
+    let .Some(id) = found.as_u64() else { return .None }
+    if id == 0 { .None } else { .Some(id) }
+}
+
+fn shown(id: Option<u64>) -> str { if id is .Some(known) { "$known" } else { "?" } }
+
+/// The text at `key`, or "" when there is none.
+fn said(value: std.json.Value, key: str) -> str { broker.text_at(value, key) ?? "" }
+
+/// At most the first `most` bytes of `text`, in whole characters.
+fn clipped(text: str, most: u64) -> str { text[0..std.text.floor_char_boundary(text, std.num.min(most, text.len()))].clone() }
+
+priv fn names(object: std.json.Value) -> Vec<str> {
+    match object {
+        .Object { keys, .. } => keys.view_of().to_vec(),
+        _ => [],
+    }
+}
+
+priv fn access(level: str) -> str { if level.is_empty() { "no access" } else { clipped(level, 20) } }
+
+/// How the permissions an App has differ from its manifest's.
+fn permission_problems(manifest: std.json.Value, have: std.json.Value) -> Vec<str> {
+    let wanted = broker.value_at(manifest, "default_permissions")
+    if broker.text_at(wanted, "metadata") is .None { wanted = broker.with(wanted, "metadata", broker.text("read")) }
+    let all = names(have)
+    for name in names(wanted) { if !all.any({ other => other == name }) { all.push(name.clone()) } }
+    all.sort()
+    let problems: Vec<str> = []
+    for name in all {
+        let level = said(have, name)
+        let right = said(wanted, name)
+        if level != right { problems.push("${clipped(name, 60)}: have ${access(level)}, want ${access(right)}") }
+    }
+    problems
+}
+
+priv fn events(app: std.json.Value) -> Vec<str> {
+    let events: Vec<str> = []
+    for event in broker.items_at(app, "events") { events.push(clipped(event.as_str() ?? "?", 60)) }
+    events
+}
+
+/// Why the App that GitHub just created isn't the one this run asked for.
+fn conversion_problem(manifest: std.json.Value, converted: std.json.Value, expected: Option<u64>) -> Option<str> {
+    let slug = said(converted, "slug")
+    let name = said(manifest, "name")
+    if slug != name || !is_slug(slug) { return .Some("GitHub created ${clipped(slug, 40)}, not $name") }
+    if id_at(converted, "id") is .None { return .Some("GitHub's reply has no App ID") }
+    if !said(converted, "pem").starts_with("-----BEGIN ") { return .Some("GitHub's reply has no private key") }
+    if broker.is_true(converted, "public") { return .Some("the App is public") }
+    let owner = broker.value_at(converted, "owner")
+    let .Some(id) = id_at(owner, "id") else { return .Some("the App isn't owned by a user account") }
+    if said(owner, "type") != "User" { return .Some("the App isn't owned by a user account") }
+    if expected is .Some(right) && id != right { return .Some("the App belongs to user $id, not $right") }
+    let permissions = permission_problems(manifest, broker.value_at(converted, "permissions"))
+    if !permissions.is_empty() { return .Some("the App's permission ${permissions[0]}") }
+    if !events(converted).is_empty() { return .Some("the App subscribes to webhook events") }
+    .None
+}
+
+/// What to change on the settings page of an App made by hand, before it can be adopted.
+fn adoption_problems(manifest: std.json.Value, app: std.json.Value, app_id: u64, owner_id: u64) -> Vec<str> {
+    let problems: Vec<str> = []
+    if id_at(app, "id") != .Some(app_id) { problems.push("GitHub answered for App ${shown(id_at(app, "id"))}, not $app_id") }
+    if !is_slug(said(app, "slug")) { problems.push("GitHub's reply has no usable slug") }
+    if broker.is_true(app, "public") { problems.push("Advanced → Danger zone: make the App private (only on this account)") }
+    let owner = broker.value_at(app, "owner")
+    let kind = said(owner, "type")
+    if kind != "User" || id_at(owner, "id") != .Some(owner_id) {
+        let whose = if kind.is_empty() { "an account" } else { clipped(kind, 20) }
+        problems.push("the App belongs to $whose ${shown(id_at(owner, "id"))}, not user $owner_id: transfer it to your account (Advanced → Transfer ownership) or create it there")
+    }
+    for problem in permission_problems(manifest, broker.value_at(app, "permissions")) { problems.push("Permissions & events → $problem") }
+    let subscribed = events(app)
+    if !subscribed.is_empty() { problems.push("Permissions & events → Subscribe to events: untick ${std.text.join(subscribed, ", ")}") }
+    problems
+}

@@ -1,0 +1,104 @@
+namespace soulseek
+
+const SEED: str = "# Seeded by the Nix wrapper. An explicitly empty list shares nothing; without it,\n# soulseek-rs shares the download folder.\nshared_dirs = []\n"
+
+pub fn state_folder() -> str needs { std.sys.Env } {
+    let given = variable("SOULSEEK_STATE_DIR")
+    if given != "" { given } else { "${base_folder("XDG_DATA_HOME", ".local/share")}/soulseek-rs/state" }
+}
+
+priv fn config_file() -> str needs { std.sys.Env } {
+    let given = variable("SOULSEEK_CONFIG_DIR")
+    if given != "" { "$given/config.toml" } else { "${base_folder("XDG_CONFIG_HOME", ".config")}/soulseek-rs/config.toml" }
+}
+
+priv fn base_folder(name: str, under_home: str) -> str needs { std.sys.Env } {
+    let given = variable(name)
+    if given != "" { given } else { "${std.sys.home_dir() ?? ""}/$under_home" }
+}
+
+fn variable(name: str) -> str needs { std.sys.Env } { std.sys.Env.var(name) ?? "" }
+
+/// Writes the config that shares nothing unless there is a config, and answers what it holds.
+fn seeded_config(path: str) -> str needs { std.sys.Fs, std.sys.Stdio } {
+    let seeded = try {
+        let folder = path[0..std.text.rfind(path, "/") ?? 0].clone()
+        if !std.sys.Fs.exists(folder)? {
+            let parent = folder[0..std.text.rfind(folder, "/") ?? 0].clone()
+            if parent != "" { std.sys.Fs.make_dir_all(parent)? }
+            std.sys.Fs.create_dir_mode(folder, 0o700)?
+        }
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+        let written = try std.sys.Fs.write_all(file, SEED)
+        std.sys.Fs.close_quiet(move file)
+        written?
+    }
+    match seeded {
+        .Ok(_) => return SEED,
+        .Err(std.sys.IoError { kind: .Exists, .. }) => {},
+        .Err(std.sys.IoError { kind, .. }) => std.sys.Stdio.eprintln("$TOOL: couldn't seed $path: ${kind.message()}"),
+    }
+    contents(path)
+}
+
+/// What a file holds, without its last line ends. Empty when it can't be read.
+fn contents(path: str) -> str needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return "" }
+    let text = std.text.from_utf8_lossy(bytes)
+    text[0..std.text.rskip_bytes(text, text.len) { b => b == '\n' || b == '\r' }].clone()
+}
+
+/// Whether a TOML file sets `key` at the start of a line.
+pub fn sets(config: str, key: str) -> bool {
+    for line in config.split("\n") {
+        if (try std.text.strip_prefix(line.trim(), key)) is .Ok(rest) && rest.trim().starts_with("=") { return true }
+    }
+    false
+}
+
+/// This process's environment with a login from the agents' secrets, unless the command line, the
+/// environment or the config already gives one. Only the password's file is named, never its text.
+pub fn environment_for(line: CommandLine) -> std.sys.EnvMap needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { std.Malformed } {
+    let environment = std.sys.Env.snapshot()
+    if line.only_informs() { return environment }
+    let config = config_for(line)
+    let given = variable("SOULSEEK_AGENT_SECRETS_DIR")
+    let secrets = if given != "" { given } else { "/run/secrets-agents" }
+
+    let known_name = line.has(["-u", "--username"]) || variable("SOULSEEK_USERNAME") != "" || sets(config, "username")
+    if !known_name {
+        let name = contents("$secrets/soulseek-username")
+        if name != "" {
+            environment = environment.set("SOULSEEK_USERNAME", name)?
+            known_name = true
+        }
+    }
+    let known_password = line.has(["-p", "--password", "--password-stdin", "--password-cmd"])
+        || variable("SOULSEEK_PASSWORD") != "" || variable("SOULSEEK_PASSWORD_CMD") != "" || sets(config, "password_cmd")
+    let password_file = "$secrets/soulseek-password"
+    if !known_password && is_readable(password_file) {
+        environment = environment.set("SOULSEEK_PASSWORD_CMD", "${std.sys.which("cat", .AllowScripts) ?? "cat"} $password_file")?
+        known_password = true
+    }
+
+    let has_daemon = line.has(["--daemon"]) || variable("SOULSEEK_DAEMON") != ""
+        || (std.sys.Fs.exists("${state_folder()}/daemon.sock") ?? false)
+    if line.logs_in() && !has_daemon && !(known_name && known_password) {
+        let missing = if known_name { "password" } else { "username" }
+        std.sys.Stdio.eprintln("$TOOL: no Soulseek $missing found, and $secrets/soulseek-$missing doesn't exist.\nThe owner stores them for agents with:\n  secret add soulseek-username --allow-agents\n  secret add soulseek-password --allow-agents\n  secret apply")
+    }
+    environment
+}
+
+fn config_for(line: CommandLine) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    if line.has(["--no-config"]) { return "" }
+    let named = line.config ?? variable("SOULSEEK_CONFIG")
+    if line.has(["--config"]) || named != "" { contents(named) } else { seeded_config(config_file()) }
+}
+
+fn is_readable(path: str) -> bool needs { std.sys.Fs } {
+    match try std.sys.Fs.open(path, .Read) {
+        .Ok(file) => { std.sys.Fs.close_quiet(move file); true },
+        .Err(_) => false,
+    }
+}

@@ -1,4 +1,4 @@
-import type { Session } from "../reddit-answers/session.ts";
+import type { Session } from "./session.ts";
 import { ReadError, readErrorOf } from "./errors.ts";
 import type { ReadErrorKind } from "./errors.ts";
 import { BrowserError } from "./firecrawl.ts";

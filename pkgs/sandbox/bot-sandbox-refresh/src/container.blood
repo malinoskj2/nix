@@ -1,0 +1,147 @@
+namespace refresh
+
+priv struct Process { parent: u64, comm: str, args: str }
+
+/// What stopping the container would lose, or `.None` when only the idle agent and the sandbox's
+/// own services run in it. Read from the host with docker top and the container's /proc, so
+/// nothing runs inside the container. Names there are the agent's to choose, which only lets it
+/// decline its own mail.
+fn container_work(proc: str, container: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let inspected = kit.capture(["docker", "inspect", "--format", "{{.State.Pid}}", container.clone()], 60) ?? ""
+    let init = std.num.parse_u64(inspected.trim()) ?? 0
+    if init == 0 { return .Some("cannot inspect the container") }
+    let listing = kit.capture(["docker", "top", container.clone(), "-eo", "pid,ppid,comm,args"], 60) ?? ""
+    let tree = tree_of(listing)
+    if !tree.processes.contains(init) { return .Some("cannot list its processes") }
+    if preview_listener("$proc/$init/net") is .Some(listener) { return .Some(listener) }
+    tree.work(init)
+}
+
+pub struct Tree {
+    processes: Map<u64, Process>
+    children: Map<u64, Vec<u64>>
+    /// In the order docker top lists them.
+    pids: Vec<u64> = []
+}
+
+fn tree_of(listing: str) -> Tree {
+    let tree = Tree { processes: Map.new(), children: Map.new() }
+    for line in listing.split("\n") {
+        let (pid_text, after_pid) = next_word(line)
+        let (parent_text, after_parent) = next_word(after_pid)
+        let (comm, args) = next_word(after_parent)
+        let pid = std.num.parse_u64(pid_text) ?? 0
+        let parent = std.num.parse_u64(parent_text) ?? 0
+        if pid == 0 { continue }
+        let _ = tree.processes.insert(pid, Process { parent, comm, args })
+        let siblings = tree.children.lookup(parent) ?? []
+        siblings.push(pid)
+        let _ = tree.children.insert(parent, siblings)
+        tree.pids.push(pid)
+    }
+    tree
+}
+
+priv fn Tree.comm(tree: Tree, pid: u64) -> str { tree.processes.lookup(pid).map { move p => p.comm.clone() } ?? "" }
+
+priv fn Tree.args(tree: Tree, pid: u64) -> str { tree.processes.lookup(pid).map { move p => p.args.clone() } ?? "" }
+
+priv fn Tree.under(tree: Tree, pid: u64) -> Vec<u64> { tree.children.lookup(pid) ?? [] }
+
+fn Tree.work(tree: Tree, init: u64) -> Option<str> {
+    for pid in tree.pids {
+        let parent = tree.processes.lookup(pid).map { move p => p.parent } ?? init
+        if pid != init && !tree.processes.contains(parent) { return .Some("another session (${tree.comm(pid)})") }
+    }
+    let agent: Option<u64> = .None
+    let daemons: Vec<u64> = []
+    for child in tree.under(init) {
+        let comm = tree.comm(child)
+        if one_of(comm, ["dbus-daemon", "wayvnc", "sway", "sccache"]) { continue }
+        if is_codex_daemon(comm, tree.args(child)) { daemons.push(child) } else if agent.is_none() || child < (agent ?? 0) {
+            agent = .Some(child)
+        }
+    }
+    let roots: Vec<u64> = []
+    if agent is .Some(pid) { roots.push(pid) }
+    roots.append_copy(daemons)
+    for child in tree.under(init) {
+        let comm = tree.comm(child)
+        if comm == "wayvnc" || comm == "sway" {
+            if tree.display_app(child) is .Some(app) { return .Some("an app on its display ($app)") }
+        } else if comm != "dbus-daemon" && !roots.contains(child) {
+            let idle = is_sccache_server(comm, tree.args(child)) && tree.under(child).is_empty()
+            if !idle { return .Some("a detached process ($comm)") }
+        }
+    }
+    if tree.job(roots) is .Some(job) { return .Some("a background job or server ($job)") }
+    .None
+}
+
+/// A process below `pid` that isn't part of the display.
+priv fn Tree.display_app(tree: Tree, pid: u64) -> Option<str> {
+    let queue = tree.under(pid)
+    let next = 0u64
+    while next < queue.len() {
+        let comm = tree.comm(queue[next])
+        if !is_display_service(comm) { return .Some(comm) }
+        queue.append_copy(tree.under(queue[next]))
+        next += 1
+    }
+    .None
+}
+
+/// A process below the agent and its daemons that the next session wouldn't start again.
+priv fn Tree.job(tree: Tree, roots: Vec<u64>) -> Option<str> {
+    let queue: Vec<(u64, Role)> = [(root, Role.Runtime) for root in roots]
+    let next = 0u64
+    while next < queue.len() {
+        let (parent, role) = queue[next]
+        for child in tree.under(parent) {
+            let .Some(known) = tree.role_under(parent, role, child) else { return .Some(tree.comm(child)) }
+            queue.push((child, known))
+        }
+        next += 1
+    }
+    .None
+}
+
+/// The role of a child of `parent`, or `.None` when it is work.
+priv fn Tree.role_under(tree: Tree, parent: u64, role: Role, child: u64) -> Option<Role> {
+    let comm = tree.comm(child)
+    let args = tree.args(child)
+    match role {
+        .Runtime => if is_agent_runtime(comm) { .Some(.Runtime) } else { agent_service(comm, args) },
+        .Socat => if comm == "socat" && args == tree.args(parent) { .Some(.Socat) } else { .None },
+        .Browser => if is_browser(comm) { .Some(.Browser) } else { .None },
+        .Lazy => lazy_server(comm, args),
+        // Whatever a started server runs in turn is work, except Playwright's browser.
+        .Mcp | .Leaf => .None,
+    }
+}
+
+/// Why the container's network namespace may hold a server on one of the sandbox's preview ports.
+priv fn preview_listener(net: str) -> Option<str> needs { std.sys.Fs } {
+    for table in ["tcp", "tcp6"] {
+        let .Some(ports) = listening("$net/$table") else { return .Some("cannot read $table") }
+        for port in ports { if port >= 8080 && port <= 8084 { return .Some("a server on preview port $port") } }
+    }
+    .None
+}
+
+/// The ports a kernel socket table shows as listening, or `.None` when it can't be read.
+fn listening(table: str) -> Option<Vec<u64>> needs { std.sys.Fs } {
+    let text = std.sys.Fs.read_text(table) ?? ""
+    if !text.contains("local_address") { return .None }
+    let ports: Vec<u64> = []
+    for line in text.split("\n") {
+        let (_, after_slot) = next_word(line)
+        let (local, after_local) = next_word(after_slot)
+        let (_, after_remote) = next_word(after_local)
+        let (state, _) = next_word(after_remote)
+        let digits = local[(local.rfind(":") ?? 0)..local.len()]
+        if state != "0A" || digits.len() != 5 { continue }
+        ports.push(std.num.parse_u64_radix(digits[1..5], 16) ?? 0)
+    }
+    .Some(ports)
+}

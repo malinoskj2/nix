@@ -208,12 +208,13 @@ def main(argv=None):
     report.add_argument(
         "--wildcard-after", type=int, default=3, help="subdomains of one domain before suggesting *.domain"
     )
-    report.add_argument("--input", default=None, help="read log lines from - (stdin) instead of the journal")
+    report.add_argument("--input", choices=["-"], help="read log lines from - (stdin) instead of the journal")
     report.set_defaults(func=cmd_report)
     allow = sub.add_parser("allow", help="allow a host at runtime, without a switch")
     allow.add_argument("pattern")
-    allow.add_argument("--for", dest="duration", default="1h")
-    allow.add_argument("--forever", action="store_true")
+    lifetime = allow.add_mutually_exclusive_group()
+    lifetime.add_argument("--for", dest="duration", default="1h", help="how long, such as 30m, 2h or 7d (default: 1h)")
+    lifetime.add_argument("--forever", action="store_true", help="until revoked")
     allow.set_defaults(func=cmd_allow)
     revoke = sub.add_parser("revoke", help="remove a runtime allow entry")
     revoke.add_argument("pattern")

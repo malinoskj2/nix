@@ -1,0 +1,77 @@
+namespace captions
+
+priv const SPEECH: str = r#"{"events":[{"tStartMs":0,"wWinId":1},{"tStartMs":3000,"dDurationMs":500,"segs":[{"utf8":"[Music]"}]},{"tStartMs":1250,"dDurationMs":750,"segs":[{"utf8":"El"},{"utf8":" sol\n"}]},{"tStartMs":2000,"segs":[{"utf8":"\n"}]}]}"#
+priv const CREATOR: str = r#","subtitles":{"en":[{"ext":"json3","url":""}],"es":[{"ext":"json3","url":""}]}"#
+priv const AUTO: str = r#","automatic_captions":{"es-orig":[{"ext":"json3","url":"https://a/"}],"es":[{"ext":"json3","url":"https://a/"}],"en":[{"ext":"json3","url":"https://a/?tlang=en"}]}"#
+
+/// Tracks by `source language`; any other fails.
+priv layer Tracks(info: str, tracks: Vec<(str, str)>): Captions {
+    fn metadata(_url: str) -> str fails { kit.Failed } { info.clone() }
+    fn track(info: str, source: str, language: str) -> str fails { kit.Failed } {
+        if info.contains("webpage_url") { fail kit.failed("the page address was sent") }
+        for (name, text) in tracks { if name == "$source $language" { return text.clone() } }
+        fail kit.failed("yt-dlp exited with status 1")
+    }
+}
+
+priv struct Ran { code: u8, stdout: str, stderr: str, transcript: str }
+
+priv fn run(info: str, tracks: Vec<(str, str)>, words: Vec<str>) -> Ran fails { std.Malformed, std.sys.IoError } {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.push_arg("https://youtu.be/x")
+        for word in words { std.sys.Env.Test.push_arg(word) }
+        let code = provide { Tracks(info, tracks) } { kit.run<Args>(TOOL) { args => try write_transcript(args) } }
+        let path = absolute(TRANSCRIPT) ?? ""
+        Ran {
+            code,
+            stdout: std.sys.Stdio.Capture.stdout_text()?,
+            stderr: std.sys.Stdio.Capture.stderr_text()?,
+            transcript: if std.sys.Fs.exists(path)? { std.sys.Fs.read_text(path)? } else { "" },
+        }
+    }
+}
+
+priv fn video(tracks: str) -> str {
+    let head = r#"{"id":"example1234","title":"Éx","duration":12,"language":"es","extractor_key":"Youtube","webpage_url":"https://a/""#
+    "$head$tracks}"
+}
+
+test "the creator track in the spoken language wins" {
+    let info = video("$CREATOR$AUTO")
+    let ran = run(info, [("creator es", SPEECH), ("creator en", SPEECH)], [])?
+    assert ran.code == 0
+    assert ran.stdout.starts_with("creator es ") && ran.stdout.ends_with("/transcript.json\n")
+    assert ran.transcript == "{\n  \"id\": \"example1234\",\n  \"title\": \"Éx\",\n  \"duration\": 12,\n  \"source\": \"creator\",\n  \"language\": \"es\",\n  \"segments\": [\n    {\n      \"start\": 1.25,\n      \"end\": 2,\n      \"text\": \"El sol\"\n    },\n    {\n      \"start\": 3,\n      \"end\": 3.5,\n      \"text\": \"[Music]\"\n    }\n  ]\n}"
+    assert run(info, [("creator es", SPEECH), ("creator en", SPEECH)], ["en"])?.stdout.starts_with("creator en ")
+}
+
+test "original automatic captions follow a failed creator track" {
+    let ran = run(video("$CREATOR$AUTO"), [("auto es-orig", SPEECH)], [])?
+    assert ran.code == 0
+    assert ran.stdout.starts_with("auto es-orig ")
+    assert ran.stderr == "creator es: yt-dlp exited with status 1\ncreator en: yt-dlp exited with status 1\n"
+}
+
+test "without usable captions it asks for transcription with exit 3" {
+    let untimed = r#"{"events":[{"segs":[{"utf8":"No time"}]}]}"#
+    let music = r#"{"events":[{"tStartMs":0,"dDurationMs":5,"segs":[{"utf8":"[Music] ♪"}]}]}"#
+    let ran = run(video("$CREATOR$AUTO"), [("creator es", untimed), ("creator en", "{"), ("auto es-orig", music)], [])?
+    assert ran.code == 3
+    assert ran.stdout == "" && ran.transcript == ""
+    assert ran.stderr == "creator es: Invalid caption timing\ncreator en: The track is not JSON\nauto es-orig: No captioned speech\nyoutube-captions: No usable timestamped captions. Continue with audio transcription.\n"
+    assert run(video(""), [], [])?.code == 3
+}
+
+test "anything but one YouTube video is refused" {
+    for info in ["{}", "nonsense", r#"{"extractor_key":"Youtube","_type":"playlist"}"#] {
+        let ran = run(info, [], [])?
+        assert ran.code == 1
+        assert ran.transcript == ""
+    }
+}
+
+test "translated, live and doubled tracks are left out" {
+    let captions = std.json.Value.parse(r#"{"live_chat":[{"ext":"json3"}],"a b":[{"ext":"json3"}],"fr":[{"ext":"vtt"}],"de":[{"ext":"json3","url":"x&tlang=de"},{"ext":"json3","url":"x"}],"es":[{"ext":"json3"}],"es-orig":[{"ext":"json3"}]}"#)?
+    assert tracks(captions, "es") == ["es-orig", "de"]
+    assert tracks(captions, "") == ["de", "es-orig"]
+}

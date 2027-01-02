@@ -125,7 +125,7 @@ await test("CLI startup failures produce both files and report only the exceptio
     const output = join(folder, "nested", "out");
     const argv = ["café 🎵", "--since=2024-05-01", "--until=2024-05-30", "--output-dir", output];
     const result = await run(argv, () => { throw new Error("signed browser URL"); });
-    assert.equal(result.status, 2);
+    assert.equal(result.status, 1);
     assert.equal(result.stderr, "");
     assert.match(result.stdout, /"query": "caf\\u00e9 \\ud83c\\udfb5"/u);
     assert.match(result.stdout, /"stop_reason": "browser_start_failed"/u);
@@ -146,7 +146,7 @@ await test("CLI escapes nonprintable invalid values and wraps usage to COLUMNS",
   const result = await cli(["cats", `--since=${input}`], { env });
   assert.equal(result.status, 2);
   assert.equal(result.stdout, "");
-  assert.match(result.stderr, /^usage: search\.py \[-h\] --since SINCE\n {17}--until UNTIL\n/u);
+  assert.match(result.stderr, /^usage: tiktok-search \[-h\]\n {21}--since SINCE\n {21}--until UNTIL\n/u);
   assert.match(result.stderr, /invalid fromisoformat value: 'bad\\x1b\\x07\\r\\t\\n\\xa0\\u2028\\U000e0001'\n$/u);
   const help = await cli(["--help"], { env });
   assert.equal(help.status, 0);
@@ -176,7 +176,7 @@ for (const fixture of launchCases) {
       const result = await cli([
         "cats", "--since=2024-05-01", "--until=2024-05-30", "--output-dir=out", "--no-sandbox", ...fixture.profile,
       ], { cwd: folder, env: { ...process.env, ...fixture.env } });
-      assert.equal(result.status, 2);
+      assert.equal(result.status, 1);
       assert.match(result.stdout, /"stop_reason": "browser_start_failed"/u);
       const profile = fixture.profile.length > 0 ? "profile" : fixture.name === "XDG_STATE_HOME"
         ? "real/state/tiktok-search/browser" : "real/home/.local/state/tiktok-search/browser";

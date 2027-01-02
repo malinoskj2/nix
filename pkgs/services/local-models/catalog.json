@@ -11189,7 +11189,7 @@
       "kind": "component",
       "store": "media",
       "dependencies": [],
-      "compatibility": "unverified",
+      "compatibility": "validated",
       "gated": true,
       "loader": "Pass the local ViT-H+ directory as image_encoder to Direct3DV3Pipeline.from_pretrained.",
       "notes": [
@@ -11305,24 +11305,22 @@
       ]
     },
     "direct3d-v3-1.1": {
-      "enabled": false,
+      "enabled": true,
       "kind": "pipeline",
       "store": "media",
       "dependencies": [
-        "vecshape",
-        "dinov3-vith16plus",
-        "birefnet"
+        "dinov3-vith16plus"
       ],
-      "compatibility": "unverified",
+      "compatibility": "validated",
       "gated": false,
-      "loader": "Direct3DV3Pipeline.from_pretrained for image-to-mesh with VecShape, local DINOv3 ViT-H+ and BiRefNet. Disable optional Qwen enhancement.",
+      "loader": "Direct3DV3Pipeline.from_pretrained refines a coarse mesh against an RGBA cut-out with local DINOv3 ViT-H+. TRELLIS.2 makes the coarse mesh. Leave out the optional Qwen enhancement.",
       "notes": [
-        "MIT weights. Version 1.1 has three FP32 checkpoints with BF16 inference by default. The separate DINOv3 encoder is gated."
+        "MIT weights. Version 1.1 has three FP32 checkpoints with BF16 inference by default. The separate DINOv3 encoder is gated.",
+        "Runs through the 1536 stage on one RTX 5090 and on a Colab L4, started from a TRELLIS.2 mesh."
       ],
       "extras": {
         "usage": "usage/direct3d-v3-1.1.md",
         "sources": [
-          "DreamTechAI/VecShape",
           "DreamTechAI/Direct3D-V3"
         ]
       },

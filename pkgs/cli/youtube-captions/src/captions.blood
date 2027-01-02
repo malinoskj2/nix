@@ -1,0 +1,156 @@
+namespace captions
+
+/// Where captions come from. Tests provide their own.
+pub service Captions {
+    /// yt-dlp's JSON description of `url`.
+    fn metadata(url: str) -> str fails { kit.Failed }
+    /// One track in YouTube's json3 form, from the `creator` or `auto` captions of `info`.
+    fn track(info: str, source: str, language: str) -> str fails { kit.Failed }
+}
+
+@derive(Eq, Show)
+pub struct Cue { pub start: f64, pub end: f64, pub text: str }
+
+pub struct Found { pub source: str, pub language: str, pub cues: Vec<Cue> }
+
+/// The first track with captioned speech. Each track that fails is reported on standard error.
+pub fn read_captions(info: std.json.Value, preferred: str) -> Option<Found> needs { Captions, std.sys.Stdio } {
+    let metadata = without_page(info).encode()
+    for (source, key) in [("creator", "subtitles"), ("auto", "automatic_captions")] {
+        for language in tracks(value_at(info, key), preferred) {
+            match try { cues_in(Captions.track(metadata, source, language)?)? } {
+                .Ok(cues) => return .Some(.{ source: source.clone(), language: language.clone(), cues }),
+                .Err(failure) => std.sys.Stdio.eprintln("$source $language: ${failure.message}"),
+            }
+        }
+    }
+    .None
+}
+
+/// A page address makes yt-dlp extract the video again when one track fails.
+priv fn without_page(info: std.json.Value) -> std.json.Value {
+    let kept = std.json.object()
+    if info is .Object { keys, values } {
+        for i in 0..keys.len() { if keys[i] != "webpage_url" { kept.push(keys[i], values[i]) } }
+    }
+    std.json.ObjectBuilder.finish(move kept)
+}
+
+/// The untranslated json3 languages, `preferred` first. `es-orig` replaces `es`, which YouTube
+/// derives from it.
+pub fn tracks(captions: std.json.Value, preferred: str) -> Vec<str> {
+    let languages: Vec<str> = []
+    if captions is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if is_language(keys[i]) && has_original(values[i]) { languages.push(keys[i].clone()) }
+        }
+    }
+    let wanted: Vec<str> = []
+    let others: Vec<str> = []
+    for language in languages {
+        if languages.contains("$language-orig") { continue }
+        if (std.text.strip_suffix(language, "-orig") ?? language) == preferred {
+            wanted.push(language.clone())
+        } else {
+            others.push(language.clone())
+        }
+    }
+    for language in others { wanted.push(language.clone()) }
+    wanted
+}
+
+priv fn is_language(code: str) -> bool {
+    if code == "" || code == "live_chat" || !std.text.is_ascii_alnum(code.byte(0)) { return false }
+    let end = std.text.skip_bytes(code, 0) { b => std.text.is_ascii_alnum(b) || b == '_' || b == '-' }
+    end == code.len
+}
+
+priv fn has_original(formats: std.json.Value) -> bool {
+    if formats is .List { items } {
+        for i in 0..items.len() {
+            let url = text_at(items[i], "url")
+            if text_at(items[i], "ext") == "json3" && !url.contains("?tlang=") && !url.contains("&tlang=") { return true }
+        }
+    }
+    false
+}
+
+pub fn cues_in(json3: str) -> Vec<Cue> fails { kit.Failed } {
+    let track = std.json.Value.parse(json3) catch { _ => fail kit.failed("The track is not JSON") }
+    let .List { items: events } = value_at(track, "events") else { fail kit.failed("The track has no events") }
+    let cues: Vec<Cue> = []
+    for i in 0..events.len() {
+        let text = text_of(events[i])
+        if text == "" { continue }
+        let start = value_at(events[i], "tStartMs").as_f64() ?? -1.0
+        let length = value_at(events[i], "dDurationMs").as_f64() ?? 0.0
+        if start < 0.0 || length <= 0.0 { fail kit.failed("Invalid caption timing") }
+        cues.push(.{ start: start / 1000.0, end: (start + length) / 1000.0, text })
+    }
+    if !has_speech(cues) { fail kit.failed("No captioned speech") }
+    cues.sort_by_key() { cue => cue.start }
+    cues
+}
+
+priv fn text_of(event: std.json.Value) -> str {
+    let text = ""
+    if value_at(event, "segs") is .List { items } {
+        for i in 0..items.len() { text.push(text_at(items[i], "utf8")) }
+    }
+    single_spaced(text)
+}
+
+priv fn single_spaced(text: str) -> str {
+    let line = ""
+    let gap = false
+    for char in text.chars() {
+        if std.text.is_whitespace(char) || char == '\u{feff}' { gap = true; continue }
+        if gap && line != "" { line.push(" ") }
+        gap = false
+        line.push_char(char)
+    }
+    line
+}
+
+/// Notes such as `[Music]` aren't speech.
+priv fn has_speech(cues: [Cue]) -> bool {
+    for cue in cues {
+        let rest = cue.text.clone()
+        while (try std.text.find(rest, "[")) is .Ok(open) {
+            let .Ok(close) = try std.text.find_from(rest, "]", open) else { break }
+            rest = "${rest[0..open]}${rest[close + 1..rest.len]}"
+        }
+        for char in rest.chars() { if std.text.is_alphanumeric(char) { return true } }
+    }
+    false
+}
+
+pub fn transcript_of(info: std.json.Value, found: Found) -> std.json.Value {
+    let transcript = std.json.object()
+    for key in ["id", "title", "duration"] {
+        if info.get_first_view(key) is .Some(value) { transcript.push(key, value) }
+    }
+    transcript.push("source", .Str { value: found.source.clone() })
+    transcript.push("language", .Str { value: found.language.clone() })
+    let segments: buf<std.json.Value> = std.buf.new()
+    for cue in found.cues {
+        let segment = std.json.object()
+        segment.push("start", number(cue.start))
+        segment.push("end", number(cue.end))
+        segment.push("text", .Str { value: cue.text.clone() })
+        segments.push(std.json.ObjectBuilder.finish(move segment))
+    }
+    transcript.push("segments", .List { items: segments })
+    std.json.ObjectBuilder.finish(move transcript)
+}
+
+/// Whole seconds have no decimal point.
+priv fn number(seconds: f64) -> std.json.Value {
+    let text = ""
+    text.push_f64_shortest(seconds)
+    .Number { value: std.json.Number { text: std.text.strip_suffix(text, ".0") ?? text } }
+}
+
+pub fn value_at(value: std.json.Value, key: str) -> std.json.Value { value.get(key) ?? .Null }
+
+pub fn text_at(value: std.json.Value, key: str) -> str { value_at(value, key).as_str() ?? "" }

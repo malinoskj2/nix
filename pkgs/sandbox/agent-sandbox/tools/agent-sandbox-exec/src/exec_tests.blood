@@ -1,0 +1,42 @@
+namespace launch.tests
+
+priv fn places() -> sandbox.Places {
+    sandbox.Places { home: "/h", config: "/h/.config", data: "/h/.local/share", runtime: "/r" }
+}
+
+test "a linked worktree is named after its main repository and keeps its own identity" {
+    provide { std.sys.Env.Test, std.sys.SystemFs, kit.Scripted([
+        .{ command: "safe-git --top-of .", stdout: "/w/topic\n" },
+        .{ command: "safe-git --main-of /w/topic", stdout: "/src/app\n" },
+    ]) } {
+        let spot = launch.place("claude", .Some(launch.Bot { name: "ana", home: "/h/ana" }), places())?
+        assert (spot.alias, spot.identity, spot.folder) == ("sandbox-app", "/w/topic", "/h/ana")
+    }
+}
+
+test "outside Git only a bot home or an Orca chat gets a sandbox" {
+    let bot = launch.Bot { name: "ana", home: "/h/ana" }
+    let launches: Vec<(str, Option<launch.Bot>, str)> = [
+        ("codex", .Some(bot), "sandbox-bot-ana"),
+        ("codex", .None, "sandbox-codex-chat"),
+        ("claude", .None, ""),
+    ]
+    for (agent, home, alias) in launches {
+        provide { std.sys.Env.Test, std.sys.SystemFs, kit.Scripted([.{ command: "safe-git --top-of .", code: 1 }]) } {
+            std.sys.Env.Test.set("CODEX_HOME", "/h/account")
+            match try launch.place(agent, home, places()) {
+                .Ok(spot) => assert spot.alias == alias,
+                .Err(refused) => assert alias.is_empty() && refused.code == 2,
+            }
+        }
+    }
+}
+
+test "a bot home that can't be used is refused in the tool's own words" {
+    provide { kit.Scripted([
+        .{ command: "agent-sandbox-bot-home ", code: 2, stderr: "agent-sandbox: /h/bots holds every bot\n" },
+    ]) } {
+        let refused = try launch.bot_home()
+        assert refused is .Err(failure) && failure.code == 2 && failure.message == "/h/bots holds every bot"
+    }
+}

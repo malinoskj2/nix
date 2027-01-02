@@ -1,0 +1,92 @@
+namespace autopause
+
+const LOGIND: str = "org.freedesktop.login1"
+const SECONDS: u64 = 10
+const ASSIGN_SECONDS: u64 = 60
+const NEW_SURFACE_ATTEMPTS: u64 = 10
+
+/// The compositor instance and login session to follow.
+pub struct Desktop { pub signature: str, pub session: str }
+
+@derive(Copy, std.Json)
+priv struct WorkspaceRef { id: i64 }
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+pub struct Monitor {
+    name: str
+    active_workspace: WorkspaceRef
+    special_workspace: WorkspaceRef
+}
+
+@derive(Copy, std.Json)
+pub struct Workspace { id: i64, windows: i64 = 0 }
+
+@derive(Eq, Show)
+pub struct Wanted { pub monitor: str, pub paused: bool }
+
+/// Pauses or plays every monitor's wallpaper to match what is on it now.
+fn Desktop.apply(desktop: Desktop) needs { std.sys.Process } fails { kit.Failed } {
+    let locked = desktop.is_locked()
+    let monitors = desktop.ask<Vec<Monitor>>("monitors")?
+    let workspaces = desktop.ask<Vec<Workspace>>("workspaces")?
+    let refused: Vec<str> = []
+    for wanted in wanted_states(monitors, workspaces, locked) {
+        let state = if wanted.paused { "yes" } else { "no" }
+        let asked = try desktop.run(["tohru-wallpaper", "pause", wanted.monitor.clone(), state], SECONDS)
+        if asked is .Err(_) { refused.push(wanted.monitor.clone()) }
+    }
+    if !refused.is_empty() { fail kit.failed("Tohru's wallpaper owner refused ${std.text.join(refused, ", ")}") }
+}
+
+/// A (re)started mpvpaper maps its surface slightly before Tohru's owner can reach it, hence the
+/// retries. Instances start paused, so nothing plays in the meantime.
+fn Desktop.apply_to_new_surface(desktop: Desktop) needs { std.sys.Clock, std.sys.Process } {
+    for _ in 0..NEW_SURFACE_ATTEMPTS {
+        if desktop.applied() { return }
+        std.sys.Clock.sleep(std.time.millis(500))
+    }
+}
+
+/// Whether an update worked. One that didn't is left for the next event to repeat.
+fn Desktop.applied(desktop: Desktop) -> bool needs { std.sys.Process } { (try desktop.apply()).is_ok() }
+
+/// An unreadable hint counts as locked, so the video never plays unseen.
+priv fn Desktop.is_locked(desktop: Desktop) -> bool needs { std.sys.Process } {
+    let hint = kit.capture([
+        "busctl", "--system", "get-property", LOGIND, desktop.session.clone(), "org.freedesktop.login1.Session", "LockedHint",
+    ], SECONDS) ?? ""
+    hint.trim() != "b false"
+}
+
+/// Gives `monitor`, or every monitor, a random video when it has no playable assignment.
+fn Desktop.assign_missing(desktop: Desktop, monitor: Option<str>) needs { std.sys.Process, std.sys.Stdio } {
+    let command: Vec<str> = ["wallpaper-randomize", "--missing"]
+    if monitor is .Some(name) { command.push(name.clone()) }
+    if (try desktop.run(command, ASSIGN_SECONDS)) is .Err(problem) { std.sys.Stdio.eprintln("$TOOL: ${problem.message}") }
+}
+
+/// The unit's own environment can lack the signature or hold an old one.
+priv fn Desktop.run(desktop: Desktop, command: [str], seconds: u64) -> str needs { std.sys.Process } fails { kit.Failed } {
+    let argv: Vec<str> = ["env", "HYPRLAND_INSTANCE_SIGNATURE=${desktop.signature}"]
+    for word in command { argv.push(word.clone()) }
+    kit.capture(argv, seconds)?
+}
+
+priv fn Desktop.ask<T: std.Json>(desktop: Desktop, query: str) -> T needs { std.sys.Process } fails { kit.Failed } {
+    let text = desktop.run(["hyprctl", "-j", query.clone()], SECONDS)?
+    std.json.decode<T>(text) catch { _ => fail kit.failed("Hyprland gave no usable list of $query") }
+}
+
+/// A monitor plays only while nothing is open on its active and special workspaces.
+fn wanted_states(monitors: [Monitor], workspaces: [Workspace], locked: bool) -> Vec<Wanted> {
+    let windows: Map<i64, i64> = Map.new()
+    for workspace in workspaces { windows.insert(workspace.id, workspace.windows) }
+    [
+        Wanted {
+            monitor: m.name.clone(),
+            paused: locked || (windows.lookup(m.active_workspace.id) ?? 0) + (windows.lookup(m.special_workspace.id) ?? 0) > 0,
+        }
+        for m in monitors
+    ]
+}

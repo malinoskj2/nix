@@ -1,0 +1,43 @@
+namespace video.tests
+
+const PLAIN: str = r#"{"streams":[
+  {"codec_type":"video","codec_name":"vp9","pix_fmt":"yuv420p","width":160,"height":120,"field_order":"progressive","color_range":"tv","disposition":{"attached_pic":0}},
+  {"codec_type":"audio","codec_name":"aac","disposition":{"attached_pic":0}}]}"#
+
+priv fn accepted(from: str, to: str) -> bool {
+    assert PLAIN.contains(from)
+    (try video.read_probe(PLAIN.replace(from, to))).is_ok()
+}
+
+test "only plain 8-bit 4:2:0 BT.709 video is accepted" {
+    assert accepted("vp9", "vp9")
+    assert accepted("\"color_range\":\"tv\"", "\"color_space\":\"bt709\"")
+    assert !accepted("yuv420p", "yuv420p10le")
+    assert !accepted("\"width\":160", "\"width\":161")
+    assert !accepted("progressive", "tt")
+    assert !accepted("\"color_range\":\"tv\"", "\"color_range\":\"pc\"")
+    assert !accepted("\"color_range\":\"tv\"", "\"color_transfer\":\"smpte2084\"")
+    assert !accepted("\"attached_pic\":0}},", "\"attached_pic\":1}},")
+    assert !accepted("\"codec_type\":\"audio\"", "\"codec_type\":\"subtitle\"")
+    assert !accepted("\"codec_type\":\"audio\"", "\"codec_type\":\"video\"")
+    assert !accepted("\"height\":120", "\"height\":120,\"side_data_list\":[{\"side_data_type\":\"Display Matrix\"}]")
+}
+
+test "a result must keep what the source declares" {
+    let source = video.read_probe(PLAIN)?
+    assert !source.kept_by(source)
+    assert source.kept_by(video.read_probe(PLAIN.replace("vp9", "h264").replace("\"field_order\"", "\"color_space\":\"bt709\",\"field_order\""))?)
+    assert !source.kept_by(video.read_probe(PLAIN.replace("vp9", "h264").replace("\"color_range\":\"tv\",", ""))?)
+    assert !source.kept_by(video.read_probe(PLAIN.replace("vp9", "h264").replace("aac", "opus"))?)
+}
+
+test "only GPU failures allow the software retry" {
+    let gpu = [
+        "cuCtxCreate failed -> CUDA_ERROR_OUT_OF_MEMORY: out of memory", "x\nCannot load libnvidia-encode.so.1",
+        "Failed to initialise a CUDA context", "Unknown encoder 'h264_nvenc'", "[h264_nvenc @ 0x55] Provided device is not supported",
+        "cuvidCreateDecoder(&x) failed",
+    ]
+    for text in gpu { assert video.is_gpu_missing(text) }
+    let other = ["Error writing trailer: No space left on device", "[libx264 @ 0x55] failed", "input.mp4: Invalid data found"]
+    for text in other { assert !video.is_gpu_missing(text) }
+}

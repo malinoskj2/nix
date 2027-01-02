@@ -1,0 +1,47 @@
+namespace ghbot
+
+const MAX_EVIDENCE: u64 = 12_582_912
+
+fn add_evidence(repo: str, number: u64, comment_file: Option<str>, files: [str], json: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    if files.len == 0 { fail kit.usage("evidence add needs at least one file") }
+    let target = thread_number("--number", number)?
+    let words: Option<str> = if comment_file is .Some(path) { .Some(text_from(path, "--comment-file")?) } else { .None }
+    let asked = about("evidence", repo)
+    asked.push("number", target)
+    asked.push("files", broker.list(encoded(files)?))
+    let stored = ask(asked.finish(), .Writes)?
+    let links: Vec<str> = [text_of(file, "markdown") for file in broker.items_at(stored, "files")]
+    let markdown = std.text.join(links, "\n")
+    if words is .Some(text) {
+        let asked = about("comment", repo)
+        asked.push("number", target)
+        asked.push("body", broker.text("${without_last_lines(text)}\n\n$markdown"))
+        let posted = ask(asked.finish(), .Writes) catch {
+            failure => fail kit.failed("${failure.message}. The files are stored, so only the comment is missing; their links are:\n$markdown"),
+        }
+        if json { print_value(broker.with(stored, "url", broker.value_at(posted, "url")))? } else { kit.print("${text_of(posted, "url")}\n")? }
+    } else if json { print_value(stored)? } else { kit.print("$markdown\n")? }
+}
+
+priv fn encoded(paths: [str]) -> Vec<std.json.Value> needs { std.sys.Fs } fails { kit.Failed } {
+    let total: u64 = 0
+    let files: Vec<std.json.Value> = []
+    for path in paths {
+        let bytes = std.bytes.Bytes.new()
+        try {
+            total += std.sys.Fs.stat(path)?.len
+            if total <= MAX_EVIDENCE { std.sys.Fs.read_into(path, mut bytes)? }
+        } catch {
+            std.sys.IoError { kind, .. } => fail kit.failed("cannot read $path: ${kind.message()}"),
+        }
+        if total > MAX_EVIDENCE { fail kit.failed("evidence over 12 MiB per call; split it into several calls") }
+        let file = std.json.object()
+        file.push("name", broker.text(std.path.file_name(path) ?? path))
+        file.push("data", broker.text(std.enc.base64_str(bytes, .Standard)))
+        files.push(file.finish())
+    }
+    files
+}

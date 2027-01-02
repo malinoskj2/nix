@@ -1,0 +1,30 @@
+namespace clean.tests
+
+priv fn names(paths: Vec<std.bytes.Bytes>) -> str {
+    std.text.join([std.text.from_utf8_lossy(path.view_of()) for path in paths], " ")
+}
+
+priv fn download(name: str, modified: i64, size: u64) -> clean.Download {
+    clean.Download { path: sandbox.path(name), modified, size }
+}
+
+test "a listing keeps every path whole" {
+    let records = sandbox.path("12.0000000010 7 /a b\n/c")
+    records.push_byte(0)
+    for byte in sandbox.path("-3.5000000000 0 /d").view_of() { records.push_byte(byte) }
+    records.push_byte(255)
+    records.push_byte(0)
+    let found = clean.parse(records.view_of())
+    assert found.len() == 2
+    assert names([found[0].path.clone()]) == "/a b\n/c"
+    assert found[0].modified == 12_000_000_001
+    assert found[0].size == 7
+    assert found[1].path.len() == 3
+}
+
+test "old downloads go, then the oldest until the rest fits" {
+    let entries: Vec<clean.Download> = [download("new", 30, 6), download("stale", 1, 1), download("big", 20, 6), download("mid", 10, 1)]
+    assert names(clean.evict(entries, 5, 100)) == "stale"
+    assert names(clean.evict(entries, 5, 11)) == "stale mid big"
+    assert names(clean.evict(entries, 0, 100)) == ""
+}

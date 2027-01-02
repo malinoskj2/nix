@@ -1,5 +1,7 @@
+import contextlib
 import datetime
 import http.server
+import io
 import ipaddress
 import json
 import os
@@ -835,6 +837,15 @@ class Report(unittest.TestCase):
         self.assertNotIn("github.com", entries)
         self.assertNotIn("nas.lan:8080", entries, "a private refusal isn't the allowlist's to lift")
         self.assertFalse([e for e in entries if '"' in e or "$" in e], entries)
+
+    def test_ignored_arguments_are_refused(self):
+        sys.path.insert(0, HERE)
+        import agent_egress
+
+        for arguments in (["report", "--input", "saved.log"], ["allow", "a.example", "--for", "2h", "--forever"]):
+            with self.assertRaises(SystemExit) as refused, contextlib.redirect_stderr(io.StringIO()):
+                agent_egress.main(arguments)
+            self.assertEqual(refused.exception.code, 2, arguments)
 
 
 if __name__ == "__main__":

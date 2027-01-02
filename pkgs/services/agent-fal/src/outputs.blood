@@ -1,0 +1,134 @@
+namespace fal
+
+struct Saved {
+    request_id: str
+    result: str
+    urls: Option<Vec<str>>
+    files: Vec<str>
+    skipped: Vec<(str, str)>
+}
+
+fn Saved.lines(saved: Saved) -> str {
+    let text: str = "result: ${saved.result}\n"
+    let urls = saved.urls ?? []
+    for i in 0..urls.len() { text.push("output ${i + 1}: ${urls[i]}\n") }
+    for file in saved.files { text.push("file: $file\n") }
+    for skip in saved.skipped { text.push("not downloaded (${skip.0}): ${skip.1}\n") }
+    text
+}
+
+fn Saved.summary(saved: Saved) -> std.json.Value {
+    let summary = std.json.object()
+    summary.push("requestId", broker.text(saved.request_id))
+    summary.push("result", broker.text(saved.result))
+    if saved.urls is .Some(urls) { summary.push("outputs", broker.list([broker.text(url) for url in urls])) }
+    summary.push("files", broker.list([broker.text(file) for file in saved.files]))
+    let skipped: Vec<std.json.Value> = []
+    for skip in saved.skipped {
+        let entry = std.json.object()
+        entry.push("reason", broker.text(skip.0))
+        entry.push("url", broker.text(skip.1))
+        skipped.push(entry.finish())
+    }
+    summary.push("skipped", broker.list(skipped))
+    summary.finish()
+}
+
+fn download(id: str, out: Option<str>, selection: Selection, place: Place) -> Saved
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let request = about(id, match selection {
+        .Every => "result",
+        .Manifest => "manifest",
+        .One => "output",
+    })?
+    if selection is .One { index } { request.push("index", std.json.Value.from_u64(index)) }
+    let dir = allowed_dir(out ?? "${place.root}/.tmp/fal/$id", place)?
+    let connection = broker.Connection.open(socket(), LONG) catch { lost => fail unreachable(lost) }
+    defer connection.close()
+    let saved = Saved { request_id: id.clone(), result: "", urls: .None, files: [], skipped: [] }
+    try {
+        let _ = connection.send_text("${request.finish().encode()}\n")?
+        connection.finish_sending()
+        let reply = connection.answer(ANSWER_LIMIT)?
+        if broker.refusal(reply) is .Some(reason) { fail kit.failed(reason) }
+        for file in broker.items_at(reply, "files") {
+            let name = broker.text_at(file, "name") ?? ""
+            let free = create_free(dir, if is_output_name(name) { name } else { "output" })?
+            saved.files.push(receive(mut connection, free, size_of(file)?)?)
+        }
+        let result = create_free(dir, "result.json")?
+        saved.result = write_text(result, "${std.json.encode_pretty(broker.value_at(reply, "result"))}\n")?
+        if broker.value_at(reply, "outputs").is_array() {
+            saved.urls = .Some([url.as_str() ?? "" for url in broker.items_at(reply, "outputs")])
+        }
+        for skip in broker.items_at(reply, "skipped") {
+            saved.skipped.push((broker.text_at(skip, "reason") ?? "", broker.text_at(skip, "url") ?? ""))
+        }
+    } catch {
+        broker.Lost { trouble, path, seconds } => {
+            let lost = broker.Lost { trouble, path, seconds }
+            fail kit.failed("the fal broker ${lost.reason()}; run 'fal result $id' again")
+        },
+        kit.Failed { kind, message, code } => fail kit.Failed { kind, message, code },
+    }
+    saved
+}
+
+const ANSWER_LIMIT: u64 = 67_108_864
+
+priv fn size_of(file: std.json.Value) -> u64 fails { kit.Failed } {
+    let .Some(size) = broker.value_at(file, "size").as_u64() else {
+        fail kit.failed("the fal broker announced a file without a size")
+    }
+    size
+}
+
+fn is_output_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 120 || !is_letter_or_digit(name.byte(0)) { return false }
+    for i in 0..name.len() { if !is_plain(name.byte(i)) { return false } }
+    true
+}
+
+linear struct Created { file: std.os.Fd, path: str }
+
+/// A new file called `name`, or `N-name` when that is taken.
+fn create_free(dir: str, name: str) -> Created needs { std.sys.Fs } fails { kit.Failed } {
+    for attempt in 0..100 {
+        let path = if attempt == 0 { "$dir/$name" } else { "$dir/$attempt-$name" }
+        match try std.sys.Fs.open(path, .CreateNew) {
+            .Ok(file) => return Created { file: move file, path },
+            .Err(std.sys.IoError { kind: .Exists, .. }) => continue,
+            .Err(std.sys.IoError { kind, .. }) => fail kit.failed("cannot create $path: ${kind.message()}"),
+        }
+    }
+    fail kit.failed("couldn't find a free name for $name in $dir")
+}
+
+/// Saves `size` bytes from the broker, and removes the file again when they don't all arrive.
+fn receive(mut connection: broker.Connection, move created: Created, size: u64) -> str
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { broker.Lost, kit.Failed }
+{
+    let Created { file, path } = move created
+    defer std.sys.Fs.close_quiet(move file)
+    errdefer discard(path)
+    connection.receive_file(file, size) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot write $path: ${kind.message()}"),
+        broker.Lost { trouble, path, seconds } => fail broker.Lost { trouble, path, seconds },
+    }
+    path
+}
+
+fn write_text(move created: Created, text: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let Created { file, path } = move created
+    defer std.sys.Fs.close_quiet(move file)
+    errdefer discard(path)
+    std.sys.Fs.write_all(file, text) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot write $path: ${kind.message()}"),
+    }
+    path
+}
+
+priv fn discard(path: str) needs { std.sys.Fs } { std.sys.Fs.remove(path) ?? () }

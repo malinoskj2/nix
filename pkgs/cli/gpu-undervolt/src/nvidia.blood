@@ -1,0 +1,253 @@
+namespace gpu
+
+const RTLD_NOW: i32 = 2
+const MASK_WORDS: u64 = 8
+const PSTATES: u64 = 16
+/// What NVML fills unused entries of the P-state list with.
+const NO_PSTATE: u32 = 32
+
+pub extern service Loader {
+    fn dlopen(@ptr path: [u8], flags: i32) -> u64 = "dlopen"
+    fn dlsym(library: u64, @ptr name: [u8]) -> u64 = "dlsym"
+    fn dlerror() -> Option<std.ffi.CStr> = "dlerror"
+}
+
+/// Driver functions called by address. NvAPI exports only `nvapi_QueryInterface`, which answers
+/// the address of every other call.
+pub extern service Calls {
+    @indirect fn plain(call: u64) -> i32
+    @indirect fn query(call: u64, id: u32) -> u64
+    @indirect fn device(call: u64, device: u64) -> i32
+    @indirect fn device_number(call: u64, device: u64, value: u32) -> i32
+    @indirect fn device_numbers(call: u64, device: u64, low: u32, high: u32) -> i32
+    @indirect fn device_words(call: u64, device: u64, @ptr mut data: [u32]) -> i32
+    @indirect fn device_sized_words(call: u64, device: u64, @ptr mut data: [u32], bytes: u32) -> i32
+    @indirect fn find_device(call: u64, index: u32, mut device: u64) -> i32
+    @indirect fn list_devices(call: u64, @ptr mut devices: [u64], mut count: u32) -> i32
+}
+
+const INITIALIZE: u32 = 0x0150e828
+const ENUMERATE_GPUS: u32 = 0xe5ac921f
+const GET_VOLTAGE: u32 = 0x465f9bcf
+const GET_INFO: u32 = 0x507b4b59
+const GET_STATUS: u32 = 0x21537ad4
+const GET_CONTROL: u32 = 0x23f1b133
+const SET_CONTROL: u32 = 0x0733e009
+
+/// How the driver lays out a list of curve points, in 32-bit words: a version, a mask of the
+/// points present, then `size` words for each of 255 points from word `first`.
+@derive(Copy)
+priv struct Layout { version: u32, first: u64, size: u64 }
+
+const CURVE_POINTS: u64 = 255
+const INFO: Layout = Layout { version: 1, first: 17, size: 6 }
+const STATUS: Layout = Layout { version: 3, first: 26, size: 87 }
+const CONTROL: Layout = Layout { version: 1, first: 17, size: 9 }
+const MASK: u64 = 1
+
+const INFO_TYPE: u64 = 0
+const INFO_VOLTAGE_BASED: u64 = 1
+const STATUS_FREQUENCY: u64 = 1
+const STATUS_VOLTAGE: u64 = 2
+const STATUS_FACTORY_FREQUENCY: u64 = 3
+const CONTROL_OFFSET: u64 = 5
+
+const VOLTAGE_WORDS: u64 = 19
+const VOLTAGE_VALUE: u64 = 10
+
+const OFFSET_WORDS: u64 = 6
+const OFFSET_CLOCK: u64 = 1
+const OFFSET_PSTATE: u64 = 2
+const OFFSET_VALUE: u64 = 3
+
+priv fn Layout.at(layout: Layout, index: u32, field: u64) -> u64 {
+    layout.first + index.to_u64() * layout.size + field
+}
+
+/// Zeroed words headed by the size and version the driver checks.
+priv fn versioned(words: u64, version: u32, shift: u32) -> Vec<u32> {
+    let data: Vec<u32> = std.Vec.filled(words, 0)
+    data[0] = (words * 4).to_u32() | (version << shift)
+    data
+}
+
+priv fn Layout.request(layout: Layout, mask: [u32]) -> Vec<u32> {
+    let data = versioned(layout.first + CURVE_POINTS * layout.size, layout.version, 16)
+    for i in 0..mask.len() { data[MASK + i] = mask[i] }
+    data
+}
+
+/// An opened card: NVML's library and device, and NvAPI's lookup function and GPU handle.
+@derive(Copy)
+pub struct Card { nvml: u64, device: u64, query: u64, handle: u64 }
+
+fn open_card(nvml_path: str, nvapi_path: str) -> Card needs { Calls, Loader } fails { DriverError } {
+    let nvml = open_library(nvml_path)?
+    nvml_status("nvmlInit_v2", Calls.plain(symbol(nvml, "nvmlInit_v2")?))?
+    let device: u64 = 0
+    let found = Calls.find_device(symbol(nvml, "nvmlDeviceGetHandleByIndex_v2")?, 0, mut device)
+    nvml_status("nvmlDeviceGetHandleByIndex_v2", found)?
+
+    let card = Card { nvml, device, query: symbol(open_library(nvapi_path)?, "nvapi_QueryInterface")?, handle: 0 }
+    nvapi_status(INITIALIZE, Calls.plain(card.nvapi(INITIALIZE)?))?
+    let handles: Vec<u64> = std.Vec.filled(64, 0)
+    let count: u32 = 0
+    nvapi_status(ENUMERATE_GPUS, Calls.list_devices(card.nvapi(ENUMERATE_GPUS)?, mut handles, mut count))?
+    if count == 0 { fail DriverError { message: "NvAPI found no NVIDIA GPU" } }
+    Card { handle: handles[0], ..card }
+}
+
+priv fn open_library(path: str) -> u64 needs { Loader } fails { DriverError } {
+    let library = Loader.dlopen(std.bytes.of_str("$path\0"), RTLD_NOW)
+    if library == 0 { fail DriverError { message: "cannot load the driver: ${loader_error() ?? path}" } }
+    library
+}
+
+priv fn symbol(library: u64, name: str) -> u64 needs { Loader } fails { DriverError } {
+    let address = Loader.dlsym(library, std.bytes.of_str("$name\0"))
+    if address == 0 { fail DriverError { message: "the driver has no $name: ${loader_error() ?? "not found"}" } }
+    address
+}
+
+priv fn nvml_status(name: str, status: i32) fails { DriverError } {
+    if status != 0 {
+        fail DriverError { message: "${std.text.strip_suffix(name, "_v2") ?? name} failed with NVML status $status" }
+    }
+}
+
+priv fn nvapi_status(id: u32, status: i32) fails { DriverError } {
+    if status != 0 { fail DriverError { message: "${nvapi_name(id)} failed with status $status" } }
+}
+
+priv fn nvapi_name(id: u32) -> str {
+    let digits: Vec<u8> = []
+    digits.push_hex(id.to_u64(), 8, .Lower)
+    let hex = std.text.from_utf8_lossy(digits)
+    "NvAPI call 0x${std.text.strip_prefix(hex, "0") ?? hex}"
+}
+
+priv fn loader_error() -> Option<str> needs { Loader } {
+    let .Some(reason) = Loader.dlerror() else { return .None }
+    try reason.to_str()
+}
+
+priv fn Card.nvapi(card: Card, id: u32) -> u64 needs { Calls } fails { DriverError } {
+    let address = Calls.query(card.query, id)
+    if address == 0 { fail DriverError { message: "${nvapi_name(id)} is unavailable" } }
+    address
+}
+
+priv fn Card.nvapi_words(card: Card, id: u32, mut data: [u32]) needs { Calls } fails { DriverError } {
+    nvapi_status(id, Calls.device_words(card.nvapi(id)?, card.handle, mut data))?
+}
+
+priv fn Card.nvml_words(card: Card, name: str, mut data: [u32]) needs { Calls, Loader } fails { DriverError } {
+    nvml_status(name, Calls.device_words(symbol(card.nvml, name)?, card.device, mut data))?
+}
+
+priv fn Card.number(card: Card, name: str) -> u32 needs { Calls, Loader } fails { DriverError } {
+    let value: Vec<u32> = [0]
+    card.nvml_words(name, mut value)?
+    value[0]
+}
+
+priv fn offset_request(clock: Clock, pstate: u32) -> Vec<u32> {
+    let request = versioned(OFFSET_WORDS, 1, 24)
+    request[OFFSET_CLOCK] = if clock == .Core { 0 } else { 2 }
+    request[OFFSET_PSTATE] = pstate
+    request
+}
+
+priv struct Curve { status: Vec<u32>, control: Vec<u32>, editable: Vec<u32> }
+
+priv fn Card.read_curve(card: Card) -> Curve needs { Calls } fails { DriverError } {
+    let info = INFO.request([])
+    card.nvapi_words(GET_INFO, mut info)?
+    let mask = info[MASK..MASK + MASK_WORDS].to_vec()
+    let status = STATUS.request(mask)
+    card.nvapi_words(GET_STATUS, mut status)?
+    let control = CONTROL.request(mask)
+    card.nvapi_words(GET_CONTROL, mut control)?
+
+    let total: u32 = 0
+    for word in mask { total += std.u32.popcount(word) }
+    let editable: Vec<u32> = []
+    if total.to_u64() > CURVE_POINTS { fail DriverError { message: "the driver reports $total curve points, more than $CURVE_POINTS" } }
+    for index in 0..total {
+        let voltage_based = info[INFO.at(index, INFO_VOLTAGE_BASED)] & 0xff
+        if voltage_based == 1 && info[INFO.at(index, INFO_TYPE)] == 0 { editable.push(index) }
+    }
+    Curve { status, control, editable }
+}
+
+pub layer Nvidia(move card: Card): Gpu needs { Calls, Loader } {
+    fn pstates() -> Vec<u32> fails { DriverError } {
+        let states: Vec<u32> = std.Vec.filled(PSTATES, 0)
+        let name = "nvmlDeviceGetSupportedPerformanceStates"
+        nvml_status(name, Calls.device_sized_words(symbol(card.nvml, name)?, card.device, mut states, (PSTATES * 4).to_u32()))?
+        let supported: Vec<u32> = []
+        for state in states { if state != NO_PSTATE { supported.push(state) } }
+        supported.sort()
+        supported
+    }
+
+    fn power_limit() -> u32 fails { DriverError } { card.number("nvmlDeviceGetPowerManagementLimit")? }
+
+    fn clock_offset(clock: Clock, pstate: u32) -> i32 fails { DriverError } {
+        let request = offset_request(clock, pstate)
+        card.nvml_words("nvmlDeviceGetClockOffsets", mut request)?
+        request[OFFSET_VALUE].to_i32()
+    }
+
+    fn set_clock_offset(clock: Clock, pstate: u32, offset: i32) fails { DriverError } {
+        let request = offset_request(clock, pstate)
+        request[OFFSET_VALUE] = offset.to_u32()
+        card.nvml_words("nvmlDeviceSetClockOffsets", mut request)?
+    }
+
+    fn voltage() -> u32 fails { DriverError } {
+        let data = versioned(VOLTAGE_WORDS, 1, 16)
+        card.nvapi_words(GET_VOLTAGE, mut data)?
+        data[VOLTAGE_VALUE] / 1000
+    }
+
+    fn curve() -> Vec<Point> fails { DriverError } {
+        let curve = card.read_curve()?
+        let points: Vec<Point> = []
+        for index in curve.editable {
+            points.push(Point {
+                index,
+                voltage: curve.status[STATUS.at(index, STATUS_VOLTAGE)] / 1000,
+                frequency: curve.status[STATUS.at(index, STATUS_FREQUENCY)] / 1000,
+                factory: curve.status[STATUS.at(index, STATUS_FACTORY_FREQUENCY)] / 1000,
+                offset_khz: curve.control[CONTROL.at(index, CONTROL_OFFSET)].to_i32(),
+            })
+        }
+        points
+    }
+
+    fn reset_curve() fails { DriverError } {
+        let curve = card.read_curve()?
+        let control = curve.control.clone()
+        for index in curve.editable { control[CONTROL.at(index, CONTROL_OFFSET)] = 0 }
+        card.nvapi_words(SET_CONTROL, mut control)?
+    }
+
+    fn reset_power_limit() fails { DriverError } {
+        let stock = card.number("nvmlDeviceGetPowerManagementDefaultLimit")?
+        let name = "nvmlDeviceSetPowerManagementLimit"
+        nvml_status(name, Calls.device_number(symbol(card.nvml, name)?, card.device, stock))?
+        let actual = card.number("nvmlDeviceGetPowerManagementLimit")?
+        if actual != stock { fail DriverError { message: "reads $actual mW, expected stock $stock mW" } }
+    }
+
+    fn lock(bounds: Bounds) fails { DriverError } {
+        let name = "nvmlDeviceSetGpuLockedClocks"
+        nvml_status(name, Calls.device_numbers(symbol(card.nvml, name)?, card.device, bounds.low, bounds.high))?
+    }
+
+    fn unlock() fails { DriverError } {
+        let name = "nvmlDeviceResetGpuLockedClocks"
+        nvml_status(name, Calls.device(symbol(card.nvml, name)?, card.device))?
+    }
+}

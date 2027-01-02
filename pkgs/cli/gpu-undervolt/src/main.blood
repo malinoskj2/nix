@@ -1,0 +1,73 @@
+namespace gpu
+
+const TOOL: str = "gpu-undervolt"
+
+@derive(Copy, Eq, cli.Value)
+pub enum Action { Show, Factory, Lock, Verify, Suspend, Reset, Reapply }
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Read, check or reset the RTX 5090 undervolt.\n\nEverything but show and factory changes the card or its services, and needs root.",
+    after_help: "Commands:\n  show     Print power limit, offsets, lock, core voltage and the V/F curve\n  factory  Print the factory curve as gpu-undervolt.nix stores it\n  lock     Lock the core clock; lactd runs this before it starts\n  verify   Check lactd applied the undervolt, else reset to stock and fail\n  suspend  Stop lactd and reset to stock before sleep; the resume check starts it again\n  reset    Stop lactd and hold the GPU at stock until the next boot, switch or reapply\n  reapply  Undo a manual reset: restart lactd and the check\n\nExit codes: 0 success, 1 failure or a GPU that isn't confirmed stock, 2 refused command line.\n\nExamples:\n  gpu-undervolt show\n  sudo gpu-undervolt reset\n  sudo gpu-undervolt reapply",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "COMMAND", help: "What to do")
+    action: Action
+    @cli.Command(env: "GPU_UNDERVOLT_EXPECTED", value_name: "FILE", help: "JSON description of the undervolt")
+    expected: str
+    @cli.Command(value_name: "PROGRAM", help: "systemctl to run")
+    systemctl: str = "systemctl"
+    @cli.Command(value_name: "DIR", help: "Where the clock lock and manual reset are recorded")
+    run_dir: str = "/run/gpu-undervolt"
+    @cli.Command(value_name: "LIBRARY", help: "NVML library")
+    nvml: str = "/run/opengl-driver/lib/libnvidia-ml.so.1"
+    @cli.Command(value_name: "LIBRARY", help: "NvAPI library")
+    nvapi: str = "/run/opengl-driver/lib/libnvidia-api.so.1"
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    provide { std.Unsafe, Calls, Loader } {
+        kit.run<Args>(TOOL) { args =>
+            let machine = Machine { systemctl: args.systemctl.clone(), run_dir: args.run_dir.clone() }
+            match try read_config(args.expected) {
+                .Err(failure) => .Err(failure),
+                .Ok(config) => if args.action == .Reapply {
+                    try reapply(machine)
+                } else {
+                    match try open_card(args.nvml, args.nvapi) {
+                        .Err(refused) => .Err(kit.failed(refused.message)),
+                        .Ok(card) => provide { Nvidia(move card) } { try act(args.action, machine, config) },
+                    }
+                },
+            }
+        }
+    }
+}
+
+priv fn read_config(path: str) -> std.json.Value needs { std.sys.Fs } fails { kit.Failed } {
+    try { std.json.Value.parse(std.sys.Fs.read_text(path)?)? } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $path: ${kind.message()}"),
+        std.Malformed => fail kit.failed("$path is not text"),
+        std.json.Bad { .. } => fail kit.failed("$path is not valid JSON"),
+    }
+}
+
+fn act(action: Action, machine: Machine, config: std.json.Value)
+    needs { Gpu, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    try {
+        match action {
+            .Show => show(machine)?,
+            .Factory => factory()?,
+            .Lock => lock(machine, config)?,
+            .Verify => verify(machine, config)?,
+            .Suspend => suspend(machine, config)?,
+            .Reset => reset(machine, config)?,
+            .Reapply => reapply(machine)?,
+        }
+    } catch {
+        DriverError { message } => fail kit.failed(message),
+        kit.Failed { message, .. } => fail kit.failed(message),
+    }
+}

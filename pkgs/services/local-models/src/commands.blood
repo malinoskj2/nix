@@ -1,0 +1,111 @@
+namespace models
+
+/// What `preflight` was asked to look for.
+pub struct Wanted { pub references: Vec<str>, pub scan: Vec<str>, pub source_catalog: Option<str> }
+
+/// A reference and everywhere the scanned code makes it.
+priv struct Item { key: str, reference: Reference, places: Vec<Place> }
+
+priv fn add(mut items: Vec<Item>, move reference: Reference, place: Option<Place>) {
+    let key = reference.key()
+    for item in mut items {
+        if item.key != key { continue }
+        if place is .Some(new) && !item.places.contains(new) { item.places.push(new.clone()) }
+        return
+    }
+    let places: Vec<Place> = []
+    if place is .Some(first) { places.push(first.clone()) }
+    items.push(Item { key, reference, places })
+}
+
+fn check_references(options: Where, wanted: Wanted) -> Report needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    if wanted.references.is_empty() && wanted.scan.is_empty() {
+        fail kit.usage("preflight needs a REFERENCE or --scan PATH; run '$TOOL --help'")
+    }
+    let root = options.root_path()?
+    let usual = "${std.sys.home_dir() ?? ""}/nix/pkgs/services/local-models/catalog.json"
+    let source_path = (wanted.source_catalog ?? (broker.setting("LOCAL_MODELS_SOURCE_CATALOG") ?? usual)).clone()
+    let preflight = Preflight {
+        readiness: read_readiness("$root/readiness.json")?
+        retained: read_catalog(options.retained_path()?)?
+        source: read_catalog(source_path)?
+        deployed: read_deployed(options.catalog_path()?)?
+        root: root.clone()
+    }
+    let models = preflight.models()
+    let items: Vec<Item> = []
+    for text in wanted.references { add(mut items, parse_reference(text, models.keys())?, .None) }
+    let scan = if wanted.scan.is_empty() { Scan { findings: [], unresolved: [], files: 0 } } else { scan_python(wanted.scan)? }
+    for finding in scan.findings { add(mut items, finding.reference.clone(), .Some(finding.place.clone())) }
+    let results: Vec<Result> = []
+    for item in items { results.push(preflight.check(models, item.reference, item.places)) }
+    let summary = summarize(results, scan.unresolved)
+    let ready = summary.is_ready()
+    let readiness: Option<Currency> = .None
+    if preflight.readiness is .Some(report) {
+        readiness = .Some(Currency { current: preflight.is_current(), complete: report.complete })
+    }
+    Report {
+        catalog: options.catalog_path()?
+        readiness_path: "$root/readiness.json"
+        source_catalog: if preflight.source.is_some() { .Some(source_path) } else { .None }
+        readiness
+        results
+        unresolved: scan.unresolved.clone()
+        scanned_files: scan.files
+        summary
+        ready
+    }
+}
+
+fn preflight(options: Where, wanted: Wanted, json: bool) -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    // Exit 1 says that something isn't ready, so failing to find out is 2.
+    let report = check_references(options, wanted) catch { e => fail kit.Failed { kind: e.kind.clone(), message: e.message.clone(), code: 2 } }
+    if json { kit.print_json(report)? } else { kit.print(report.text())? }
+    if report.ready { 0 } else { 1 }
+}
+
+/// Prints what the last sync reported and has the engine describe the SSD tiers.
+fn status(options: Where, idle_days: Option<f64>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let path = "${options.root_path()?}/readiness.json"
+    let .Some(report) = read_readiness(path)? else {
+        kit.print("No readiness report yet. Host: systemctl --user start local-models-sync.service\n")?
+        return 1
+    }
+    let deployed = read_deployed(options.catalog_path()?)?
+    let current = report.fingerprint == .Some(deployed.fingerprint.clone())
+    let text = if current { "" } else { "Catalog changed since last sync; report below is from the previous deployment.\n" }
+    for alias in deployed.catalog.entries.keys() {
+        let state = "pending"
+        let reason = ""
+        if report.entries.get_cloned(alias) is .Some(synced) {
+            state = synced.status.clone()
+            reason = (synced.reason ?? "").clone()
+        }
+        text = "$text${padded(alias, 32)} ${padded(state, 20)} $reason\n"
+    }
+    kit.print("${text}Report: $path\n")?
+    let argv: Vec<str> = [engine()?]
+    argv.append_move(move options.arguments())
+    argv.push("report")
+    if idle_days is .Some(days) { argv.push("--idle-days=$days") }
+    let plain = std.sys.SpawnOptions { stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(std.sys.argv_command(argv), plain) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ${argv[0]}: ${kind.message()}"),
+    }
+    let described = (child.close_exit() ?? .Unknown) is .Code(0)
+    if current && report.complete && described { 0 } else { 1 }
+}
+
+/// Asks the host's sync to run again.
+fn request_sync(options: Where) needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let state = "${options.root_path()?}/.state"
+    std.sys.Fs.make_dir_all(state) catch { e => fail kit.failed("cannot create $state: ${e.kind.message()}") }
+    let lock = std.sys.Fs.open("$state/request.lock", .ReadCreate) catch { e => fail kit.failed("cannot open $state/request.lock: ${e.kind.message()}") }
+    defer std.sys.Fs.close_quiet(move lock)
+    std.sys.Fs.lock(lock, .Exclusive) catch { e => fail kit.failed("cannot lock $state/request.lock: ${e.kind.message()}") }
+    std.sys.Fs.write("$state/pending", []) catch { e => fail kit.failed("cannot write $state/pending: ${e.kind.message()}") }
+}

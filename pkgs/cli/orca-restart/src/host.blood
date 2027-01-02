@@ -1,0 +1,127 @@
+namespace restart
+
+const X_OK: i32 = 1
+
+pub extern service Kernel {
+    fn getuid() -> u32 = "getuid"
+    fn access(@ptr path: [u8], mode: i32) -> i32 = "access"
+}
+
+/// The machine a restart acts on. A process that exited, or isn't ours, answers nothing.
+pub service Host {
+    fn pid() -> u64
+    fn uid() -> u32
+    fn user() -> str
+    fn home() -> str
+    /// The path of this program, for the unit that carries on after it returns.
+    fn program() -> str fails { std.sys.IoError }
+    fn exists(path: str) -> bool
+    fn is_executable(path: str) -> bool
+    fn interactive() -> bool
+    fn signal(pid: u64, signal: i32)
+    fn parent(pid: u64) -> Option<u64>
+    fn folder(pid: u64) -> Option<str>
+    fn command(pid: u64) -> Option<str>
+    fn executable(pid: u64) -> Option<str>
+    /// When the process started, which tells it from a later one with the same number.
+    fn started(pid: u64) -> Option<str>
+    fn environment(pid: u64) -> std.OrderedMap<str, str>
+    fn unit(pid: u64) -> Option<str>
+}
+
+pub layer Live: Host needs { Kernel, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    fn pid() -> u64 { std.sys.Process.pid().to_u64() }
+    fn uid() -> u32 { Kernel.getuid() }
+    fn user() -> str { account(Kernel.getuid(), 0) ?? "unknown" }
+    fn home() -> str { std.sys.Env.var_non_empty("HOME") ?? account(Kernel.getuid(), 5) ?? "/" }
+    fn program() -> str fails { std.sys.IoError } { std.sys.Process.self_path()? }
+    fn exists(path: str) -> bool { std.sys.Fs.exists(path) ?? false }
+    fn is_executable(path: str) -> bool { Kernel.access(std.bytes.of_str("$path\0"), X_OK) == 0 }
+    fn interactive() -> bool { std.sys.Stdio.is_tty(0) && std.sys.Stdio.is_tty(1) }
+    fn signal(pid: u64, signal: i32) { std.sys.Process.kill(pid, signal) ?? () }
+    fn parent(pid: u64) -> Option<u64> {
+        let fields = stat_fields(pid)
+        if fields.len() < 2 { return .None }
+        let parent = std.text.parse_u64(fields[1]) ?? 0
+        if parent > 0 { .Some(parent) } else { .None }
+    }
+    fn folder(pid: u64) -> Option<str> { try std.sys.Fs.read_link("/proc/$pid/cwd") }
+    fn command(pid: u64) -> Option<str> {
+        let .Ok(name) = try std.sys.Fs.read("/proc/$pid/comm") else { return .None }
+        .Some(std.text.from_utf8_lossy(name).trim().clone())
+    }
+    fn executable(pid: u64) -> Option<str> { try std.sys.Fs.read_link("/proc/$pid/exe") }
+    fn started(pid: u64) -> Option<str> {
+        let fields = stat_fields(pid)
+        // A zombie has exited; only its parent's wait is left.
+        if fields.len() < 20 || fields[0] == "Z" { return .None }
+        .Some(fields[19].clone())
+    }
+    fn environment(pid: u64) -> std.OrderedMap<str, str> {
+        let found: std.OrderedMap<str, str> = std.OrderedMap.new()
+        let .Ok(bytes) = try std.sys.Fs.read("/proc/$pid/environ") else { return found }
+        for entry in std.text.from_utf8_lossy(bytes).split("\0") {
+            let parts = entry.split("=")
+            if parts.len() > 1 && !parts[0].is_empty() {
+                found.insert(parts[0].clone(), entry[parts[0].len() + 1..entry.len()].clone())
+            }
+        }
+        found
+    }
+    fn unit(pid: u64) -> Option<str> {
+        let .Ok(bytes) = try std.sys.Fs.read("/proc/$pid/cgroup") else { return .None }
+        for line in std.text.from_utf8_lossy(bytes).lines() {
+            if !line.starts_with("0::") { continue }
+            let last = std.path.file_name(line) ?? ""
+            return if last.ends_with(".service") || last.ends_with(".scope") { .Some(last.clone()) } else { .None }
+        }
+        .None
+    }
+}
+
+/// The fields of a process's stat after its name, which may itself hold spaces and parentheses.
+priv fn stat_fields(pid: u64) -> Vec<str> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read("/proc/$pid/stat") else { return [] }
+    let parts = std.text.from_utf8_lossy(bytes).split(")")
+    std.text.split_whitespace(parts[parts.len() - 1])
+}
+
+priv fn account(uid: u32, field: u64) -> Option<str> needs { std.sys.Fs } {
+    for line in (std.sys.Fs.read_text("/etc/passwd") ?? "").lines() {
+        let fields = line.split(":")
+        if fields.len() > field && fields[2] == "$uid" { return .Some(fields[field].clone()) }
+    }
+    .None
+}
+
+pub struct Ran { pub status: i32, pub stdout: str, pub stderr: str }
+
+const NO_ANSWER: i32 = 127
+
+/// Runs a program. One that can't start, is killed or takes too long answers 127 and says why.
+fn call(argv: Vec<str>, seconds: u64, environment: Option<Vec<str>>) -> Ran needs { std.sys.Process } {
+    let command = std.sys.argv_command(argv)
+    command.stdout = .Capture
+    command.env = environment.clone()
+    std.sys.timeout(mut command, seconds * 1_000_000_000)
+    match try std.sys.Process.run_status(command) {
+        .Ok(output) => Ran {
+            status: if output.status is .Code(code) { code.to_i32() } else { NO_ANSWER },
+            stdout: output.stdout.clone(),
+            stderr: output.stderr.clone(),
+        },
+        .Err(e) => Ran {
+            status: NO_ANSWER,
+            stdout: "",
+            stderr: "${argv[0]}: ${if e.kind == .TimedOut { "did not finish within $seconds s" } else { e.kind.message() }}",
+        },
+    }
+}
+
+/// The time as `Date.toISOString` writes it.
+fn iso_time(at: std.time.Timestamp) -> str {
+    let text = std.time.format_rfc3339(std.time.Timestamp { ns: at.ns / 1_000_000_000 * 1_000_000_000 })
+    let whole = "${text[0..text.len() - 1]}."
+    std.text.push_u64_pad_start(mut whole, (at.ns / 1_000_000 % 1000).to_u64(), 3, std.text.Char('0'))
+    "${whole}Z"
+}

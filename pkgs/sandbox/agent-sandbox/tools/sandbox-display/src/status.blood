@@ -1,0 +1,45 @@
+namespace display
+
+@derive(std.Json)
+struct Status {
+    sway: Option<Sway>
+    vnc_port: Option<u16>
+    shown_in_orca: bool
+    nested_hyprland: bool
+}
+
+@derive(std.Json)
+struct Sway { display: str, renderer: str, vnc_url: str }
+
+fn status(s: Session) -> Status
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let sway: Option<Sway> = if s.sway_answers()? {
+        .Some(Sway {
+            display: s.wayland.clone(),
+            renderer: s.renderer() ?? "unknown",
+            vnc_url: sandbox.setting("AGENT_SANDBOX_VNC_URL") ?? "port 5900",
+        })
+    } else { .None }
+    let vnc = s.vnc_port_answers() && (!s.shared || s.vnc_socket_answers())
+    Status {
+        sway,
+        vnc_port: if vnc { .Some(s.vnc_port) } else { .None },
+        shown_in_orca: vnc && s.shared,
+        nested_hyprland: s.hyprland_runs(),
+    }
+}
+
+fn Status.text(found: Status) -> str {
+    let sway = match found.sway {
+        .Some(up) => "up on ${up.display} with the ${up.renderer} renderer; VNC at ${up.vnc_url}",
+        .None => "down",
+    }
+    let vnc = match found.vnc_port {
+        .Some(port) => "up on container port $port${if found.shown_in_orca { "; Orca shows the display as in use" } else { "" }}",
+        .None => "down; sandbox-display up restarts it",
+    }
+    let hyprland = if found.nested_hyprland { "up on hyprland-1; VNC on container port 5901" } else { "down" }
+    "sway: $sway\nwayvnc: $vnc\nnested Hyprland: $hyprland\n"
+}

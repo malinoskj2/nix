@@ -30,7 +30,8 @@ agent-vault wait '#account'
 Use tag, class, ID, or field-name CSS selectors with `click`, `type`, `wait`, `fill`,
 and `capture`. If a sign-up form has a password confirmation, run a second fill for
 that input. Use `text` or
-`tree` to inspect the page and `screenshot FILE` to save a PNG. Captures may hide
+`tree` to inspect the page and `screenshot FILE` to save a PNG as a new file. Text that
+starts with `--` goes after a lone `--`, as in `agent-vault type '#q' -- --text`. Captures may hide
 credential inputs and known TOTP setup elements.
 
 On the site's TOTP setup screen, use `agent-vault capture NAME SELECTOR` with the

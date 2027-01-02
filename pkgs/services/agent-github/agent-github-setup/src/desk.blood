@@ -1,0 +1,324 @@
+namespace setup
+
+/// An App's key while this run needs it: until the installation is checked.
+@derive(Eq)
+struct Held {
+    bot: str
+    app_id: u64
+    pem: str
+    stored: bool
+    /// What the link that tries to store it again must carry.
+    retry: str
+}
+
+/// One run of the setup page.
+struct Desk {
+    host: str
+    web: str
+    bots: Vec<str>
+    manifests: std.json.Value
+    rotate: bool
+    owner: Option<u64>
+    out: str
+    record: Record
+    stored: Vec<str>
+    /// Each Create button carries a fresh state, which GitHub's redirect brings back once.
+    states: Map<str, str>
+    held: Vec<Held>
+    /// The bots whose installation this run recorded.
+    finished: Vec<str>
+}
+
+fn secret_name(bot: str) -> str { "github-app-$bot-key" }
+
+/// The bot's name as its people write it.
+fn display_name(bot: str) -> str { "${std.text.upper(bot[0..1])}${bot[1..]}" }
+
+fn Desk.manifest(desk: Desk, bot: str) -> std.json.Value { broker.value_at(desk.manifests, bot) }
+
+fn Desk.has_key(desk: Desk, bot: str) -> bool {
+    let name = secret_name(bot)
+    desk.stored.any({ other => other == name })
+}
+
+fn Desk.held_for(desk: Desk, bot: str) -> Option<Held> {
+    for held in desk.held { if held.bot == bot { return .Some(held.clone()) } }
+    .None
+}
+
+fn Desk.let_go(mut desk: Desk, bot: str) {
+    let rest: Vec<Held> = []
+    for held in desk.held { if held.bot != bot { rest.push(held.clone()) } }
+    desk.held = rest
+}
+
+fn Desk.hold(mut desk: Desk, held: Held) {
+    desk.let_go(held.bot)
+    desk.held.push(held.clone())
+}
+
+/// The page's answer. A failure becomes a page too, since the browser is where the owner looks.
+fn Desk.answer(mut desk: Desk, request: Request) -> Page
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio }
+{
+    match try desk.route(request) {
+        .Ok(answer) => answer,
+        .Err(failure) => page(500, "<p>${escaped(failure.message)}</p><p><a href=\"/\">Back</a></p>"),
+    }
+}
+
+priv fn Desk.route(mut desk: Desk, request: Request) -> Page
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    // A page on another origin can rebind a name to 127.0.0.1, but it can't send this Host.
+    if request.host != desk.host { return page(421, "<p>Open this page as http://127.0.0.1 on this host.</p>") }
+    if request.method != "GET" { return page(405, "<p>GET only.</p>") }
+    if request.path == "/" { return page(200, desk.index()?) }
+    let parts = request.path.split("/")
+    let action = parts[1].clone()
+    if action == "nix" {
+        return page(200, "<p>Paste into <code>hosts/home/configuration.nix</code>, fill in each bot's <code>repos</code>, and have Tohru land it. Then <code>secret apply</code>.</p><pre>${escaped(desk.record.nix(desk.manifests))}</pre><p><a href=\"/\">Back</a></p>")
+    }
+    let bot = if parts.len() > 2 { parts[2].clone() } else { "" }
+    if !desk.bots.any({ other => other == bot }) { return page(404, "<p>Unknown page.</p>") }
+    match action {
+        "created" => desk.created(bot, request)?,
+        "store" => desk.store_again(bot, request)?,
+        "installed" => desk.installed(bot, request)?,
+        _ => page(404, "<p>Unknown page.</p>"),
+    }
+}
+
+priv fn Desk.index(mut desk: Desk) -> str needs { std.sys.Random } fails { kit.Failed } {
+    let entries = ""
+    for bot in desk.bots.clone() { entries = "$entries${desk.entry(bot)?}" }
+    "<h1>GitHub Apps for the agent team</h1>\n<p>One private App per bot. Create each, then install it on the repositories that bot works on. Keys go straight into <code>secret</code>.</p>\n<ol>$entries</ol><p><a href=\"/nix\">Nix configuration so far</a></p>"
+}
+
+priv fn Desk.install_link(desk: Desk, slug: str, words: str) -> str {
+    "<a href=\"${escaped(desk.web)}/apps/${escaped(slug)}/installations/new\">$words</a>"
+}
+
+priv fn Desk.entry(mut desk: Desk, bot: str) -> str needs { std.sys.Random } fails { kit.Failed } {
+    let label = "${display_name(bot)}: "
+    let app = desk.record.app(bot)
+    let replaced = desk.finished.any({ other => other == bot })
+    if app.installation_id is .Some && (replaced || !desk.rotate) { return "<li>${label}created and installed</li>" }
+    let install = if app.slug.is_empty() { "" } else { " ${desk.install_link(app.slug, "install it")}" }
+    if desk.held_for(bot) is .Some(held) && held.stored {
+        return "<li>${label}its key is stored.$install, then <a href=\"/installed/$bot\">record the installation</a>.</li>"
+    }
+    if desk.has_key(bot) && !desk.rotate {
+        return "<li>${label}its key is already stored.$install To replace the App, restart with <code>--rotate</code>.</li>"
+    }
+    let state = random_hex()?
+    desk.states.insert(bot.clone(), state.clone())
+    let manifest = desk.manifest(bot)
+    let name = escaped(said(manifest, "name"))
+    for pair in [("redirect_url", "created"), ("setup_url", "installed")] {
+        manifest = broker.with(manifest, pair.0, broker.text("http://${desk.host}/${pair.1}/$bot"))
+    }
+    manifest = broker.with(manifest, "setup_on_update", .Bool { value: true })
+    manifest = broker.with(manifest, "request_oauth_on_install", .Bool { value: false })
+    let progress = if app.id is .Some { "created;$install" } else { "not created" }
+    "<li><form method=\"post\" action=\"${escaped(desk.web)}/settings/apps/new?state=$state\" style=\"display:inline\">\n<input type=\"hidden\" name=\"manifest\" value=\"${escaped(manifest.encode())}\">\n<button>Create $name</button></form> $label$progress</li>"
+}
+
+/// 32 characters nobody can guess.
+priv fn random_hex() -> str needs { std.sys.Random } fails { kit.Failed } {
+    let bytes = std.sys.Random.bytes(16) catch { e => fail kit.failed("no random numbers: $e") }
+    let out = ""
+    for byte in bytes { std.text.push_hex_u64(mut out, byte.to_u64(), 2) }
+    out
+}
+
+priv fn is_code(text: str) -> bool {
+    if text.is_empty() || text.len() > 200 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !std.text.is_ascii_alnum(c) && c != '_' && c != '-' { return false }
+    }
+    true
+}
+
+/// GitHub's redirect after it created an App. Its code gives the App's key, and works once.
+priv fn Desk.created(mut desk: Desk, bot: str, request: Request) -> Page
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let code = request.param("code") ?? ""
+    let state = desk.states.get_str(bot) ?? ""
+    if state.is_empty() || request.param("state") != .Some(state) || !is_code(code) {
+        return page(400, "<p>That link isn't from this setup run. Start again from <a href=\"/\">the setup page</a>.</p>")
+    }
+    let _ = desk.states.remove(bot)
+    let converted = github("POST", "/app-manifests/$code/conversions", "", [])?.body
+    let expected = if desk.owner is .Some { desk.owner } else { desk.record.owner_id }
+    if conversion_problem(desk.manifest(bot), converted, expected) is .Some(problem) {
+        return page(400, "<p>Not storing that App's key: ${escaped(problem)}. Delete the App on GitHub and start again.</p>")
+    }
+    let app_id = id_at(converted, "id") ?? 0
+    let owner = broker.value_at(converted, "owner")
+    desk.hold(Held { bot: bot.clone(), app_id, pem: said(converted, "pem"), stored: false, retry: "" })
+    desk.record.owner_id = id_at(owner, "id")
+    desk.record.owner_login = said(owner, "login")
+    desk.record.set(bot, App {
+        id: .Some(app_id),
+        slug: said(converted, "slug"),
+        client_id: said(converted, "client_id"),
+        user_id: .None,
+        installation_id: .None,
+    })
+    desk.store(bot)?
+}
+
+priv fn Desk.store_again(mut desk: Desk, bot: str, request: Request) -> Page
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if desk.held_for(bot) is .Some(held) && !held.stored && request.param("token") == .Some(held.retry.clone()) { return desk.store(bot)? }
+    page(400, "<p>Nothing to store.</p>")
+}
+
+/// Stores the key this run holds. Until that works the key exists nowhere else, so every failure
+/// keeps it and offers to try again.
+priv fn Desk.store(mut desk: Desk, bot: str) -> Page
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let .Some(held) = desk.held_for(bot) else { return page(409, "<p>This run holds no key for that App.</p>") }
+    let slug = escaped(desk.record.app(bot).slug)
+    if (try desk.keep(held)) is .Err(failure) {
+        held.retry = random_hex()?
+        desk.hold(held)
+        return page(500, "<p>Created <b>$slug</b>, but ${escaped(failure.message)}</p>\n<p>The key is still held in memory. Fix the cause (for example <code>sudo -v</code> or <code>secret unlock</code> in the setup terminal), then <a href=\"/store/$bot?token=${held.retry}\">store it again</a>.</p>")
+    }
+    kit.print("created ${desk.record.app(bot).slug} (App ${held.app_id}); key stored as ${secret_name(bot)}\n") ?? ()
+    page(200, "<p>Created <b>$slug</b> and stored its key as <code>${secret_name(bot)}</code>.</p>\n<p>Next: ${desk.install_link(desk.record.app(bot).slug, "install it")} on <i>Only select repositories</i>. GitHub brings you back here afterwards.</p><p><a href=\"/\">Back</a></p>")
+}
+
+priv fn Desk.keep(mut desk: Desk, held: Held)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let app = desk.record.app(held.bot)
+    if app.user_id is .None {
+        app.user_id = bot_user(app.slug)?
+        desk.record.set(held.bot, app)
+    }
+    desk.record.save(desk.out)?
+    desk.put_secret(held.bot, held.pem)?
+    desk.hold(Held { bot: held.bot.clone(), app_id: held.app_id, pem: held.pem.clone(), stored: true, retry: "" })
+}
+
+priv fn bot_user(slug: str) -> Option<u64> needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    let user = github("GET", "/users/$slug%5Bbot%5D", "", [])?.body
+    if said(user, "login") == "$slug[bot]" { id_at(user, "id") } else { .None }
+}
+
+priv fn Desk.put_secret(mut desk: Desk, bot: str, pem: str) needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    let name = secret_name(bot)
+    let verb = if desk.has_key(bot) { "rotate" } else { "add" }
+    let ran = secret([verb.clone(), name.clone()], pem)?
+    if ran.code != 0 { fail kit.failed("'secret $verb $name' failed${reason(ran.said)}") }
+    if verb == "add" { desk.stored.push(name) }
+}
+
+/// GitHub's redirect after the App was installed, or the link that looks for the installation.
+priv fn Desk.installed(mut desk: Desk, bot: str, request: Request) -> Page
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let held = desk.held_for(bot)
+    let given = request.param("installation_id")
+    if !(held is .Some(known) && known.stored) {
+        return page(409, "<p>This run didn't create that App, so it can't check the installation. Restart from <a href=\"/\">the setup page</a> and create the App again, or read the installation ID from the App's settings.</p>")
+    }
+    let .Some(key) = held else { return page(409, "") }
+    if given is .None {
+        let .Some(found) = owned_installation(key.app_id, key.pem, desk.record.owner_id ?? 0)? else {
+            return page(409, "<p>The App isn't installed on your account yet. ${desk.install_link(desk.record.app(bot).slug, "Install it")}, then <a href=\"/installed/$bot\">check again</a>.</p>")
+        }
+        return desk.finish(bot, found)?
+    }
+    let installation = std.num.parse_u64(given ?? "") ?? 0
+    if installation == 0 { return page(400, "<p>No installation ID in that link.</p>") }
+    let found = github("GET", "/app/installations/$installation", app_token(key.app_id, key.pem)?, [404])?.body
+    if id_at(found, "app_id") != .Some(key.app_id) { return page(400, "<p>That installation doesn't belong to this App.</p>") }
+    desk.finish(bot, installation)?
+}
+
+priv fn Desk.finish(mut desk: Desk, bot: str, installation: u64) -> Page needs { std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    desk.record_installation(bot, installation)?
+    page(200, "<p>${display_name(bot)}'s App is installed (installation $installation).</p><p><a href=\"/\">Back</a></p>")
+}
+
+priv fn Desk.record_installation(mut desk: Desk, bot: str, installation: u64) needs { std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    let app = desk.record.app(bot)
+    app.installation_id = .Some(installation)
+    desk.record.set(bot, app)
+    desk.record.save(desk.out)?
+    desk.let_go(bot)
+    desk.finished.push(bot.clone())
+    kit.print("$bot: installation $installation\n") ?? ()
+}
+
+/// The App's one installation on the owner's account.
+priv fn owned_installation(app_id: u64, pem: str, owner_id: u64) -> Option<u64>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let listed = github("GET", "/app/installations?per_page=100", app_token(app_id, pem)?, [])?.body
+    let owned: Vec<u64> = []
+    for entry in broker.items(listed) {
+        if id_at(entry, "app_id") == .Some(app_id) && id_at(broker.value_at(entry, "account"), "id") == .Some(owner_id) {
+            owned.push(id_at(entry, "id") ?? 0)
+        }
+    }
+    if owned.len() == 1 && owned[0] != 0 { .Some(owned[0]) } else { .None }
+}
+
+/// Takes over an App made by hand. Nothing is recorded or stored for one that fails a check.
+fn Desk.adopt(mut desk: Desk, wanted: Adoption, pem: str)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let refused = "not adopting App ${wanted.app_id} for ${wanted.bot}; nothing was stored"
+    let name = secret_name(wanted.bot)
+    if desk.has_key(wanted.bot) && !desk.rotate { fail kit.failed("$refused: $name is already stored; pass --rotate to replace it") }
+    let .Some(owner_id) = (if desk.owner is .Some { desk.owner } else { desk.record.owner_id }) else {
+        fail kit.failed("$refused: pass --owner-id with your GitHub user ID (gh api user --jq .id)")
+    }
+    let found = github("GET", "/app", app_token(wanted.app_id, pem)?, [401, 404])?
+    if found.status != 200 {
+        fail kit.failed("$refused: GitHub refused that key for App ${wanted.app_id} (HTTP ${found.status}): check the App ID on the App's settings page and that the key is that App's")
+    }
+    let slug = said(found.body, "slug")
+    // GitHub shows a private App's page to nobody else, whatever the App's own answer says.
+    let public = is_slug(slug) && github("GET", "/apps/$slug", "", [404])?.status == 200
+    let app = if public { broker.with(found.body, "public", .Bool { value: true }) } else { found.body }
+    let problems = adoption_problems(desk.manifest(wanted.bot), app, wanted.app_id, owner_id)
+    if !problems.is_empty() { fail kit.failed("$refused. On the App's settings page:\n  - ${std.text.join(problems, "\n  - ")}") }
+    let .Some(user_id) = bot_user(slug)? else { fail kit.failed("$refused: GitHub has no bot user $slug[bot]") }
+    desk.put_secret(wanted.bot, pem) catch {
+        failure => fail kit.failed("$refused: ${failure.message}; fix it (for example 'sudo -v' or 'secret unlock') and run this again"),
+    }
+    desk.hold(Held { bot: wanted.bot.clone(), app_id: wanted.app_id, pem: pem.clone(), stored: true, retry: "" })
+    desk.record.owner_id = .Some(owner_id)
+    desk.record.owner_login = said(broker.value_at(app, "owner"), "login")
+    desk.record.set(wanted.bot, App {
+        id: .Some(wanted.app_id),
+        slug,
+        client_id: said(app, "client_id"),
+        user_id: .Some(user_id),
+        installation_id: .None,
+    })
+    desk.record.save(desk.out)?
+    kit.print("adopted App ${wanted.app_id} for ${wanted.bot}; key stored as $name. Delete ${wanted.key_file} now.\n")?
+    match try owned_installation(wanted.app_id, pem, owner_id) {
+        .Ok(.Some(installation)) => desk.record_installation(wanted.bot, installation)?,
+        .Ok(.None) => {},
+        .Err(failure) => std.sys.Stdio.eprintln("$TOOL: couldn't look for the App's installation: ${failure.message}; use 'record the installation' on the page"),
+    }
+}

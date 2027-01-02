@@ -1,0 +1,187 @@
+namespace ghbot
+
+const TOOL: str = "ghbot"
+
+pub fn main() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
+{
+    let words = std.os.args()
+    // gh has a --json of its own, which mustn't turn ghbot's errors into JSON on standard output.
+    if words.len() > 1 && words[0] == "gh" && !(words[1] is "-h" | "--help") {
+        return match try gh(words[1..].to_vec()) {
+            .Ok(code) => code,
+            .Err(failure) => {
+                std.sys.Stdio.eprintln("$TOOL: ${failure.message}")
+                failure.code
+            },
+        }
+    }
+    kit.run_for_code<Args>(TOOL) { args => try work(args) }
+}
+
+fn work(args: Args) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    match args {
+        .Whoami { .. } => print_value(ask(request("whoami").finish(), .Reads)?)?,
+        .Status { repo, json } => {
+            let reply = ask(about("status", repo).finish(), .Reads)?
+            let is_enabled = broker.is_true(reply, "enabled")
+            if json { print_value(reply)? } else {
+                kit.print("${text_of(reply, "repo")}: GitHub flow ${if is_enabled { "enabled" } else { "not enabled" }} (${text_of(reply, "reason")})\n")?
+            }
+            return if is_enabled { 0 } else { 1 }
+        },
+        .Snapshot { repo, number, .. } => {
+            if number.is_empty() { fail kit.usage("snapshot needs at least one --number") }
+            let asked = about("snapshot", repo)
+            asked.push("numbers", broker.list([thread_number("--number", n)? for n in number]))
+            print_value(broker.value_at(ask(asked.finish(), .Reads)?, "threads"))?
+        },
+        .Gh { .. } => fail kit.usage("gh needs a command, such as: $TOOL gh pr view 12 -R owner/name"),
+        .Read { repo, number, json } => {
+            let asked = about("read", repo)
+            asked.push("number", thread_number("--number", number)?)
+            let thread = broker.value_at(ask(asked.finish(), .Reads)?, "thread")
+            if json { print_value(thread)? } else { kit.print("${shown_thread(thread)}\n")? }
+        },
+        .Inbox { sync, repo, pending, ack, ids, json } => {
+            if !ids.is_empty() && ack.is_empty() { fail kit.usage("inbox takes event IDs only after --ack, not '${ids[0]}'") }
+            let handled = ack.clone()
+            for id in ids { handled.push(id.clone()) }
+            if pending { return precheck(try count_pending(sync, repo, handled))? }
+            if sync { let _ = poll(repo, PATIENCE)? }
+            list_events(repo, handled, json)?
+        },
+        .Issue(action) => return issue(action)?,
+        .Pr(action) => pull_request(action)?,
+        .Check { repo, sha, conclusion, summary_file, title, json } => {
+            let asked = about("check", repo)
+            asked.push("sha", broker.text(sha))
+            asked.push("conclusion", broker.text(match conclusion { .Success => "success", .Failure => "failure", .Neutral => "neutral" }))
+            asked.push("summary", broker.text(text_from(summary_file, "--summary-file")?))
+            push_given(mut asked, "title", title)
+            write(move asked, ["check", "number", "url"], json)?
+        },
+        .Evidence(.Add { repo, number, comment_file, files, json }) => add_evidence(repo, number, comment_file, files, json)?,
+        .Push { repo, branch, folder } => return push(repo, branch, folder)?,
+        .Merge { repo, number, sha, json } => {
+            let asked = about("merge", repo)
+            asked.push("number", thread_number("--number", number)?)
+            asked.push("sha", broker.text(sha))
+            write(move asked, ["number", "merged"], json)?
+        },
+    }
+    0
+}
+
+fn issue(action: Issue) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    match action {
+        .Ensure { repo, item, title, body_file, label, json } => {
+            let asked = about("issue-ensure", repo)
+            asked.push("item", broker.text(item))
+            asked.push("title", broker.text(title))
+            asked.push("body", broker.text(text_from(body_file, "--body-file")?))
+            asked.push("labels", broker.list([broker.text(name) for name in label]))
+            write(move asked, ["number", "created", "url"], json)?
+        },
+        .Link { repo, item, json } => {
+            let asked = about("issue-link", repo)
+            asked.push("item", broker.text(item_number(item)?))
+            write(move asked, ["repo", "item", "number"], json)?
+        },
+        .Sync { repo, item, all, check } => {
+            if all { return if check { precheck(try count_changed())? } else { sync_all()? } }
+            if repo is .Some(repo) && item is .Some(item) {
+                let number = item_number(item)?
+                let synced = sync_item(repo, number) catch { trouble => fail kit.failed(trouble.reason()) }
+                print_parts(synced, ["number", "created", "writes", "url"])?
+            } else {
+                fail kit.usage("issue sync needs --repo and --item, or --all")
+            }
+        },
+        .Scrub { repo, mirrored, apply, json } => {
+            let asked = about("issue-scrub", repo)
+            asked.push("mirrored", .Bool { value: mirrored })
+            asked.push("apply", .Bool { value: apply })
+            scrub(move asked, if apply { .Writes } else { .Reads }, json)?
+        },
+        .Comment { repo, number, body_file, item, json } => comment(repo, number, body_file, item, json)?,
+        .Close { repo, number, body_file, not_planned, json } => {
+            let asked = about("issue-close", repo)
+            asked.push("number", thread_number("--number", number)?)
+            if body_file is .Some(path) { asked.push("body", broker.text(text_from(path, "--body-file")?)) }
+            if not_planned { asked.push("reason", broker.text("not_planned")) }
+            write(move asked, ["number"], json)?
+        },
+    }
+    0
+}
+
+fn pull_request(action: Pr)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    match action {
+        .Open { repo, head, base, issue, title, body_file, item, json } => {
+            let asked = about("pr-open", repo)
+            asked.push("head", broker.text(head))
+            asked.push("issue", thread_number("--issue", issue)?)
+            asked.push("title", broker.text(title))
+            asked.push("body", broker.text(text_from(body_file, "--body-file")?))
+            push_given(mut asked, "base", base)
+            push_given(mut asked, "item", item)
+            write(move asked, ["number", "sha", "url"], json)?
+        },
+        .Close { repo, number, body_file, json } => {
+            let asked = about("pr-close", repo)
+            asked.push("number", thread_number("--number", number)?)
+            if body_file is .Some(path) { asked.push("body", broker.text(text_from(path, "--body-file")?)) }
+            write(move asked, ["number"], json)?
+        },
+        .Comment { repo, number, body_file, item, json } => comment(repo, number, body_file, item, json)?,
+        .Review { repo, number, sha, event, body_file, note, json } => {
+            let asked = about("review", repo)
+            asked.push("number", thread_number("--number", number)?)
+            asked.push("sha", broker.text(sha))
+            asked.push("event", broker.text(match event { .Comment => "comment", .RequestChanges => "request-changes" }))
+            asked.push("notes", broker.list([line_note(given)? for given in note]))
+            if body_file is .Some(path) { asked.push("body", broker.text(text_from(path, "--body-file")?)) }
+            write(move asked, ["url"], json)?
+        },
+    }
+}
+
+fn comment(repo: str, number: u64, body_file: str, item: Option<str>, json: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let asked = about("comment", repo)
+    asked.push("number", thread_number("--number", number)?)
+    asked.push("body", broker.text(text_from(body_file, "--body-file")?))
+    push_given(mut asked, "item", item)
+    write(move asked, ["url"], json)?
+}
+
+fn scrub(move asked: std.json.ObjectBuilder, effect: Effect, json: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let reply = ask(asked.finish(), effect)?
+    if json {
+        print_value(reply)?
+        return
+    }
+    let found = broker.items_at(reply, "comments")
+    let text: str = ""
+    for comment in found {
+        text.push("${if effect is .Writes { "deleted" } else { "would delete" }} #${plain(comment, "number")} comment ${plain(comment, "id")} (${text_of(comment, "kind")})\n")
+    }
+    let remaining = broker.number_at(reply, "remaining") ?? 0.0
+    let more = if remaining > 0.0 { ", ${plain(reply, "remaining")} more; run it again" } else { "" }
+    kit.print("$text${found.len()} ${if effect is .Writes { "deleted" } else { "found" }}$more\n")?
+}

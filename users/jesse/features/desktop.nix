@@ -207,6 +207,7 @@ in
       pwvucontrol
       wl-clipboard
       worktree-closeout
+      youtube-shorts
     ];
 
     home.file =

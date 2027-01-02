@@ -1,0 +1,100 @@
+namespace autopause
+
+const MONITORS: str = r#"[
+    {"name":"DP-1","activeWorkspace":{"id":1,"name":"1"},"specialWorkspace":{"id":0,"name":""}},
+    {"name":"DP-2","activeWorkspace":{"id":2,"name":"2"},"specialWorkspace":{"id":-98,"name":"special"}},
+    {"name":"DP-3","activeWorkspace":{"id":3,"name":"3"},"specialWorkspace":{"id":0,"name":""}}
+]"#
+const WORKSPACES: str = r#"[{"id":1,"windows":2},{"id":2,"windows":0},{"id":-98,"windows":1}]"#
+
+priv fn states(locked: bool) -> Vec<bool> fails { std.json.Bad } {
+    let wanted = wanted_states(std.json.decode<Vec<Monitor>>(MONITORS)?, std.json.decode<Vec<Workspace>>(WORKSPACES)?, locked)
+    assert [w.monitor.clone() for w in wanted] == ["DP-1", "DP-2", "DP-3"]
+    [w.paused for w in wanted]
+}
+
+test "a wallpaper plays only on a monitor whose active and special workspaces are empty" {
+    assert states(false)? == [true, true, false]
+}
+
+test "every wallpaper pauses behind the lock screen" {
+    assert states(true)? == [true, true, true]
+}
+
+test "events that can cover a wallpaper are told apart from the rest" {
+    assert hyprland_event("openlayer>>mpvpaper") == .Some(.NewSurface)
+    assert hyprland_event("openlayer>>tohru-bar") == .None
+    assert hyprland_event("monitoradded>>DP-3") == .Some(.MonitorAdded { name: "DP-3" })
+    for line in [
+        "workspacev2>>2,2", "focusedmon>>DP-1,1", "activespecial>>special,DP-1", "monitorremoved>>DP-1",
+        "monitoraddedv2>>1,DP-3,Dell", "openwindow>>a,1,foot,foot", "closewindow>>a", "movewindowv2>>a,1,1",
+        "changefloatingmode>>a,1",
+    ] { assert hyprland_event(line) == .Some(.Changed) }
+    for line in ["", "activewindow>>foot,a", "windowtitle>>workspace"] { assert hyprland_event(line) == .None }
+}
+
+test "lines split across reads are joined and undecodable titles are kept" {
+    let pending = std.bytes.Bytes.new()
+    pending.push_str("workspace>>1\nopenwin")
+    assert take_lines(mut pending) == ["workspace>>1"]
+    pending.push_str("dow>>a,1,foot,")
+    pending.push_byte(255)
+    assert take_lines(mut pending).is_empty()
+    pending.push_str("\n\n")
+    let lines = take_lines(mut pending)
+    assert lines.len() == 2
+    assert lines[0].starts_with("openwindow>>a,1,foot,")
+    assert pending.is_empty()
+}
+
+test "the named instance wins, and otherwise a single one is used" {
+    provide { std.sys.MemFs } {
+        for name in ["old", "live"] { std.sys.Fs.make_dir_all("/run/hypr/$name")? }
+        assert instance("/run/hypr", "old") == .None
+        std.sys.write_text("/run/hypr/live/.socket2.sock", "")?
+        assert instance("/run/hypr", "") == .Some("live")
+        assert instance("/run/hypr", "old") == .Some("live")
+        std.sys.write_text("/run/hypr/old/.socket2.sock", "")?
+        assert instance("/run/hypr", "old") == .Some("old")
+        assert instance("/run/hypr", "") == .None
+    }
+}
+
+const ENV: str = "env HYPRLAND_INSTANCE_SIGNATURE=live"
+const HINT: str = "busctl --system get-property org.freedesktop.login1 /s/_32 org.freedesktop.login1.Session LockedHint"
+
+priv fn desktop(hint: kit.Answer, refused: u8) -> Vec<kit.Answer> {
+    [
+        hint.clone(),
+        .{ command: "$ENV hyprctl -j monitors", stdout: MONITORS.clone() },
+        .{ command: "$ENV hyprctl -j workspaces", stdout: WORKSPACES.clone() },
+        .{ command: "$ENV tohru-wallpaper pause DP-1 yes", code: refused },
+        .{ command: "$ENV tohru-wallpaper pause DP-2 yes" },
+        .{ command: "$ENV tohru-wallpaper pause DP-3 no" },
+    ]
+}
+
+test "every monitor is told, even after one refuses" {
+    let here = Desktop { signature: "live", session: "/s/_32" }
+    provide { kit.Scripted(desktop(.{ command: HINT.clone(), stdout: "b false\n" }, 0)) } { here.apply()? }
+    provide { kit.Scripted(desktop(.{ command: HINT.clone(), stdout: "b false\n" }, 1)) } {
+        let refusal = try here.apply()
+        assert refusal.is_err()
+    }
+}
+
+test "the session comes from logind when the environment has none" {
+    provide {
+        std.sys.Env.Test,
+        kit.Scripted([
+            .{ command: "loginctl show-user jesse --property=Display --value", stdout: "2\n" },
+            .{
+                command: "busctl --system --json=short call org.freedesktop.login1 /org/freedesktop/login1 org.freedesktop.login1.Manager GetSession s 2",
+                stdout: r#"{"type":"o","data":["/org/freedesktop/login1/session/_32"]}"#,
+            },
+        ]),
+    } {
+        std.sys.Env.Test.set("USER", "jesse")
+        assert login_session()? == "/org/freedesktop/login1/session/_32"
+    }
+}

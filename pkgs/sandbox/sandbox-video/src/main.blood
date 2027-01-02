@@ -1,0 +1,85 @@
+namespace video
+
+const TOOL: str = "sandbox-video"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Export one progressive SDR 8-bit 4:2:0 video as high-quality H.264, preserving frame timestamps and copying audio.\n\nUses NVDEC and NVENC together where supported and libx264 otherwise. Use ffmpeg for specific rates, filters, quality settings, formats and mastering.",
+    after_help: "Example:\n  sandbox-video input.mkv output.mp4",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "INPUT", help: "A local MP4, MOV, Matroska or WebM file")
+    input: str
+    @cli.Command(positional: true, value_name: "OUTPUT.mp4", help: "The new file to write; an existing one is never replaced")
+    output: str
+    @cli.Command(help: "Encode with libx264 without trying the GPU")
+    software: bool
+}
+
+pub fn main() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+{
+    kit.run<Args>(TOOL) { args => try export(args) }
+}
+
+fn export(args: Args)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if !std.text.ascii_lower_str(args.output).ends_with(".mp4") { fail kit.usage("the output must be named .mp4") }
+    let signals = std.sys.Signals.open([.Hup, .Int, .Term]) catch {
+        e => fail kit.failed("cannot watch for Ctrl+C: $e"),
+    }
+    let done = try transcode(args, signals)
+    std.sys.Signals.close(move signals) ?? ()
+    if done is .Err(failure) { fail failure.clone() }
+}
+
+fn transcode(args: Args, signals: std.sys.SignalWatcher)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let input = absolute(args.input)?
+    let output = absolute(args.output)?
+    let original = file_version(input)?
+    if std.sys.Fs.exists(output) catch { e => fail unreadable(e) } {
+        fail kit.failed("$output already exists; choose a new output")
+    }
+    let source = probe(input)?
+    let parent = std.path.parent(output) ?? "/"
+    let folder = "$parent/.sandbox-video-${std.sys.Process.pid()}-${std.time.wall_ns()}"
+    std.sys.Fs.create_dir_mode(folder, 0o700) catch { e => fail unwritable(e) }
+    defer discard(folder)
+    let made = encode_first(Job { input: input.clone(), folder: folder.clone(), source: source.clone() }, args.software, signals)?
+    if !source.kept_by(probe(made.path)?) { fail kit.failed("the encoded stream's properties changed, so nothing was published") }
+    if file_version(input)? != original { fail kit.failed("$input changed while encoding; try again") }
+    if (std.sys.Signals.try_recv(signals) ?? .None).is_some() { fail cancelled() }
+    // A link publishes the finished file at once and never replaces a competing export.
+    std.sys.Fs.link_os(std.path.OsPath.from_str(made.path), std.path.OsPath.from_str(output)) catch {
+        std.sys.IoError { kind: .Exists, .. } => fail kit.failed("$output was created while encoding; choose a new output"),
+        e => fail unwritable(e),
+    }
+    std.sys.Stdio.eprintln("$TOOL: ${made.route}")
+}
+
+priv fn discard(folder: str) needs { std.sys.Fs } { std.sys.Fs.remove_tree(folder) ?? () }
+
+fn absolute(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    if path.is_empty() { fail kit.usage("a file name can't be empty") }
+    if path.starts_with("/") { return std.path.normalize(path) }
+    let here = std.sys.Fs.resolve(".") catch { e => fail unreadable(e) }
+    std.path.normalize("$here/$path")
+}
+
+/// Identifies one version of a regular file: replacing or editing it changes this.
+fn file_version(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let info = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch { e => fail unreadable(e) }
+    if !(info.kind is .File) { fail kit.failed("$path is not a regular file") }
+    "${info.dev} ${info.inode} ${info.changed.ns}"
+}
+
+fn unreadable(error: std.sys.IoError) -> kit.Failed { kit.failed("cannot read ${error.path}: ${error.kind.message()}") }
+
+fn unwritable(error: std.sys.IoError) -> kit.Failed { kit.failed("cannot write ${error.path}: ${error.kind.message()}") }
+
+fn cancelled() -> kit.Failed { kit.failed("cancelled") }

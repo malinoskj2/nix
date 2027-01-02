@@ -1,0 +1,51 @@
+namespace lints
+
+@derive(std.Json)
+pub struct Package { pub id: str, pub name: str, pub manifest_path: str }
+
+@derive(std.Json)
+pub struct Metadata {
+    pub workspace_root: str
+    pub target_directory: str
+    pub workspace_members: Vec<str>
+    pub packages: Vec<Package>
+}
+
+pub struct Ran { pub status: i64, pub stdout: str, pub stderr: str }
+
+/// Runs Cargo for as long as it takes, with its own input. A signal is a negative status.
+fn cargo(argv: Vec<str>, environment: Option<Vec<str>>) -> Ran needs { std.sys.Process } fails { kit.Failed } {
+    let command = std.sys.argv_command(argv)
+    command.stdout = .Capture
+    command.env = environment.clone()
+    let output = std.sys.Process.run_status(command) catch {
+        e => fail stopped("cannot run ${argv[0]}: ${e.kind.message()}"),
+    }
+    let status: i64 = match output.status {
+        .Code(code) => code.to_i64(),
+        .Signal(number) => 0 - number.to_i64(),
+        .Unknown => 1,
+    }
+    Ran { status, stdout: output.stdout.clone(), stderr: output.stderr.clone() }
+}
+
+fn read_metadata(args: Args) -> Metadata needs { std.sys.Process } fails { kit.Failed } {
+    let argv: Vec<str> = ["cargo", "metadata", "--locked", "--format-version", "1"]
+    argv.append_cloned(manifest_option(args))
+    if args.offline { argv.push("--offline") }
+    let ran = cargo(argv, .None)?
+    if ran.status != 0 {
+        let hint = if ran.stderr.contains("--locked") {
+            "\nrust-lints runs Cargo with --locked and never writes Cargo.lock; create or update it first."
+        } else {
+            ""
+        }
+        fail stopped("cargo metadata failed:\n${ran.stderr.trim()}$hint")
+    }
+    std.json.decode<Metadata>(ran.stdout) catch { e => fail stopped("cannot read what cargo metadata printed: $e") }
+}
+
+fn manifest_option(args: Args) -> Vec<str> {
+    let path = args.manifest_path.clone() ?? ""
+    if path.is_empty() { [] } else { ["--manifest-path", path] }
+}

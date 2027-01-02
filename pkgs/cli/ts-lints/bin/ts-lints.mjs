@@ -29,9 +29,11 @@ const VUE_EXTENSION = [{ extension: ".vue", isMixedContent: true, scriptKind: ts
 const EXIT_CLEAN = 0;
 const EXIT_FINDINGS = 1;
 const EXIT_FAILURE = 2;
-const USAGE = `usage: ts-lints [options] [directory]
+const USAGE = `usage: ts-lints [options] [directory]...
 
-Lint a TypeScript or Vue project with the shared rules, regardless of its own ESLint config.
+Lint TypeScript or Vue projects with the shared rules, regardless of their own ESLint config.
+Each directory (default: the current one) is linted as its own project. With several, the
+report's paths are relative to the current directory and its "roots" lists the directories.
 
   --json       print a machine-readable report
   --no-types   skip type-aware lint rules
@@ -433,8 +435,7 @@ function compareFindings(a, b) {
   return a.file.localeCompare(b.file) || (a.line ?? 0) - (b.line ?? 0) || (a.column ?? 0) - (b.column ?? 0);
 }
 
-async function run(args) {
-  const root = path.resolve(args.positionals[0] ?? ".");
+async function lintProject(root, args) {
   if (!fs.statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
     throw new RunError(`${root} is not a directory`);
   }
@@ -460,7 +461,7 @@ async function run(args) {
   }
   findings.sort(compareFindings);
   return {
-    status: findings.length > 0 ? "findings" : "clean",
+    status: statusOf(findings, []),
     root,
     vue,
     files: { typed: plan.typed.length, untyped: plan.untyped.length },
@@ -470,6 +471,75 @@ async function run(args) {
     notices,
     errors: [],
   };
+}
+
+function statusOf(findings, errors) {
+  if (errors.length > 0) {
+    return "failed";
+  }
+  return findings.length > 0 ? "findings" : "clean";
+}
+
+function failedReport(error) {
+  const message = error instanceof RunError ? error.message : String(error?.stack ?? error);
+  return { status: "failed", findings: [], project_overrides: [], notices: [], errors: [message], tsconfigs: [] };
+}
+
+async function reportOn(root, args) {
+  try {
+    return await lintProject(root, args);
+  } catch (error) {
+    return failedReport(error);
+  }
+}
+
+function findingKey(finding) {
+  return JSON.stringify([finding.tool, finding.rule, finding.file, finding.line, finding.column, finding.message]);
+}
+
+function mergeReports(directory, roots, reports) {
+  const merged = {
+    status: "clean",
+    root: directory,
+    roots,
+    vue: reports.some((report) => report.vue),
+    files: { typed: 0, untyped: 0 },
+    tsconfigs: [],
+    findings: [],
+    project_overrides: [],
+    notices: [],
+    errors: [],
+  };
+  const findings = new Map();
+  for (const [index, report] of reports.entries()) {
+    const root = roots[index];
+    const moved = (file) => path.relative(directory, path.resolve(root, file));
+    merged.files.typed += report.files?.typed ?? 0;
+    merged.files.untyped += report.files?.untyped ?? 0;
+    merged.tsconfigs.push(...report.tsconfigs.map(moved));
+    for (const finding of report.findings) {
+      const located = { ...finding, file: moved(finding.file) };
+      findings.set(findingKey(located), located);
+    }
+    merged.project_overrides.push(
+      ...report.project_overrides.map((override) => ({ ...override, tsconfig: moved(override.tsconfig) })),
+    );
+    merged.notices.push(...report.notices.map((notice) => `${root}: ${notice}`));
+    merged.errors.push(...report.errors.map((error) => `${root}: ${error}`));
+  }
+  merged.findings = [...findings.values()].sort(compareFindings);
+  merged.status = statusOf(merged.findings, merged.errors);
+  return merged;
+}
+
+async function run(args) {
+  const given = args.positionals.length > 0 ? args.positionals : ["."];
+  const roots = [...new Set(given.map((directory) => path.resolve(directory)))];
+  const reports = [];
+  for (const root of roots) {
+    reports.push(await reportOn(root, args));
+  }
+  return reports.length === 1 ? reports[0] : mergeReports(process.cwd(), roots, reports);
 }
 
 function countBy(findings) {
@@ -498,9 +568,12 @@ function printHuman(report) {
     console.log(`notice: ${notice}`);
   }
   for (const error of report.errors) {
-    console.log(`error: ${error}`);
+    console.error(`ts-lints: ${error}`);
   }
-  const files = report.files ? `${report.files.typed} typed and ${report.files.untyped} untyped files` : "no files";
+  if (!report.files) {
+    return;
+  }
+  const files = `${report.files.typed} typed and ${report.files.untyped} untyped files`;
   console.log(`\n${report.findings.length} findings in ${files}; type-checked ${report.tsconfigs.length} tsconfigs${report.vue ? " with vue-tsc" : ""}.`);
 }
 
@@ -543,13 +616,7 @@ async function main(argv) {
     printPaths();
     return EXIT_CLEAN;
   }
-  let report;
-  try {
-    report = await run(args);
-  } catch (error) {
-    const message = error instanceof RunError ? error.message : String(error?.stack ?? error);
-    report = { status: "failed", findings: [], project_overrides: [], notices: [], errors: [message], tsconfigs: [] };
-  }
+  const report = await run(args);
   if (args.values.json) {
     console.log(JSON.stringify(report, null, 2));
   } else {

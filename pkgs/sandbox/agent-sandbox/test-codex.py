@@ -10,15 +10,7 @@ import unittest
 WRAPPER = Path(__file__).parent / "codex.sh"
 MODEL_WRAPPER = Path(__file__).parent / "codex-model.sh"
 TUI_LOG_WRAPPER = Path(__file__).parent / "codex-tui-log.sh"
-OVERRIDES = ["-c", "model_context_window=872000", "-c", "model_auto_compact_token_limit=400000"]
-MODEL_FUNCTION = """
-codex_model_overrides() {
-  case $1 in
-    'gpt-6.3-astra') model_overrides=(%s) ;;
-    *) model_overrides=() ;;
-  esac
-}
-""" % " ".join(OVERRIDES)
+OVERRIDES = ["-c", "model_auto_compact_token_limit=400000", "-c", "model_context_window=872000"]
 
 
 class Cloud(unittest.TestCase):
@@ -80,10 +72,7 @@ class ModelOverrides(unittest.TestCase):
         self.home = Path(temporary.name)
         self.script = self.home / "wrapper.sh"
         self.script.write_text(
-            "set -o errexit -o nounset -o pipefail\n"
-            + MODEL_FUNCTION
-            + MODEL_WRAPPER.read_text()
-            + 'for a; do echo "$a"; done\n'
+            "set -o errexit -o nounset -o pipefail\n" + MODEL_WRAPPER.read_text() + 'for a; do echo "$a"; done\n'
         )
 
     def run_wrapper(self, *args, config=None, profiles=None):

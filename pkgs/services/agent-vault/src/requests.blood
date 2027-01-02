@@ -1,0 +1,84 @@
+namespace vault
+
+const MAX_INPUT: u64 = 16000
+
+fn is_owners(action: Action) -> bool { action is .Show | .Remove | .Export | .Grant | .GrantList | .GrantRevoke }
+
+fn check_role(args: Args) fails { kit.Failed } {
+    if args.owner && !(args.action is .List) && !is_owners(args.action) {
+        fail kit.usage("the owner can list, show, remove, export, grant, grant-list and grant-revoke; the other commands are for bots")
+    }
+    if !args.owner && is_owners(args.action) {
+        fail kit.usage("only the owner can do that, with: secret agent-vault COMMAND")
+    }
+}
+
+fn request_for(move action: Action) -> std.json.Value needs { std.sys.Stdio } fails { kit.Failed } {
+    match move action {
+        .List => request("list", []),
+        .Create { name, origin, username, .. } => request("create", [("name", name), ("origin", origin), ("username", username)]),
+        .Store { name, field, .. } => {
+            let value = stored_value(field, standard_input()?)
+            broker.with(request("store", [("name", name), ("field", field)]), "value", value)
+        },
+        .Navigate { url, .. } => request("navigate", [("url", url)]),
+        .Click { selector, .. } => request("click", [("selector", selector)]),
+        .Type { selector, text, .. } => request("type", [("selector", selector), ("text", text)]),
+        .Wait { selector, .. } => request("wait", [("selector", selector)]),
+        .Text => request("text", []),
+        .Tree => request("tree", []),
+        .Screenshot => request("screenshot", []),
+        .Fill { name, pairs, .. } => broker.with(request("fill", [("name", name)]), "selectors", selectors(pairs)?),
+        .Capture { name, selector, .. } => request("capture", [("name", name), ("selector", selector)]),
+        .Show { bot, name, .. } => request("show", [("bot", bot), ("name", name)]),
+        .Remove { bot, name, .. } => request("remove", [("bot", bot), ("name", name)]),
+        .Export => request("export", []),
+        .Grant { bot, origin, ttl, uses, .. } => {
+            let grant = broker.with(request("grant", [("bot", bot), ("origin", origin)]), "ttl", std.json.Value.from_u64(ttl))
+            broker.with(grant, "uses", std.json.Value.from_u64(uses))
+        },
+        .GrantList => request("grant-list", []),
+        .GrantRevoke { bot, origin, .. } => request("grant-revoke", [("bot", bot), ("origin", origin)]),
+    }
+}
+
+priv fn request(op: str, fields: [(str, str)]) -> std.json.Value {
+    let request = std.json.object()
+    request.push("op", broker.text(op))
+    for field in fields { request.push(field.0, broker.text(field.1)) }
+    request.finish()
+}
+
+fn selectors(pairs: [str]) -> std.json.Value fails { kit.Failed } {
+    if pairs.is_empty() || pairs.len() % 2 != 0 { fail kit.usage("fill needs pairs of a field and a selector") }
+    let fields: Vec<str> = []
+    let selectors = std.json.object()
+    for i in 0..pairs.len() / 2 {
+        let field = pairs[2 * i].clone()
+        let selector = pairs[2 * i + 1].clone()
+        if field.is_empty() || selector.is_empty() { fail kit.usage("fill needs a field and a selector in each pair") }
+        for seen in fields { if seen == field { fail kit.usage("fill takes each field once, but $field is there twice") } }
+        selectors.push(field, broker.text(selector))
+        fields.push(field)
+    }
+    selectors.finish()
+}
+
+/// What `store` sends for the text a person passed. Recovery codes are a list, one for each line.
+fn stored_value(field: str, text: str) -> std.json.Value {
+    if field != "recovery" { return broker.text(text) }
+    let codes: Vec<std.json.Value> = []
+    for line in text.lines() { if !line.is_empty() { codes.push(broker.text(line)) } }
+    broker.list(codes)
+}
+
+/// Standard input without the white space at its end. No failure quotes any of it.
+fn standard_input() -> str needs { std.sys.Stdio } fails { kit.Failed } {
+    let bytes = std.sys.Stdio.read_all_bytes(4 * MAX_INPUT) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read the value from standard input: ${kind.message()}"),
+    }
+    let decoded: Option<str> = try bytes.to_str()
+    let .Some(text) = decoded else { fail kit.failed("the value on standard input must be valid UTF-8") }
+    if std.text.char_count(text) > MAX_INPUT { fail kit.failed("the value on standard input is over $MAX_INPUT characters") }
+    std.text.trim_end(text)
+}

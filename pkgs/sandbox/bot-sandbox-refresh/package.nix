@@ -1,59 +1,59 @@
 {
   agent-sandbox,
   bash,
+  blood-kit,
   coreutils,
   docker,
-  gnugrep,
-  gnused,
   iproute2,
-  jq,
   lib,
   nodejs-slim,
+  orca-json,
   runCommand,
   util-linux,
-  writeShellApplication,
 }:
 
-writeShellApplication {
-  name = "bot-sandbox-refresh";
-  runtimeInputs = [
-    coreutils
-    docker
-    gnugrep
-    gnused
-    iproute2
-    jq
-  ];
-  runtimeEnv.AGENT_SANDBOX_PREVIEW_PORTS_TOOL = lib.getExe agent-sandbox.previewPorts;
-  # Quoted by hand: runtimeEnv leaves agent-sandbox:<hash> bare, which ShellCheck can read as arithmetic.
-  text = ''
-    export AGENT_SANDBOX_IMAGE_REF="${agent-sandbox.imageRef}"
-  ''
-  + builtins.readFile ./bot-sandbox-refresh.sh;
-  passthru.tests.notify =
-    runCommand "bot-sandbox-refresh-tests"
-      {
-        nativeBuildInputs = [
-          bash
-          coreutils
-          gnugrep
-          gnused
-          jq
-          nodejs-slim
-          util-linux
-        ];
-      }
-      ''
-        mkdir bot-sandbox-refresh agent-sandbox
-        cp ${./bot-sandbox-refresh.test.ts} bot-sandbox-refresh/bot-sandbox-refresh.test.ts
-        cp ${./bot-sandbox-refresh.sh} bot-sandbox-refresh/bot-sandbox-refresh.sh
-        cp ${../agent-sandbox/agent-sandbox-preview-ports.sh} agent-sandbox/agent-sandbox-preview-ports.sh
-        cp ${../agent-sandbox/entrypoint.sh} agent-sandbox/entrypoint.sh
-        node --test bot-sandbox-refresh/bot-sandbox-refresh.test.ts
-        touch "$out"
-      '';
-  meta = {
+let
+  bot-sandbox-refresh = blood-kit.buildTool {
+    pname = "bot-sandbox-refresh";
+    directory = ./.;
     description = "Restart idle Orca bots' sandboxes that run an outdated agent-sandbox image";
+    runtimeInputs = [
+      docker
+      iproute2
+      orca-json
+    ];
+  };
+in
+bot-sandbox-refresh.overrideAttrs (old: {
+  postInstall = ''
+    wrapProgram "$out/bin/bot-sandbox-refresh" \
+      --set AGENT_SANDBOX_IMAGE_REF ${lib.escapeShellArg agent-sandbox.imageRef} \
+      --set AGENT_SANDBOX_PREVIEW_PORTS_TOOL ${lib.getExe agent-sandbox.previewPorts}
+  '';
+  passthru.tests = old.passthru.tests // {
+    # The unwrapped program, so the tests can put their own Docker and ip first on PATH.
+    notify =
+      runCommand "bot-sandbox-refresh-tests"
+        {
+          nativeBuildInputs = [
+            bash
+            coreutils
+            nodejs-slim
+            orca-json
+            util-linux
+          ];
+        }
+        ''
+          mkdir bot-sandbox-refresh agent-sandbox
+          cp ${./bot-sandbox-refresh.test.ts} bot-sandbox-refresh/bot-sandbox-refresh.test.ts
+          cp ${../agent-sandbox/agent-sandbox-preview-ports.sh} agent-sandbox/agent-sandbox-preview-ports.sh
+          cp ${../agent-sandbox/entrypoint.sh} agent-sandbox/entrypoint.sh
+          export BOT_SANDBOX_REFRESH=${bot-sandbox-refresh}/bin/.bot-sandbox-refresh-wrapped
+          node --test bot-sandbox-refresh/bot-sandbox-refresh.test.ts
+          touch "$out"
+        '';
+  };
+  meta = old.meta // {
     platforms = [ "x86_64-linux" ];
   };
-}
+})

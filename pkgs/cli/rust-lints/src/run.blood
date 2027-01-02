@@ -1,0 +1,121 @@
+namespace lints
+
+priv struct Pass { label: str, argv: Vec<str>, environment: Vec<str> }
+
+/// The members to lint, by their path in the workspace.
+priv fn select(metadata: Metadata, names: Vec<str>) -> Vec<Member> needs { std.sys.Fs } fails { kit.Failed } {
+    let members = workspace_members(metadata)?
+    if names.is_empty() { return members }
+    let unknown: Vec<str> = []
+    for name in names { if !members.any({ member => member.name == name }) && !unknown.contains(name) { unknown.push(name.clone()) } }
+    unknown.sort()
+    if !unknown.is_empty() { fail stopped("not workspace members: ${std.text.join(unknown, ", ")}") }
+    let selected: Vec<Member> = []
+    for member in members { if names.contains(member.name) { selected.push(member.clone()) } }
+    selected
+}
+
+priv fn passes(args: Args, data: str, members: Vec<Member>, flags: std.OrderedMap<str, Vec<str>>, work: str) -> Vec<Pass>
+    needs { std.sys.Env, std.sys.Fs }
+    fails { kit.Failed }
+{
+    let common: Vec<str> = ["--message-format=json", "--all-targets", "--keep-going", "--locked"]
+    if args.offline { common.push("--offline") }
+    let sorted = members.clone()
+    sorted.sort_by_key { member => member.label.clone() }
+    let selection: Vec<str> = []
+    // Members with different lint settings need their own Clippy pass.
+    let groups: Vec<(Vec<str>, Vec<str>)> = []
+    for member in sorted {
+        selection.append_cloned(["-p", member.name.clone()])
+        let own = flags.get_cloned(member.label) ?? []
+        let known = false
+        for i in 0..groups.len() {
+            if groups[i].0 == own {
+                groups[i].1.append_cloned(["-p", member.name.clone()])
+                known = true
+            }
+        }
+        if !known { groups.push((own, ["-p", member.name.clone()])) }
+    }
+
+    let found: Vec<Pass> = []
+    if !args.no_clippy {
+        let environment = pass_environment(data, .Some("$work/clippy-conf"))
+        for i in 0..groups.len() {
+            let argv: Vec<str> = ["cargo", "clippy", "--no-deps", "--target-dir", "$work/clippy"]
+            for words in [manifest_option(args), groups[i].1.clone(), common.clone(), args.cargo_args.clone(), ["--"], groups[i].0.clone()] {
+                argv.append_cloned(words)
+            }
+            found.push(Pass { label: if groups.len() == 1 { "clippy" } else { "clippy[$i]" }, argv, environment: environment.clone() })
+        }
+    }
+    if !args.no_dylint {
+        let argv: Vec<str> = [std.sys.Env.var("RUST_LINTS_CARGO_DYLINT") ?? "cargo-dylint", "dylint", "--lib-path", library(data)?]
+        for words in [manifest_option(args), ["--"], selection, common, args.cargo_args.clone()] { argv.append_cloned(words) }
+        found.push(Pass { label: "dylint", argv, environment: pass_environment(data, .None) })
+    }
+    found
+}
+
+/// Lints the project, writing only below its target folder.
+fn run(args: Args, data: str) -> Report needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let metadata = read_metadata(args)?
+    let root = metadata.workspace_root
+    let ours = our_settings(data)?
+    let policy = Policy { root: root.clone(), ours: ours.clone(), dylint: dylint_lints(data)?, groups: clippy_groups(data)? }
+    let members = select(metadata, args.package)?
+    let flags: std.OrderedMap<str, Vec<str>> = std.OrderedMap.new()
+    for member in members { flags.insert(member.label.clone(), member_flags(ours, member.settings)) }
+    let clippy = merge_clippy(data, root, std.sys.Env.var("CLIPPY_CONF_DIR") ?? "")?
+    let notes = clippy.notes.clone()
+    for path in nested_configs(metadata) { notes.push("member clippy config not merged: $path") }
+    let report = Report {
+        workspace_root: root.clone(), flags: flags.clone(), project_overrides: overrides(ours, members),
+        clippy_config_overrides: clippy.overrides.clone(), notes, findings: [], errors: [], passes: std.OrderedMap.new(),
+        log: .None, status: .None,
+    }
+    if args.print_flags { return report }
+
+    let work = std.path.join(metadata.target_directory, TOOL)
+    let log = "$work/cargo.log"
+    try {
+        create_all("$work/clippy-conf")?
+        std.sys.write_text("$work/clippy-conf/clippy.toml", render(clippy.config))?
+        std.sys.write_text(log, "")?
+    } catch { e => fail stopped("cannot write to $work: ${e.kind.message()}") }
+
+    let seen: std.Set<str> = std.Set.new()
+    for pass in passes(args, data, members, flags, work)? {
+        append(log, "$$ ${std.text.join(pass.argv, " ")}\n")?
+        let ran = cargo(pass.argv, .Some(pass.environment.clone()))?
+        append(log, ran.stderr)?
+        let collected = collect(compiler_messages(ran.stdout), policy, mut seen)
+        report.findings.append_cloned(collected.findings)
+        report.errors.append_cloned(collected.errors)
+        if ran.status != 0 && !collected.accounted {
+            let lines = ran.stderr.trim().lines()
+            let tail: Vec<str> = []
+            for i in 0..lines.len() { if i + 5 >= lines.len() { tail.push(lines[i].clone()) } }
+            report.errors.push("${pass.label} pass exited with status ${ran.status} without a compiler error:\n${std.text.join(tail, "\n")}")
+        }
+        report.passes.insert(pass.label.clone(), ran.status)
+    }
+    report.log = .Some(log)
+    report.status = .Some(report.outcome().name())
+    report
+}
+
+priv fn create_all(dir: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.exists(dir)? { return }
+    create_all(std.path.parent(dir) ?? "/")?
+    std.sys.Fs.create_dir(dir)?
+}
+
+priv fn append(path: str, text: str) needs { std.sys.Fs } fails { kit.Failed } {
+    try {
+        let file = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close_quiet(move file)
+        std.sys.Fs.write_all(file, std.bytes.of_str(text))?
+    } catch { e => fail stopped("cannot write $path: ${e.kind.message()}") }
+}

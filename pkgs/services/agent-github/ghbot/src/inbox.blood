@@ -1,0 +1,67 @@
+namespace ghbot
+
+/// Polls GitHub when asked to, and answers the repositories that couldn't be polled.
+fn poll(repo: Option<str>, seconds: u64) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let asked = request("sync")
+    push_given(mut asked, "repo", repo)
+    let failed: Vec<str> = []
+    for entry in broker.items_at(ask_within(asked.finish(), .Reads, seconds)?, "failed") {
+        if entry.as_str() is .Some(name) {
+            std.sys.Stdio.eprintln("$TOOL: sync failed for $name")
+            failed.push(name)
+        }
+    }
+    failed
+}
+
+priv fn queue(ack: [str], seconds: u64) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let asked = request("inbox")
+    asked.push("ack", broker.list([broker.text(id) for id in ack]))
+    ask_within(asked.finish(), if ack.len == 0 { .Reads } else { .Writes }, seconds)?
+}
+
+priv fn events_of(reply: std.json.Value, repo: Option<str>) -> Vec<std.json.Value> {
+    let events = broker.items_at(reply, "events")
+    let .Some(only) = repo else { return events }
+    let wanted = std.text.lower(only)
+    [event.clone() for event in events if std.text.lower(text_of(event, "repo")) == wanted]
+}
+
+fn list_events(repo: Option<str>, ack: [str], json: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let reply = queue(ack, PATIENCE)?
+    let events = events_of(reply, repo)
+    if json {
+        let listed = std.json.object()
+        if reply.get_view("acked") is .Some(acked) { listed.push("acked", acked) }
+        listed.push("events", broker.list(events))
+        print_value(listed.finish())?
+        return
+    }
+    let acked = if (broker.number_at(reply, "acked") ?? 0.0) > 0.0 { "acked ${plain(reply, "acked")}\n" } else { "" }
+    if events.is_empty() { kit.print("${acked}no events\n")? } else {
+        let shown: Vec<str> = [shown_event(event) for event in events]
+        kit.print("$acked${std.text.join(shown, "\n\n")}\n\nHandle each event under your role, then: ghbot inbox --ack <id> ...\n")?
+    }
+}
+
+/// Counts the waiting events for a precheck. A repository that couldn't be polled may have some.
+fn count_pending(sync: bool, repo: Option<str>, ack: [str]) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let deadline = Deadline.start()
+    let failed = if sync { poll(repo, deadline.seconds_left())? } else { [] }
+    let count = events_of(queue(ack, deadline.seconds_left())?, repo).len()
+    let unknown = if failed.is_empty() { "" } else { ", sync failed for ${failed.len()}" }
+    kit.print("$count pending$unknown\n")?
+    if count > 0 || !failed.is_empty() { 0 } else { 1 }
+}

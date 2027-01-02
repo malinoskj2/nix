@@ -1,0 +1,57 @@
+namespace shorts
+
+priv const SEARCH: str = "GET https://www.youtube.com/results?search_query=test&sp=EgIQCQ%253D%253D&hl=en"
+
+priv fn found(exchange: kit.Exchange, diagnostics: Option<str>) -> Result<Report, kit.Failed> needs { std.sys.Fs } {
+    let asked = exchange.clone()
+    asked.request = SEARCH
+    provide { kit.Recorded([asked]) } { try search("test", diagnostics) }
+}
+
+priv fn kind_of(exchange: kit.Exchange) -> str {
+    provide { std.sys.MemFs } {
+        match found(exchange, .None) {
+            .Ok(_) => "found",
+            .Err(failure) => failure.kind.clone(),
+        }
+    }
+}
+
+test "the query is sent as a form value with YouTube's Shorts filter" {
+    assert search_url("a b&c=é~*") == "https://www.youtube.com/results?search_query=a+b%26c%3D%C3%A9~%2A&sp=EgIQCQ%253D%253D&hl=en"
+}
+
+test "only unique Shorts are reported" {
+    provide { std.sys.MemFs } {
+        let page = r#"<script>ytInitialData; var ytInitialData = {"twoColumnSearchResultsRenderer":[{"reelItemRenderer":{"videoId":"abcdefghijk","headline":{"runs":[{"text":"A "},{"text":"b"}]}}},{"reelItemRenderer":{"videoId":"abcdefghijk"}},{"videoRenderer":{"videoId":"lmnopqrstuv"}},{"shortsLockupViewModel":{"onTap":{"reelWatchEndpoint":{"videoId":"ABCDEFGHIJ_"}},"overlayMetadata":{"primaryText":{"content":"é"},"secondaryText":{"content":"1M views"}}}},{"reelItemRenderer":{"videoId":"short"}}]};</script>"#
+        let .Ok(report) = found(.{ request: "", body: page, sends: ["User-Agent: Mozilla/5.0"] }, .None) else { assert false; return }
+        assert std.json.encode(report) == r#"{"query":"test","videos":[{"id":"abcdefghijk","url":"https://www.youtube.com/shorts/abcdefghijk","title":"A b","views_label":null},{"id":"ABCDEFGHIJ_","url":"https://www.youtube.com/shorts/ABCDEFGHIJ_","title":"é","views_label":"1M views"}],"coverage":{"scope":"first_page_only","date_window":null,"count":2,"search_url":"https://www.youtube.com/results?search_query=test&sp=EgIQCQ%253D%253D&hl=en"}}"#
+    }
+}
+
+test "every failure has its own kind" {
+    assert kind_of(.{ request: "", status: 403 }) == "access_denied"
+    assert kind_of(.{ request: "", status: 503 }) == "http_error"
+    assert kind_of(.{ request: "", url: "https://consent.youtube.com/m?x=1" }) == "consent_required"
+    assert kind_of(.{ request: "", body: "Unusual traffic from your computer network" }) == "bot_challenge"
+    assert kind_of(.{ request: "", truncated: true }) == "response_too_large"
+    assert kind_of(.{ request: "", body: "<html>Changed</html>" }) == "missing_search_data"
+    assert kind_of(.{ request: "", body: "var ytInitialData = invalid;" }) == "invalid_search_data"
+    assert kind_of(.{ request: "", body: "var ytInitialData = {};" }) == "layout_changed"
+    assert kind_of(.{ request: "", body: "ytInitialData={\"twoColumnSearchResultsRenderer\":{}};" }) == "no_short_renderers"
+    assert kind_of(.{ request: "", unanswered: .Some(.TimedOut) }) == "network_or_io_error"
+}
+
+test "a failure keeps the response for diagnosis" {
+    provide { std.sys.MemFs } {
+        let limited = found(.{
+            request: "",
+            status: 429,
+            headers: [.{ name: "retry-after", value: "120" }],
+            body: "rate limit é",
+        }, .Some("/d/1"))
+        assert limited is .Err(e) && e.message == "Shorts search failed [rate_limited]: HTTP 429; wait before further YouTube requests"
+        assert std.sys.Fs.read_text("/d/1/response.html")? == "rate limit é"
+        assert std.sys.Fs.read_text("/d/1/response.json")? == "{\n  \"status\": 429,\n  \"final_url\": \"https://www.youtube.com/results?search_query=test&sp=EgIQCQ%253D%253D&hl=en\",\n  \"content_type\": null,\n  \"retry_after\": \"120\",\n  \"bytes_read\": 13,\n  \"truncated\": false\n}"
+    }
+}

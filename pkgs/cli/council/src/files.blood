@@ -1,0 +1,88 @@
+namespace council
+
+fn unreadable(path: str, kind: std.sys.IoKind) -> kit.Failed { kit.failed("cannot read $path: ${kind.message()}") }
+
+fn size_of(path: str) -> u64 needs { std.sys.Fs } fails { kit.Failed } {
+    let stat = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { kind, .. } => fail unreadable(path, kind),
+    }
+    stat.len
+}
+
+fn strict_text(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { kind, .. } => fail unreadable(path, kind) }
+    let text = std.text.from_utf8(bytes) catch { _ => fail kit.failed("cannot read $path: it isn't UTF-8 text") }
+    with_plain_ends(text)
+}
+
+/// The text of a file that a member wrote, if there is one.
+fn text_if_any(path: str) -> Option<str> needs { std.sys.Fs } {
+    let .Ok(bytes) = try std.sys.Fs.read(path) else { return .None }
+    .Some(with_plain_ends(std.text.from_utf8_lossy(bytes)))
+}
+
+priv fn with_plain_ends(text: str) -> str { text.replace("\r\n", "\n").replace("\r", "\n") }
+
+fn write_private(path: str, text: str) needs { std.sys.Fs } fails { kit.Failed } {
+    try {
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600)?
+        let written = try std.sys.Fs.write_all(file, text)
+        std.sys.Fs.close(move file)?
+        written?
+    } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot write $path: ${kind.message()}"),
+    }
+}
+
+/// Creates the folder of this run, which never holds older answers.
+fn run_folder(asked: str) -> str
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Random }
+    fails { kit.Failed }
+{
+    let path = asked.clone()
+    if asked == "" {
+        let here = resolved(".")?
+        path = "${checkout_above(here) ?? here}/.tmp/council/${stamp()}-${random_part()?}"
+    }
+    let whole = resolved(".")?
+    if !path.starts_with("/") { path = "$whole/$path" }
+    path = std.path.normalize(path)
+    try {
+        std.sys.Fs.make_dir_all(parent_of(path))?
+        std.sys.Fs.create_dir_mode(path, if asked == "" { 0o700 } else { 0o777 })?
+        std.sys.Fs.resolve(path)?
+    } catch {
+        std.sys.IoError { kind: .Exists, path: taken } if taken == path => fail kit.usage("--out $path already exists; give a new folder"),
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot create $path: ${kind.message()}"),
+    }
+}
+
+priv fn resolved(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.resolve(path) catch { std.sys.IoError { kind, .. } => fail unreadable(path, kind) }
+}
+
+fn parent_of(path: str) -> str {
+    let end = std.text.rfind(path, "/") ?? 0
+    if end == 0 { "/" } else { path[0..end].clone() }
+}
+
+/// The checkout around a folder. Git isn't asked: it would read the checkout's config, which can
+/// move the top elsewhere, and would block on a FIFO in place of a file.
+fn checkout_above(folder: str) -> Option<str> needs { std.sys.Fs } {
+    let at = folder.clone()
+    loop {
+        if std.sys.Fs.exists(if at == "/" { "/.git" } else { "$at/.git" }) ?? false { return .Some(at) }
+        if at == "/" { return .None }
+        at = parent_of(at)
+    }
+}
+
+fn random_part() -> str needs { std.sys.Random } fails { kit.Failed } {
+    let id = std.Uuid.v4() catch { _ => fail kit.failed("the system gave no random number") }
+    "$id"[0..8].clone()
+}
+
+priv fn stamp() -> str needs { std.sys.Clock } {
+    let now = std.sys.Clock.wall()
+    std.time.format_civil(std.time.local(now) ?? std.time.utc(now), "%Y%m%d-%H%M%S")
+}

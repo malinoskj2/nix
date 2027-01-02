@@ -1,0 +1,208 @@
+namespace models
+
+const TOOL: str = "local-models"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Find, check and load the models stored on this machine.\n\nRun preflight before a job, then start the job with run. The host's own services download, place and remove models.",
+    after_help: "Exit codes:\n  preflight exits 0 when everything is ready, 1 when something isn't and 2 when it can't tell.\n  status exits 0 only when everything is ready.\n  run exits with its command's code.\n  sync exits 75 when a transfer stalls.\n  Otherwise 0 success, 1 failure, 2 refused command line.\n\nExamples:\n  local-models preflight sam3.1 facebook/dinov2-base\n  local-models preflight --scan src --json\n  local-models run sam3.1 -- python segment.py\n  local-models stage sam3.1\n  local-models status",
+)
+pub struct Args {
+    @cli.Command(value_name: "DIR", help: "Where the models are [env: MODEL_ROOT]")
+    pub root: Option<str>
+    @cli.Command(value_name: "FILE", help: "Catalog to use [default: the deployed one]")
+    pub catalog: Option<str>
+    @cli.Command(value_name: "FILE", help: "Catalog of models kept but not offered [default: the deployed one]")
+    pub retained: Option<str>
+    pub action: Action
+}
+
+@derive(Copy, cli.Value)
+pub enum Tier { Scratch, Install }
+
+@derive(cli.Command)
+pub enum Action {
+    @cli.Command(help: "Report whether models are catalogued and ready")
+    Preflight {
+        @cli.Command(value_name: "PATH", help: "Also check what the Python code under PATH loads (repeatable)")
+        scan: Vec<str>
+        @cli.Command(help: "Print the report as JSON")
+        json: bool
+        @cli.Command(value_name: "FILE", help: "Catalog of models that may not be deployed yet [env: LOCAL_MODELS_SOURCE_CATALOG]")
+        source_catalog: Option<str>
+        @cli.Command(positional: true, value_name: "REFERENCE", help: "Alias, Hub repository or file, URL or torchvision weights")
+        references: Vec<str>
+    }
+    @cli.Command(help: "Run a command with models kept in place under MODEL_LOAD_ROOT, and report how much has loaded")
+    Run {
+        @cli.Command(value_name: "PATH", help: "Also keep the generated model at PATH in place, as MODEL_GENERATED_PATH")
+        generated: Option<str>
+        @cli.Command(positional: true, value_name: "ALIAS... -- COMMAND", help: "The models, then the command and its arguments")
+        words: Vec<cli.RawOperand>
+    }
+    @cli.Command(help: "Ask the host to copy models to the scratch SSD before a later load")
+    Stage {
+        @cli.Command(positional: true, value_name: "ALIAS", help: "The models")
+        aliases: Vec<str>
+    }
+    @cli.Command(help: "Print each model's readiness, then what each SSD tier holds and why")
+    Status {
+        @cli.Command(value_name: "DAYS", help: "Call a copy idle after this many days")
+        idle_days: Option<str>
+    }
+    @cli.Command(help: "Print the path each model would load from")
+    Probe {
+        @cli.Command(value_name: "PATH", help: "Also print the path for this generated model")
+        generated: Option<str>
+        @cli.Command(positional: true, value_name: "ALIAS", help: "The models")
+        aliases: Vec<str>
+    }
+    @cli.Command(help: "Host: ask for another sync")
+    Request
+    @cli.Command(help: "Host: download, check and place everything in the catalog")
+    Sync
+    @cli.Command(help: "Host: import verified local files, without downloads or pruning")
+    ImportOnly
+    @cli.Command(help: "Host: check that the catalog can be used")
+    Validate
+    @cli.Command(help: "Host: list the files no catalog names, or delete them")
+    Prune {
+        @cli.Command(conflicts: "dry_run", help: "Delete them")
+        apply: bool
+        @cli.Command(help: "Only list them, as without options")
+        dry_run: bool
+    }
+    @cli.Command(help: "Host: copy a ready model to an SSD and print its path")
+    Cache {
+        @cli.Command(help: "The SSD tier")
+        tier: Tier
+        @cli.Command(positional: true, value_name: "ALIAS", help: "The model")
+        alias: str
+    }
+    @cli.Command(help: "Host: preview the SSD cleanup of retired models, or apply it")
+    RetireSsd {
+        @cli.Command(help: "Delete the copies")
+        apply: bool
+    }
+    @cli.Command(help: "Host: publish a generated pack to the media store")
+    PublishPack {
+        @cli.Command(help: "Only check that OUTPUT can be published")
+        dry_run: bool
+        @cli.Command(positional: true, value_name: "INPUT OUTPUT", help: "The pack and its name in the store, or only OUTPUT with --dry-run")
+        paths: Vec<str>
+    }
+    @cli.Command(help: "Build: write the deployed and retained catalogs, with usage notes and runner links")
+    Split {
+        @cli.Command(value_name: "DIR", help: "Folder of usage notes")
+        usage_dir: Option<str>
+        @cli.Command(positional: true, value_name: "SOURCE", help: "The source catalog")
+        source: str
+        @cli.Command(positional: true, value_name: "OUTPUT", help: "Folder to write to")
+        output: str
+    }
+    @cli.Command(help: "Host: remove leftovers, evict idle copies and promote well-used models")
+    Rebalance {
+        @cli.Command(value_name: "DAYS", help: "Evict copies idle for this many days")
+        idle_days: Option<str>
+    }
+    @cli.Command(help: "Host service: copy the models that sandboxes ask for")
+    StageService {
+        @cli.Command(value_name: "DAYS", help: "Evict copies idle for this many days")
+        idle_days: Option<str>
+        @cli.Command(value_name: "PATH", help: "Where to listen")
+        socket: Option<str>
+    }
+    @cli.Command(help: "Host: print the stores that sandboxes mount")
+    SandboxStores
+}
+
+priv fn days(text: Option<str>) -> Option<f64> fails { kit.Failed } {
+    let .Some(given) = text else { return .None }
+    let number = std.num.parse_f64(given.trim()) ?? 0.0
+    if !(number > 0.0 && number < 1_000_000.0) { fail kit.usage("--idle-days needs a number above 0, not '$given'") }
+    .Some(number)
+}
+
+/// The engine's command line for the commands that are wholly its own.
+priv fn engine_args(action: Action) -> Vec<str> fails { kit.Failed } {
+    let args: Vec<str> = []
+    match action {
+        .Sync => args.push("sync"),
+        .ImportOnly => args.push("import-only"),
+        .Validate => args.push("validate"),
+        .SandboxStores => args.push("sandbox-stores"),
+        .Prune { apply, .. } => {
+            args.push("prune")
+            if apply { args.push("--apply") }
+        },
+        .RetireSsd { apply } => {
+            args.push("retire-ssd")
+            if apply { args.push("--apply") }
+        },
+        .Probe { generated, aliases } => {
+            if aliases.is_empty() && generated.is_none() { fail kit.usage("probe needs an ALIAS or --generated PATH; run '$TOOL --help'") }
+            args.push("probe")
+            if generated is .Some(path) { args.push("--generated=$path") }
+            args.append_cloned(distinct_aliases(aliases)?)
+        },
+        .Cache { tier, alias } => args.append_move(["cache", "--tier", if tier is .Scratch { "scratch" } else { "install" }, "--", alias.clone()]),
+        .PublishPack { dry_run, paths } => {
+            if paths.len() != (if dry_run { 1u64 } else { 2u64 }) {
+                fail kit.usage("publish-pack needs INPUT and OUTPUT, or --dry-run and OUTPUT")
+            }
+            args.push("publish-pack")
+            if dry_run { args.push("--dry-run") }
+            args.push("--")
+            args.append_cloned(paths)
+        },
+        .Split { usage_dir, source, output } => {
+            args.push("split")
+            if usage_dir is .Some(path) { args.push("--usage-dir=$path") }
+            args.append_move(["--", source.clone(), output.clone()])
+        },
+        .Rebalance { idle_days } => {
+            args.push("rebalance")
+            if days(idle_days)? is .Some(number) { args.push("--idle-days=$number") }
+        },
+        .StageService { idle_days, socket } => {
+            args.push("stage-service")
+            if days(idle_days)? is .Some(number) { args.push("--idle-days=$number") }
+            if socket is .Some(path) { args.push("--socket=$path") }
+        },
+        _ => {},
+    }
+    args
+}
+
+pub fn main() -> u8
+    needs {
+        std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process,
+        std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Unix,
+    }
+{
+    provide { std.sys.ProcSys } {
+        kit.run_for_code<Args>(TOOL) { args => try dispatch(args) }
+    }
+}
+
+priv fn dispatch(args: Args) -> u8
+    needs {
+        std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process,
+        std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Unix,
+    }
+    fails { kit.Failed }
+{
+    let options = Where { root: args.root.clone(), catalog: args.catalog.clone(), retained: args.retained.clone() }
+    match args.action {
+        .Preflight { scan, json, source_catalog, references } => {
+            let wanted = Wanted { references: references.clone(), scan: scan.clone(), source_catalog: source_catalog.clone() }
+            return preflight(options, wanted, json)?
+        },
+        .Run { generated, words } => return run(options, generated, words)?,
+        .Stage { aliases } => stage(aliases)?,
+        .Status { idle_days } => return status(options, days(idle_days)?)?,
+        .Request => request_sync(options)?,
+        _ => hand_over(options, engine_args(args.action)?)?,
+    }
+    0
+}

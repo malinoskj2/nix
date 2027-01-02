@@ -1,0 +1,27 @@
+namespace sandbox
+
+pub const LONGEST_NAME: u64 = 56
+const KEPT: u64 = 33
+
+/// The container name for `alias`. The egress gate binds
+/// `/run/agent-broker/egress-gate/sandbox/NAME/proxy.sock` and a Unix socket path holds at most
+/// 107 bytes, so a long alias keeps its start and a digest of the whole.
+pub fn instance_name(alias: str, suffix: str) -> str {
+    let whole = "agent-sandbox-$alias$suffix"
+    if whole.len() <= LONGEST_NAME { return whole }
+    let start = alias[0..alias.floor_char_boundary(KEPT - suffix.len())].clone()
+    while start.ends_with("-") || start.ends_with(".") || start.ends_with("_") {
+        start = start[0..start.len() - 1].clone()
+    }
+    "agent-sandbox-$start-${digest(alias)[0..8]}$suffix"
+}
+
+pub fn is_alias(text: str) -> bool {
+    if text.is_empty() { return false }
+    for i in 0..text.len() {
+        let byte = std.text.byte(text, i)
+        let letter = (byte >= 48 && byte <= 57) || (byte >= 65 && byte <= 90) || (byte >= 97 && byte <= 122)
+        if !letter && (i == 0 || (byte != 95 && byte != 46 && byte != 45)) { return false }
+    }
+    true
+}

@@ -1,0 +1,43 @@
+namespace sbox
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Start a program of the shared, read-only s&box SDK.\n\nThe editor, game and server get an overlay on the SDK's game folder each, and share one cache of compiled shaders. sbox-cli gets them only with --project or --game.",
+    after_help: "Environment:\n  SBOX_ROOT     SDK checkout whose game/ holds the build (default /opt/sbox)\n  SBOX_CACHE    shared shader cache, or off (default ~/.cache/sbox)\n  SBOX_OVERLAY  folder that keeps the overlay after the program ends\n\nExit codes:\n  the program's own; 1 failure; 2 refused command line\n\nExample:\n  sbox-launch --tool sbox-dev -- -project game.sbproj",
+)
+pub struct Args {
+    @cli.Command(value_name: "NAME", help: "sbox-cli, sbox-dev, sbox or sbox-server; errors start with it")
+    tool: str
+    @cli.Command(value_name: "PATHS", default: "", help: "Library folders the SDK's programs load from, joined by colons")
+    library_path: str
+    @cli.Command(positional: true, value_name: "WORD", help: "The program's own arguments, after --")
+    words: Vec<str>
+}
+
+pub fn main() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+{
+    kit.run_for_code<Args>("sbox-launch") { args => try launch(args) }
+}
+
+/// Starts the program and answers its exit code.
+fn launch(args: Args) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let sdk = open_sdk(args.tool)?
+    let environment = sdk_environment(sdk, args.library_path)?
+    if args.tool != "sbox-cli" {
+        return run_overlaid(sdk, "${sdk.game}/${args.tool}", args.words, environment)?
+    }
+    // These start an editor or game of their own from the engine directory.
+    for word in args.words {
+        if word == "--project" || word == "--game" { return run_overlaid(sdk, sdk.cli, args.words, environment)? }
+    }
+    let argv: Vec<str> = [sdk.cli.clone()]
+    for word in args.words { argv.push(word.clone()) }
+    std.sys.exec_replace(sdk.cli, argv, environment) catch {
+        problem => fail kit.failed("${args.tool}: cannot start ${sdk.cli}: ${problem.message()}"),
+    }
+    0
+}

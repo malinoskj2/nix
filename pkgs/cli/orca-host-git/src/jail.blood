@@ -1,0 +1,190 @@
+namespace hostgit
+
+const O_DIRECTORY: i32 = 0o200000
+const HIDDEN: [str; 7] = ["/tmp", "/var/tmp", "/run", "/mnt", "/media", "/srv", "/home"]
+const TEMPORARY: [str; 2] = ["/tmp", "/var/tmp"]
+const PASSED: [str; 10] = ["PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TZ", "TERM", "NO_COLOR", "XDG_CONFIG_HOME"]
+
+/// What bubblewrap mounts, through the descriptor of the directory each path named when it was
+/// checked, so a path swapped for a symlink afterwards changes nothing.
+priv struct Exposed { options: Vec<str> = [], descriptors: Vec<i32> = [], paths: Vec<str> = [] }
+
+fn Session.expose(session: Session, mut exposed: Exposed, path: str, option: str)
+    needs { Posix, std.sys.Fs } fails { Stop }
+{
+    if session.guards(path) { fail refusal("won't expose $path") }
+    let descriptor = try { provide { std.mem.Arena } { Posix.open(std.ffi.CStr.from_str(path)?, O_DIRECTORY, 0)? } } catch {
+        std.os.Errno { .. } | std.Malformed { .. } => fail refusal("no such directory: $path"),
+    }
+    exposed.descriptors.push(descriptor)
+    let stands: Option<str> = try std.sys.Fs.read_link("/proc/self/fd/$descriptor")
+    if stands != .Some(path.clone()) { fail refusal("$path moved while it was checked") }
+    exposed.options.append_move([option.clone(), "$descriptor", path.clone()].to_vec())
+    exposed.paths.push(path.clone())
+}
+
+/// What runs in the jail: Git with these arguments, or the script that seeds a work tree from a
+/// main checkout it only reads.
+pub enum Errand { Git { args: Vec<std.bytes.Bytes> }, Seed { source: str, index: str } }
+
+/// Anything that can run a filter, diff driver, merge driver or hook runs here: no network, no home
+/// directory, /run or /tmp, and only the repository writable. Its programs then reach nothing a
+/// sandbox can't already reach. Answers the program with the descriptors it needs open.
+fn Session.jail(mut session: Session, errand: Errand) -> (Program, Vec<i32>)
+    needs { Posix, std.sys.Fs, std.sys.Process } fails { Stop }
+{
+    session.stop_broker()
+    let repository = session.repository()?
+    let exposed = Exposed {}
+    // Mounted first, so a writable path inside one stays writable.
+    if errand is .Seed { source, .. } { session.expose(mut exposed, source, "--ro-bind-fd")? }
+    for path in session.writable(repository) { session.expose(mut exposed, path, "--bind-fd")? }
+
+    let argv = words([
+        session.bwrap.clone(), "--die-with-parent", "--new-session", "--unshare-all", "--ro-bind", "/", "/", "--dev", "/dev", "--proc", "/proc",
+    ])
+    let hidden = hidden_directories(session.home)
+    for path in hidden { add_texts(mut argv, ["--tmpfs", path.clone()]) }
+    add_texts(mut argv, ["--ro-bind-try", "/run/current-system", "/run/current-system"])
+    for path in session.config_files() { add_texts(mut argv, ["--ro-bind", path.clone(), path.clone()]) }
+    // Writes outside the repository fail instead of landing on a tmpfs that vanishes. Only the
+    // temporary directories, where textconv and diff drivers get their files, stay writable. A
+    // remount reaches every mount below it, so the repository is mounted after.
+    for path in exposed.paths { add_texts(mut argv, ["--dir", path.clone()]) }
+    for path in hidden { if !one_of(path, TEMPORARY) { add_texts(mut argv, ["--remount-ro", path.clone()]) } }
+    add_texts(mut argv, exposed.options)
+    add_texts(mut argv, ["--chdir", session.cwd.clone(), "--clearenv"])
+    for (name, value) in session.environment.passed() {
+        add_texts(mut argv, ["--setenv", name.clone()])
+        argv.push(value.clone())
+    }
+    add_texts(mut argv, ["--setenv", "GIT_ALLOW_PROTOCOL", "file"])
+    match errand {
+        .Seed { source, index } => add_texts(mut argv, [SEED, source.clone(), index.clone(), session.git.clone()]),
+        .Git { args } => {
+            let guard = session.add_start(mut argv, repository)?
+            add_texts(mut argv, ["--no-pager"])
+            add(mut argv, session.globals)
+            add_texts(mut argv, session.overrides)
+            add_texts(mut argv, guard)
+            add(mut argv, args)
+        },
+    }
+    (Program { argv, environment: session.environment.clone(), cwd: "/" }, exposed.descriptors)
+}
+
+/// The repository's directories, or the working directory outside one, and those the command named.
+priv fn Session.writable(session: Session, repository: Option<Repository>) -> Vec<str> {
+    let paths: Vec<str> = []
+    if repository is .Some(found) {
+        if found.top is .Some(top) { paths.push(top.clone()) }
+        for path in [found.gitdir.clone(), found.common.clone()] {
+            if !(found.top is .Some(top) && inside(path, top)) { paths.push(path.clone()) }
+        }
+    } else if !session.guards(session.cwd) {
+        paths.push(session.cwd.clone())
+    }
+    for path in session.extra { paths.push(path.clone()) }
+    paths
+}
+
+priv fn hidden_directories(home: str) -> Vec<str> needs { std.sys.Fs } {
+    let hidden: Vec<str> = []
+    for path in HIDDEN {
+        if physical(path).is_some() && (path != "/var/tmp" || is_directory(path)) { hidden.push(path.clone()) }
+    }
+    if physical(home).is_some() { hidden.push(home.clone()) }
+    hidden
+}
+
+/// The caller's own Git config, which stays readable although the home directory is hidden.
+priv fn Session.config_files(session: Session) -> Vec<str> needs { std.sys.Fs } {
+    let home = session.home
+    let named = [
+        "$home/.gitconfig", "${session.environment.get("XDG_CONFIG_HOME") ?? "$home/.config"}/git",
+        session.environment.get("GIT_CONFIG_GLOBAL") ?? "", session.trusted.path("core.excludesfile", home) ?? "",
+        session.trusted.path("core.attributesfile", home) ?? "",
+    ]
+    let found: Vec<str> = []
+    for path in named { if !path.is_empty() && exists(path) { found.push(path.clone()) } }
+    found
+}
+
+/// In the jail only the repository is writable, so only the parts sandboxes share lose their
+/// symlinks there. Root in the jail's own user namespace only to mount, Git runs without
+/// capabilities. Answers the ref guard's settings for a linked worktree.
+priv fn Session.add_start(session: Session, mut argv: Vec<std.bytes.Bytes>, repository: Option<Repository>) -> Vec<str>
+    needs { std.sys.Fs, std.sys.Process } fails { Stop }
+{
+    let shared: Option<Repository> = if repository is .Some(found) && session.is_shared(found.common)? { .Some(found.clone()) } else { .None }
+    let .Some(Repository { gitdir, common, .. }) = shared else {
+        argv.push(word(session.git))
+        return []
+    }
+    let directories: Vec<str> = []
+    for path in shared_directories(common)? { if is_directory(path) { directories.push(path.clone()) } }
+    add_texts(mut argv, [
+        "--uid", "0", "--gid", "0", "--cap-add", "CAP_SYS_ADMIN", "--cap-add", "CAP_SETPCAP", MOUNTS, "${directories.len()}",
+    ])
+    add_texts(mut argv, directories)
+    add_texts(mut argv, [SETPRIV, "--bounding-set=-all", "--inh-caps=-all", "--no-new-privs", "--", session.git.clone()])
+    if gitdir == common { [] } else { ref_guard() }
+}
+
+/// The variables the jail keeps, in the order the shell lists them.
+priv fn Environment.passed(environment: Environment) -> Vec<(str, std.bytes.Bytes)> {
+    let names = PASSED.to_vec()
+    for prefix in ["LC_", "GIT_"] {
+        let prefixed: Vec<str> = []
+        for entry in environment.entries {
+            let name = text(entry.key)
+            if name.starts_with(prefix) { prefixed.push(name) }
+        }
+        prefixed.sort()
+        prefixed.dedup()
+        names.append_move(prefixed)
+    }
+    let out: Vec<(str, std.bytes.Bytes)> = []
+    for name in names { if environment.bytes(name) is .Some(value) { out.push((name.clone(), value)) } }
+    out
+}
+
+/// What sandboxes can write in a shared repository. The parents are read-only to sandboxes, so none
+/// of these can become a symlink.
+priv fn shared_directories(common: str) -> Vec<str> needs { std.sys.Fs } fails { Stop } {
+    let paths = ["$common/objects", "$common/logs", "$common/worktrees", "$common/refs/remotes", "$common/refs/tags"].to_vec()
+    let branches: Option<std.os.DirListing> = try std.sys.Fs.list_lossless("$common/refs/heads")
+    let .Some(listing) = branches else { return paths }
+    if !listing.invalid.is_empty() { fail refusal("$common/refs/heads holds a name that isn't UTF-8") }
+    for entry in listing.entries { if !entry.name.starts_with(".") { paths.push("$common/refs/heads/${entry.name}") } }
+    paths
+}
+
+/// Runs the errand in the jail to its end and answers its exit code.
+fn Session.run_jail(mut session: Session, errand: Errand) -> u8
+    needs { Posix, std.sys.Fs, std.sys.Process } fails { Stop }
+{
+    let (program, descriptors) = session.jail(errand)?
+    let code = program.run(.Inherit)?
+    for descriptor in descriptors { let _ = Posix.close(descriptor) }
+    code
+}
+
+/// Git can only fill a work tree by writing every file. For the repositories listed, an empty linked
+/// work tree first gets copy-on-write clones of the main checkout's files that its index says are
+/// the same blob. Git then hashes each clone and the checkout that follows writes whatever is missing
+/// or differs, so a dirty source, an unsupported filesystem or a failure here only costs the sharing.
+fn Session.seed(mut session: Session) needs { Posix, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { Stop } {
+    let .Some(listed) = session.environment.get("ORCA_HOST_GIT_REFLINK_REPOS") else { return }
+    if session.environment.get("GIT_INDEX_FILE").is_some() { return }
+    let .Some(Repository { gitdir, common, top }) = session.repository()? else { return }
+    if top != .Some(session.cwd.clone()) || !gitdir.starts_with("$common/worktrees/") || exists("$gitdir/index") { return }
+    if session.is_shared(common)? { return }
+    let source = std.text.strip_suffix(common, "/.git") ?? common
+    for repo in listed.split(":") {
+        if repo.is_empty() || physical(repo) != .Some(source.clone()) { continue }
+        let attempt = try session.run_jail(.Seed { source: source.clone(), index: "$common/index" })
+        if attempt is .Err(stop) { stop.say() }
+        return
+    }
+}

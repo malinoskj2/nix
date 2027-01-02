@@ -1,0 +1,156 @@
+namespace clean
+
+const KEPT: [str; 21] = [
+    ".claude.json",
+    ".claude/.credentials.json",
+    ".codex/auth.json",
+    ".gemini/oauth_creds.json",
+    ".gemini/antigravity-cli/antigravity-oauth-token",
+    ".local/share/opencode/auth.json",
+    ".local/share/arxiv-mcp-server/papers/watched_topics.json",
+    ".zcode/cli/config.json",
+    ".ssh",
+    ".orca-relay",
+    ".steam",
+    ".steampath",
+    ".local/share/Steam",
+    ".cache/sccache",
+    ".cache/unreal-engine",
+    ".cache/sbox",
+    ".cache/nvidia",
+    ".cargo/registry/cache",
+    ".cargo/git/db",
+    ".npm/_cacache",
+    ".cache/pnpm",
+]
+
+/// What a clean deletes: everything under the home that isn't kept, pnpm's unpacked `dlx`
+/// packages, old downloads and the sandboxes' temporary files.
+fn plan(places: sandbox.Places) -> Vec<std.bytes.Bytes>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let home = places.home_folder()
+    let found: Vec<std.bytes.Bytes> = []
+    match kind_of(home)? {
+        .Some(.Dir) => {
+            prune(home, "", mut found)?
+            let pnpm = "$home/.cache/pnpm"
+            if is_folder("$home/.cache")? && is_folder(pnpm)? { discard_dlx(pnpm, mut found)? }
+            for cache in CACHES {
+                let folder = "$home/${cache.path}"
+                if is_folder(folder)? { for path in stale(folder, cache.unit, found)? { found.push(path.clone()) } }
+            }
+        },
+        .Some(.Symlink) => fail kit.failed("refusing symlinked sandbox home $home"),
+        _ => (),
+    }
+    let tmp = "${places.data}/tmp"
+    if is_folder(tmp)? {
+        for entry in visible(tmp)? { found.push(entry.clone()) }
+    }
+    found
+}
+
+fn delete(places: sandbox.Places, paths: Vec<std.bytes.Bytes>)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let home = places.home_folder()
+    let failures: Vec<str> = []
+    for folder in parents(home)? { sandbox.make_writable(folder) }
+    for cache in CACHES { if is_folder("$home/${cache.path}")? { sandbox.make_tree_writable("$home/${cache.path}") } }
+    match sandbox.remove(paths) {
+        .Gone => (),
+        .RootOwned => std.sys.Stdio.eprintln("$TOOL: root-owned leftovers remain under ${places.data}"),
+        .Failed(why) => failures.push(why.clone()),
+    }
+    for cache in CACHES {
+        let folder = "$home/${cache.path}"
+        if is_folder(folder)? {
+            if sandbox.problem(["find", folder.clone(), "-mindepth", "1", "-depth", "-type", "d", "-empty", "-delete"]) is .Some(why) {
+                failures.push(why.clone())
+            }
+        }
+    }
+    if !failures.is_empty() { fail kit.failed("could not delete everything: ${std.text.join(failures, "; ")}") }
+}
+
+/// Lists everything in `folder`, `rel` below the home, except kept paths, looking inside only the
+/// real folders that lead to one. A link in a kept path's place is no login, so it goes.
+priv fn prune(folder: str, rel: str, mut found: Vec<std.bytes.Bytes>) needs { std.sys.Fs } fails { kit.Failed } {
+    let listing = list(folder)?
+    for entry in listing.entries {
+        let path = if rel.is_empty() { entry.name.clone() } else { "$rel/${entry.name}" }
+        if is_kept(path) && !(entry.kind is .Symlink) { continue }
+        if leads_to_kept(path) && entry.kind is .Dir {
+            prune("$folder/${entry.name}", path, mut found)?
+        } else {
+            found.push(sandbox.path("$folder/${entry.name}"))
+        }
+    }
+    for name in listing.invalid { found.push(sandbox.inside(sandbox.path(folder), name.view_of())) }
+}
+
+priv fn is_kept(path: str) -> bool {
+    for kept in KEPT { if kept == path { return true } }
+    false
+}
+
+priv fn leads_to_kept(path: str) -> bool {
+    for kept in KEPT { if kept.starts_with("$path/") { return true } }
+    false
+}
+
+/// The real folders that `prune` deletes from.
+priv fn parents(home: str) -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {
+    let found: Vec<str> = []
+    if is_folder(home)? { found.push(home.clone()) }
+    for kept in KEPT {
+        let folder = home.clone()
+        let parts = kept.split("/")
+        for i in 0..parts.len() - 1 {
+            folder = "$folder/${parts[i]}"
+            if !is_folder(folder)? { break }
+            if !found.contains(folder) { found.push(folder.clone()) }
+        }
+    }
+    found
+}
+
+/// pnpm dlx installs packages directly under `pnpm` or one version folder down.
+priv fn discard_dlx(pnpm: str, mut found: Vec<std.bytes.Bytes>) needs { std.sys.Fs } fails { kit.Failed } {
+    let folders: Vec<str> = [pnpm.clone()]
+    for entry in list(pnpm)?.entries {
+        if entry.kind is .Dir && !entry.name.starts_with(".") && entry.name != "dlx" { folders.push("$pnpm/${entry.name}") }
+    }
+    for folder in folders {
+        if kind_of("$folder/dlx")?.is_some() { found.push(sandbox.path("$folder/dlx")) }
+    }
+}
+
+priv fn visible(folder: str) -> Vec<std.bytes.Bytes> needs { std.sys.Fs } fails { kit.Failed } {
+    let found: Vec<std.bytes.Bytes> = []
+    let listing = list(folder)?
+    for entry in listing.entries { if !entry.name.starts_with(".") { found.push(sandbox.path("$folder/${entry.name}")) } }
+    for name in listing.invalid { found.push(sandbox.inside(sandbox.path(folder), name.view_of())) }
+    found
+}
+
+priv fn list(folder: str) -> std.os.DirListing needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.list_lossless(folder) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $folder: ${kind.message()}"),
+    }
+}
+
+/// What stands at `path` itself, a link being a link.
+fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails { kit.Failed } {
+    let found = std.sys.Fs.stat(path) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return .None,
+        std.sys.IoError { kind: .NotDir, .. } => return .None,
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $path: ${kind.message()}"),
+    }
+    .Some(found.kind)
+}
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } fails { kit.Failed } { kind_of(path)? is .Some(.Dir) }

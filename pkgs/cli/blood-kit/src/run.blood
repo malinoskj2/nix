@@ -6,14 +6,30 @@ namespace kit
 /// output. Without it, a failure is one `name: message` line on standard error.
 @inline
 pub fn run<T: cli.Command>(name: str, body: T -> Result<(), Failed>) -> u8 needs { std.sys.Env, std.sys.Stdio } {
-    let args = std.os.args()
+    run_for_code<T>(name) { args => body(args).map { move _ => 0u8 } }
+}
+
+/// Like `run`, for a program whose exit code is an answer, such as 3 for work still going on:
+/// `body` answers the code for a run that didn't fail.
+@inline
+pub fn run_for_code<T: cli.Command>(name: str, body: T -> Result<u8, Failed>) -> u8 needs { std.sys.Env, std.sys.Stdio } {
+    run_args_for_code<T>(name, std.os.args(), body)
+}
+
+/// Like `run_for_code`, for a tool that changes its command line before it's parsed, such as one that
+/// marks where another program's arguments begin.
+@inline
+pub fn run_args_for_code<T: cli.Command>(name: str, given: [str], body: T -> Result<u8, Failed>) -> u8
+    needs { std.sys.Stdio }
+{
+    let args = asked_for_help<T>(name, given)
     let json = wants_json(args)
     if missing_value<T>(name, args) is .Some(stopped) {
         return report(name, json, usage("${refusal(stopped.message)}; run '$name --help'"))
     }
     match try cli.parse_spec<T>(cli.describe<T>(name), args) {
         .Ok(parsed) => match body(parsed) {
-            .Ok(_) => 0,
+            .Ok(code) => code,
             .Err(failure) => report(name, json, failure),
         },
         .Err(stopped) => if stopped.code == 0 {
@@ -22,6 +38,14 @@ pub fn run<T: cli.Command>(name: str, body: T -> Result<(), Failed>) -> u8 needs
             report(name, json, usage("${refusal(stopped.message)}; run '$name --help'"))
         },
     }
+}
+
+/// `args`, with a lone `help` as `--help` for a tool that has no other use for the word.
+priv fn asked_for_help<T: cli.Command>(name: str, args: [str]) -> Vec<str> {
+    if args.len() == 1 && args[0] == "help" && (try cli.parse_spec<T>(cli.describe<T>(name), args)) is .Err {
+        return ["--help"]
+    }
+    args.to_vec()
 }
 
 /// The refusal of an option whose value would be the next option. `cli` takes `--out --dry-run` as

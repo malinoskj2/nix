@@ -122,11 +122,12 @@ test("the orphan marker selects runner and launcher fixtures and leaves a contro
   const runner = await start("runner", join(data, "runner"));
   const launcher = await start("launcher", join(runtime, "agent-sandbox-ingress"));
   const other = await start("other", join(root, "unrelated"));
-  const killScript = join(shellSource, "agent-sandbox-kill.sh");
-  const commands = (await readFile(killScript, "utf8"))
-    .split("\n")
-    .filter((line) => /^pkill -f -- .*?(?:agent-sandbox-ingress|UNIX-CONNECT)/.test(line));
-  assert.equal(commands.length, 4);
+  const source = await readFile(join(shellSource, "tools/agent-sandbox-kill/src/host.blood"), "utf8");
+  const places = { runner: `${data}/runner/`, ingress: `${runtime}/agent-sandbox-ingress/` };
+  const patterns = [...source.matchAll(/"(\^agent-sandbox-ingress [^"]*|UNIX-CONNECT:[^"]*)"/g)].map(([, pattern]) =>
+    pattern.replaceAll(/\$(\w+)/g, (_, name) => places[name]),
+  );
+  assert.equal(patterns.length, 4);
   const bin = join(root, "fixture-bin");
   await mkdir(bin);
   // The adapter only inspects and signals the three fixture processes.
@@ -146,16 +147,15 @@ for (const value of process.env.FIXTURE_PIDS.split(",")) {
 `,
     { mode: 0o755 },
   );
-  const result = await launch([process.env.UNREAL_BASH ?? "/bin/bash"], ["-c", commands.join("\n")], {
-    env: {
-      ...process.env,
-      PATH: `${bin}:${process.env.PATH}`,
-      data,
-      runtime,
-      FIXTURE_PIDS: [runner, launcher, other].map(({ child }) => child.pid).join(","),
-    },
-  }).done;
-  assert.equal(result.code, 0, result.stderr);
+  for (const pattern of patterns) {
+    const result = await launch([join(bin, "pkill")], ["-f", "--", pattern], {
+      env: {
+        ...process.env,
+        FIXTURE_PIDS: [runner, launcher, other].map(({ child }) => child.pid).join(","),
+      },
+    }).done;
+    assert.equal(result.code, 0, result.stderr);
+  }
   for (const { child, port } of [runner, launcher]) {
     for (let attempt = 0; attempt < 1500 && child.signalCode === null && child.exitCode === null; attempt++)
       await setTimeout(20);

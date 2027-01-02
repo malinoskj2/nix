@@ -1,0 +1,116 @@
+namespace launcher
+
+const REMOVE_NS: u64 = 30_000_000_000
+
+/// A process as its PID and start time, which a reused PID doesn't share. None once it has exited.
+fn process_identity(pid: str) -> Option<str> needs { std.sys.Fs } {
+    let stat = std.sys.Fs.read("/proc/$pid/stat") catch { std.sys.IoError { .. } => return .None }
+    let text = std.text.from_utf8_lossy(stat.view_of())
+    let parts = text.split(") ")
+    let fields = std.text.split_whitespace(parts[parts.len() - 1])
+    if fields.len() < 20 || fields[0] == "Z" || fields[0] == "X" { return .None }
+    .Some("$pid:${fields[19]}")
+}
+
+/// The label that ties what this launcher makes in Docker to it.
+fn launcher_label() -> str needs { std.sys.Fs, std.sys.Process } {
+    "agent-sandbox.launcher=${process_identity("${std.sys.Process.pid()}") ?? ""}"
+}
+
+/// The PID in such a label's value, if it is one.
+fn launcher_pid(launcher: str) -> Option<str> {
+    let parts = std.text.split_once(launcher, ":") catch { std.NotFound => return .None }
+    if is_number(parts.before) && is_number(parts.after) { .Some(parts.before) } else { .None }
+}
+
+/// Removes a container. dockerd's live-restore keeps containers running while it restarts, but
+/// drops the attached client, so this waits for it to answer again. A terminal or Orca signals the
+/// whole process group, and a signal must not cut the removal short.
+fn remove_container(id: str) needs { std.sys.Clock, std.sys.Process, std.sys.Stdio } {
+    let command: Vec<str> = ["sh", "-c", "trap '' HUP INT TERM; exec docker rm --force \"$$1\"", "sh", id.clone()]
+    let deadline = std.sys.Clock.now() + REMOVE_NS
+    loop {
+        let said = ""
+        let output = try kit.outcome(command, 60)
+        match output {
+            .Ok(done) => {
+                if done.status is .Code(0) || done.stderr.contains("No such container") { return }
+                said = done.stderr.trim()
+            },
+            .Err(failure) => said = failure.message.clone(),
+        }
+        if std.sys.Clock.now() >= deadline {
+            warn("could not remove container $id: $said")
+            return
+        }
+        std.sys.Clock.sleep(std.time.Duration { ns: 250_000_000 })
+    }
+}
+
+/// A launcher killed before its cleanup leaves its agent running, and that agent keeps its
+/// conversation locked: Codex refuses to resume a thread another process has open.
+fn remove_abandoned_containers() needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let listed = try sandbox.lines([
+        "docker", "ps", "--all", "--no-trunc", "--filter", "label=agent-sandbox.launcher",
+        "--format", "{{.ID}} {{.Label \"agent-sandbox.launcher\"}}",
+    ])
+    for line in listed.ok() ?? [] {
+        let container = std.text.split_once(line, " ") catch { std.NotFound => continue }
+        let .Some(pid) = launcher_pid(container.after) else { continue }
+        if process_identity(pid) == .Some(container.after) { continue }
+        warn("removing container ${container.before}, whose launcher has exited")
+        remove_container(container.before)
+    }
+}
+
+fn is_number(text: str) -> bool {
+    for i in 0..text.len() {
+        let byte = std.text.byte(text, i)
+        if byte < 48 || byte > 57 { return false }
+    }
+    !text.is_empty()
+}
+
+fn Launch.load_image(launch: Launch) needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    if holds(["docker", "image", "inspect", launch.image.clone()], 60) { return }
+    let image = sandbox.setting("AGENT_SANDBOX_IMAGE") ?? ""
+    let loaded = sandbox.foreground(
+        ["sh", "-c", "set -o pipefail; \"$$1\" | docker load >/dev/null", "sh", image],
+        "",
+    )?
+    if !(loaded is .Code(0)) { fail kit.failed("could not load the sandbox image") }
+}
+
+/// Makes the container and keeps its ID for the cleanup.
+fn Launch.create(mut launch: Launch, published: [str], command: [str]) -> bool
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let argv = sandbox.argv(["docker", "create", "--label", launcher_label()], launch.options)
+    for word in published { argv.push(word.clone()) }
+    argv.push(launch.image.clone())
+    for word in command { argv.push(word.clone()) }
+    let output = kit.outcome(argv, 600)?
+    if !output.stderr.trim().is_empty() { std.sys.Stdio.eprintln(output.stderr.trim()) }
+    let id = output.stdout.trim()
+    if !(output.status is .Code(0)) || id.is_empty() { return false }
+    launch.made.container = id.clone()
+    true
+}
+
+/// The root and user entries of /etc/passwd and /etc/group, which the container gets as its own.
+fn Launch.write_accounts(launch: Launch, folder: str) needs { std.sys.Fs } fails { kit.Failed } {
+    let User { uid, gid, name, group } = launch.user.clone()
+    write("$folder/passwd", "root:x:0:0::/root:/bin/sh\n$name:x:$uid:$gid::${launch.places.home}:/bin/bash\n")?
+    write("$folder/group", "root:x:0:\n$group:x:$gid:$name\n")?
+}
+
+/// The container's name: the one the caller chose, or one after the folder it starts in.
+fn instance(alias: str) -> str needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    let chosen = sandbox.setting("AGENT_SANDBOX_NAME")
+    // The name is also a folder name under the runtime folder, which cleaning up removes.
+    if chosen is .Some(name) && !sandbox.is_alias(name) { fail kit.usage("AGENT_SANDBOX_NAME is not a container name: $name") }
+    let name = chosen ?? sandbox.instance_name(alias, "-${std.sys.Process.pid()}")
+    if name.len() > sandbox.LONGEST_NAME { fail kit.usage("sandbox name $name is longer than ${sandbox.LONGEST_NAME} characters") }
+    name
+}

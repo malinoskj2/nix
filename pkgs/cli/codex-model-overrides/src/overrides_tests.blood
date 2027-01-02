@@ -1,0 +1,36 @@
+namespace overrides
+
+const SETTINGS: str = r#"{"big":{"window":872000,"note":"a b","on":true}}"#
+const ADDED: str = "-c\0window=872000\0-c\0note=\"a b\"\0-c\0on=true\0"
+
+priv fn run(line: str, config: str) -> str fails { std.Malformed, std.sys.IoError } {
+    provide { std.sys.Env.Test, std.sys.MemFs, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.set("HOME", "/h")
+        std.sys.Fs.make_dir_all("/h/.codex")?
+        std.sys.write_text("/settings", SETTINGS)?
+        std.sys.write_text("/h/.codex/config.toml", config)?
+        std.sys.write_text("/h/.codex/work.config.toml", "model = 'big'")?
+        for word in ["--settings", "/settings", "--"] { std.sys.Env.Test.push_arg(word) }
+        for word in std.text.split_whitespace(line) { std.sys.Env.Test.push_arg(word) }
+        assert kit.run<Args>("codex-model-overrides") { args => try print_overrides(args) } == 0
+        std.sys.Stdio.Capture.stdout_text()?
+    }
+}
+
+test "every way of naming the model adds its settings" {
+    for line in ["-m big", "-mbig", "-m=big", "--model big", "--model=big", "-c model=big", "-cmodel=\"big\"", "-p work", "exec --profile=work hi"] {
+        assert run(line, "")? == ADDED
+    }
+    assert run("resume --last", "# c\nmodel = \"big\" # default\n")? == ADDED
+}
+
+test "other models, tables and words after -- add nothing" {
+    for line in ["", "-m small", "-m big -m small", "-c model_x=big", "exec -- -m big", "-p missing"] {
+        assert run(line, "[profiles.x]\nmodel = \"big\"\n")?.is_empty()
+    }
+}
+
+test "app servers are left alone, but not a prompt or value that names one" {
+    for line in ["-m big app-server", "--model=big -s read-only mcp-server"] { assert run(line, "")?.is_empty() }
+    for line in ["-m big explain app-server", "-p app-server -m big", "-m big --add-dir app-server hi"] { assert run(line, "")? == ADDED }
+}

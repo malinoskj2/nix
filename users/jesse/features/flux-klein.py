@@ -1,5 +1,6 @@
 import argparse
 import os
+import sys
 from pathlib import Path
 
 
@@ -17,9 +18,24 @@ def generate(prompt, output, seed):
     image.save(output)
 
 
+def image_file(text):
+    from PIL import Image
+
+    path = Path(text)
+    if Image.registered_extensions().get(path.suffix.lower()) not in Image.SAVE:
+        raise argparse.ArgumentTypeError(f"{text} needs an image extension, such as .png")
+    if not path.parent.is_dir():
+        raise argparse.ArgumentTypeError(f"the folder {path.parent} doesn't exist")
+    return path
+
+
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Generate an image with FLUX.2 Klein 4B")
+    parser = argparse.ArgumentParser(prog="flux-klein", description="Generate an image with FLUX.2 Klein 4B")
     parser.add_argument("prompt")
-    parser.add_argument("output", type=Path)
+    parser.add_argument("output", type=image_file)
     parser.add_argument("--seed", type=int)
-    generate(**vars(parser.parse_args()))
+    arguments = vars(parser.parse_args())
+    # Runs this again with the model leased, once the arguments are known to be good.
+    if lease := os.environ.get("FLUX_KLEIN_LEASE"):
+        os.execv(lease, [lease, *sys.argv[1:]])
+    generate(**arguments)

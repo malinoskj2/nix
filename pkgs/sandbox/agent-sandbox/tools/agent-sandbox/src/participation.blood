@@ -1,0 +1,127 @@
+namespace launcher
+
+/// Runs a group chat vote: one agent in an empty folder, with its login and nothing else of the
+/// host's or the shared home's.
+fn Launch.participate(mut launch: Launch, mut live: Live, rest: [str]) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let scratch = launch.scratch.clone()
+    make_dir("${launch.places.data}/tmp")?
+    for folder in [scratch.clone(), "$scratch/work", "$scratch/home"] { make_private_dir(folder)? }
+    launch.write_accounts(scratch)?
+    let account = launch.sign_in("$scratch/home")?
+    live.look()?
+
+    launch.folder = "/tmp/work"
+    let instance = instance("participation-${launch.agent}")?
+    launch.isolate(instance)
+    launch.option([
+        "--security-opt", "seccomp=${std.sys.Env.var("AGENT_SANDBOX_SECCOMP") ?? ""}",
+        "--pids-limit", "512",
+        "--cgroup-parent", "agent-sandbox.slice",
+        "--oom-score-adj", "500",
+        "--volume", "$scratch:/tmp",
+        "--tmpfs", launch.runtime_folder(),
+        "--volume", "/nix/store:/nix/store:ro",
+        "--volume", "$scratch/passwd:/etc/passwd:ro",
+        "--volume", "$scratch/group:/etc/group:ro",
+        "--volume", "/etc/localtime:/etc/localtime:ro",
+        "--volume", "$scratch/home:${launch.places.home}",
+        "--workdir", launch.folder.clone(),
+        "--env", "HOME",
+        "--env", "USER=${launch.user.name}",
+        "--env", "XDG_RUNTIME_DIR=${launch.places.runtime}",
+        "--env", "AGENT_SANDBOX_INSTANCE=$instance",
+        "--env", "AGENT_SANDBOX_IMAGE_TAG=${launch.image_tag()}",
+        "--env", "AGENT_SANDBOX_PARTICIPATION=1",
+        "--env", "ORCA_AGENT_HOOKS_DISABLED=1",
+    ])
+    launch.pass_on_claude_account()?
+    launch.option(account)
+    launch.option(["--interactive"])
+    launch.load_image()?
+    launch.join_egress(instance)?
+    let words: Vec<str> = []
+    launch.register("127.0.0.1", [], mut words)?
+    remove_abandoned_containers()
+    launch.remove_abandoned_networks(mut live, instance)
+    live.look()?
+    if !launch.create(words, launch.program(rest))? { fail kit.failed("could not create the sandbox container") }
+    launch.run_container(live)?
+}
+
+/// Gives the vote its agent's login and answers Docker's arguments for a chosen account.
+priv fn Launch.sign_in(launch: Launch, home: str) -> Vec<str>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let chosen = account_variable(launch.agent)
+    if chosen is .Some(name) && sandbox.setting(name) is .Some(account) {
+        if !is_mountable(account) || is_link(account) || !is_dir(account) || launch.exposes(account) {
+            fail kit.usage("invalid $name directory")
+        }
+        if account.starts_with("${launch.places.home}/") {
+            sandbox.mount_points(home, "dir", [account[launch.places.home.len() + 1..account.len()].clone()])?
+        }
+        return ["--env", "$name=$account", "--volume", "$account:$account"]
+    }
+    match launch.agent {
+        // Only the sandbox's agy login: no settings, MCP servers, plugins, skills or conversations.
+        "antigravity" => launch.copy_login(home, AGY_TOKEN, "Antigravity")?,
+        "codex" => launch.copy_login(home, ".codex/auth.json", "Codex")?,
+        _ => launch.copy_claude_login(home)?,
+    }
+    []
+}
+
+/// Copies the login file `path` from the shared home, once it is up to date, into the vote's.
+priv fn Launch.copy_login(launch: Launch, home: str, path: str, product: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let folder = std.path.parent(path) ?? path
+    sandbox.mount_points(launch.home, "dir", [folder])?
+    copy_if_newer("${launch.places.home}/$path", "${launch.home}/$path") catch { failure => fail refused(failure) }
+    launch.hand_over(home, path, product)?
+}
+
+priv fn Launch.hand_over(launch: Launch, home: str, path: str, product: str)
+    needs { std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let made = ""
+    for part in path.split("/") {
+        made = if made.is_empty() { part.clone() } else { "$made/$part" }
+        if is_link("${launch.home}/$made") { fail kit.usage("refusing symlink in sandbox $product credentials") }
+        if made != path { make_private_dir("$home/$made")? }
+    }
+    if is_file("${launch.home}/$path") { run(["install", "-m", "600", "--", "${launch.home}/$path", "$home/$path"])? }
+}
+
+priv fn Launch.copy_claude_login(launch: Launch, home: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    sandbox.mount_points(launch.home, "dir", [".claude"])?
+    sync_login(launch.home, 10)?
+    launch.hand_over(home, ".claude/.credentials.json", "Claude")?
+    // The sync above skips a home whose lock is busy, which may still hold a refresh token.
+    sync_login(home, 10)?
+    let shared = "${launch.home}/.claude.json"
+    let known = if is_link(shared) || !is_file(shared) { "" } else { read(shared)? }
+    std.sys.write_text("$home/.claude.json", "${std.json.encode(onboarding(known))}\n") catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot write $home/.claude.json: ${kind.message()}"),
+    }
+}
+
+/// The part of Claude's own settings that a vote gets: which account it uses, and that it has been
+/// set up.
+fn onboarding(settings: str) -> std.json.Value {
+    let kept = std.json.object()
+    kept.push("hasCompletedOnboarding", .Bool { value: true })
+    let parsed = std.json.Value.parse(settings) catch { std.json.Bad { .. } => return kept.finish() }
+    let account = std.json.Value.get(parsed, "oauthAccount") catch { std.NotFound => return kept.finish() }
+    if account.is_object() { kept.push("oauthAccount", account) }
+    kept.finish()
+}

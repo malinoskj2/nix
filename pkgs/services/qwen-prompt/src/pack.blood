@@ -1,0 +1,168 @@
+namespace qwen
+
+// Basalt serves regular Qwen from a pack converted once from the FP8 checkpoint. Where there can't be
+// one, Qwen runs on llama.cpp.
+
+const PACK_FILE: str = "model.basalt"
+priv const SOURCE_FILE: str = "source.json"
+
+/// Where the pack belongs and what it has to be made from.
+priv struct Pack {
+    source: str
+    /// The pack's place before the models were on several disks, and still where a build starts.
+    local: str
+    /// Its place on the media disk, when `local-models` manages the disks.
+    shared: Option<str>
+}
+
+priv fn Pack.place(pack: Pack) -> str { pack.shared.clone() ?? pack.local.clone() }
+
+priv fn wanted_pack(config: Settings) -> Pack needs { std.sys.Fs } fails { kit.Failed } {
+    let found = catalog(config)?
+    let entry = field(field(found, "entries"), CHECKPOINT)
+    if field(entry, "enabled").as_bool() != .Some(true) { fail kit.failed("$CHECKPOINT is not in the model catalog") }
+    let digests = Members {}
+    for file in files_of(entry)? { digests.set(file.target, if file.digest is .Some(digest) { quoted(digest) } else { "null" }) }
+    let identity = config.env.get("QWEN_BASALT_PACK_IDENTITY") ?? ""
+    if identity == "" { fail kit.failed("QWEN_BASALT_PACK_IDENTITY is not set") }
+    let source = "{\"checkpoint\":${digests.text()},\"basalt\":${quoted(identity)}}"
+    let shared: Option<str> = .None
+    if (try found.get("cacheTiers")).is_ok() {
+        let store = field(found, "defaultStore").as_str() ?? ""
+        let .Some(media) = field(field(found, "stores"), store).as_str() else { fail kit.failed("the model catalog has no media store") }
+        shared = .Some("$media/generated/basalt/$CHECKPOINT/${sha256(source)}")
+    }
+    Pack { source, local: "${config.cache}/basalt/$CHECKPOINT", shared }
+}
+
+priv fn sha256(text: str) -> str {
+    let digest = std.crypto.Sha256.new()
+    digest.update(text)
+    let out = std.bytes.Bytes.new()
+    for byte in digest.finish() { out.push_hex(byte.to_u64(), 2, .Lower) }
+    out.into_str_lossy()
+}
+
+priv fn is_complete(folder: str, source: str) -> bool needs { std.sys.Fs } {
+    let size = match try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str("$folder/$PACK_FILE")) { .Ok(stat) => stat.len, .Err(_) => 0 }
+    let made_from = read_json("$folder/$SOURCE_FILE") ?? .Null
+    size > 0 && same(made_from, std.json.Value.parse(source) ?? .Null) && !made_from.is_null()
+}
+
+priv fn is_there(config: Settings, pack: Pack) -> bool needs { std.sys.Fs, std.sys.Process } {
+    let shared = pack.shared.clone() ?? ""
+    if shared == "" { return is_complete(pack.local, pack.source) }
+    match try probe(config, ["--generated", shared]) {
+        .Ok(folder) => is_complete(folder, pack.source),
+        .Err(_) => false,
+    }
+}
+
+/// The finished pack, if there is one. Builds nothing.
+fn prepared_pack(config: Settings) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    let .Ok(pack) = try wanted_pack(config) else { return .None }
+    if is_there(config, pack) { .Some(pack.place()) } else { .None }
+}
+
+/// The pack for a one-shot run, built first if need be. None means llama.cpp, and says why.
+fn pack_or_notice(config: Settings) -> Option<str>
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio }
+{
+    match try find_or_build_pack(config) {
+        .Ok(folder) => .Some(folder),
+        .Err(reason) => { std.sys.Stdio.eprintln("Qwen 4 runs on llama.cpp: ${reason.message}"); .None },
+    }
+}
+
+fn find_or_build_pack(config: Settings) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let pack = wanted_pack(config)?
+    if config.env.get("MODEL_GENERATED_PATH") is .Some(leased) {
+        if !is_complete(leased, pack.source) { fail kit.failed("the leased Basalt pack at $leased is incomplete") }
+        return leased
+    }
+    if is_there(config, pack) { return pack.place() }
+    if config.env.get("LOCAL_MODELS_READ_ONLY") == .Some("1") {
+        fail kit.failed("Basalt's pack is not prepared; run qwen-prompt once on the host")
+    }
+    let folder = folder_of(pack.local)
+    std.sys.Fs.make_dir_all(folder) catch { e => fail cannot("create", e) }
+    let lock = std.sys.Fs.open("${pack.local}.lock", .ReadWriteCreate) catch { e => fail cannot("open", e) }
+    let built = try {
+        std.sys.Fs.lock(lock, .Exclusive) catch { e => fail cannot("lock", e) }
+        if !is_there(config, pack) { build(config, pack, folder)? }
+    }
+    std.sys.Fs.close_quiet(move lock)
+    built?
+    pack.place()
+}
+
+priv fn build(config: Settings, pack: Pack, folder: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if pack.shared is .Some(shared) {
+        if is_complete(pack.local, pack.source) { return publish(config, pack, pack.local, shared)? }
+        if run_to_stderr(config, publishing(config, ["--dry-run", shared.clone()]))? != 0 {
+            fail kit.failed("the media disk isn't available for Basalt's pack")
+        }
+    }
+    let prefix = ".$CHECKPOINT."
+    for entry in std.sys.Fs.list(folder) ?? [] {
+        if entry.name.starts_with(prefix) { std.sys.Fs.remove_tree("$folder/${entry.name}") ?? () }
+    }
+    let staging = "$folder/$prefix${random_hex(8)?}"
+    std.sys.Fs.create_dir_mode(staging, 0o700) catch { e => fail cannot("create", e) }
+    let done = try convert_and_install(config, pack, staging)
+    std.sys.Fs.remove_tree(staging) ?? ()
+    done?
+}
+
+priv fn convert_and_install(config: Settings, pack: Pack, staging: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let made = "$staging/pack"
+    std.sys.Stdio.eprintln("Preparing Basalt's pack for $CHECKPOINT (once, about 45 GB) ...")
+    std.sys.Fs.make_dir_all(made) catch { e => fail cannot("create", e) }
+    let code = run_to_stderr(config, conversion(config, "$made/$PACK_FILE")?)?
+    if code != 0 { fail kit.failed("basalt-convert exited with code $code") }
+    std.sys.Fs.write("$made/$SOURCE_FILE", std.bytes.of_str(pack.source)) catch { e => fail cannot("write", e) }
+    if !is_complete(made, pack.source) { fail kit.failed("Basalt's pack for $CHECKPOINT is incomplete") }
+    if pack.shared is .Some(shared) { return publish(config, pack, made, shared)? }
+    try {
+        if std.sys.Fs.exists(pack.local)? { std.sys.Fs.rename(pack.local, "$staging/old")? }
+        std.sys.Fs.rename(made, pack.local)?
+    } catch {
+        e => fail cannot("install Basalt's pack at", e),
+    }
+}
+
+priv fn conversion(config: Settings, out: str) -> Vec<str> needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    if !has_tiers(config)? {
+        let checkpoint = folder_of(resolve_model(config, CHECKPOINT, "config.json")?)
+        return ["basalt-convert", "--checkpoint", checkpoint, "--out", out.clone(), "--workers", "4"]
+    }
+    let script = "exec basalt-convert --checkpoint \"$$MODEL_LOAD_ROOT/$$1\" --out \"$$2\" --workers 4"
+    ["local-models", "run", "--root", config.models.clone(), CHECKPOINT, "--", "sh", "-c", script, "sh", CHECKPOINT, out.clone()]
+}
+
+priv fn publishing(config: Settings, args: [str]) -> Vec<str> {
+    let words: Vec<str> = ["local-models", "publish-pack", "--root", config.models.clone()]
+    for arg in args { words.push(arg.clone()) }
+    words
+}
+
+priv fn publish(config: Settings, pack: Pack, from: str, shared: str) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let code = run_to_stderr(config, publishing(config, [from.clone(), shared.clone()]))?
+    if code != 0 && !is_there(config, pack) { fail kit.failed("publishing Basalt's pack failed with code $code") }
+}
+
+fn random_hex(bytes: u64) -> str needs { std.sys.Random } fails { kit.Failed } {
+    let out = std.bytes.Bytes.new()
+    let drawn = std.sys.Random.bytes(bytes) catch { _ => fail kit.failed("the system has no random numbers") }
+    for byte in drawn { out.push_hex(byte.to_u64(), 2, .Lower) }
+    out.into_str_lossy()
+}

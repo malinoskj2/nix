@@ -1,0 +1,150 @@
+namespace memory
+
+const TOOL: str = "agent-memory"
+const WAIT: u8 = 3
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Watches the PC's memory and closes one agents' job when it really runs out. One service does the watching, and every other command asks it.\n\nA heavy job is a session of processes in a worker's sandbox, such as a game, a test run or a Nix build, that holds at least 2 GB. Agents, Orca and everything outside the agents' sandboxes are never closed.",
+    after_help: "Environment:\n  AGENT_MEMORY_SOCKET  The service's socket, when it isn't in $$XDG_RUNTIME_DIR/agent-memory\n\nExit codes:\n  0 success, 1 failure or the service isn't running, 2 refused command line, 3 'ready' says wait\n\nExamples:\n  agent-memory status\n  agent-memory events --since 2h --json\n  agent-memory limit 5\n  agent-memory ready cargo --timeout 600 && cargo build\n  agent-memory keep -- python train.py",
+)
+pub enum Args {
+    @cli.Command(help: "Show free memory, how many jobs may run and each heavy job")
+    Status {
+        @cli.Command(help: "Print the state as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Show what was closed, when and why, and when there was room again")
+    Events {
+        @cli.Command(value_name: "WHEN", default: "24h", help: "Show events since a time (2027-01-01T08:00:00Z) or for the last 30m, 24h or 7d")
+        since: str
+        @cli.Command(value_name: "COUNT", default: "50", help: "Show at most this many, the newest, up to 200")
+        limit: u64
+        @cli.Command(help: "Print the events as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Show how many heavy jobs may run, or set it on the host. The number counts after memory ran out or was set by hand, until memory has been free for longer")
+    Limit {
+        @cli.Command(positional: true, value_name: "JOBS", help: "The new number, from 1 to 64")
+        jobs: Option<u64>
+        @cli.Command(help: "Print the number as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Ask whether a heavy job may start now. Exit 0 says start, 3 says wait")
+    Ready {
+        @cli.Command(positional: true, value_name: "KIND", default: "", help: "What will start, such as game, cargo or nix. Two of a kind don't start within 30 seconds")
+        kind: str
+        @cli.Command(value_name: "SECONDS", default: "0", help: "Wait up to this long for a yes")
+        timeout: u64
+        @cli.Command(help: "Print the answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Run a command as a job that is costly to lose, so it is closed last")
+    Keep {
+        @cli.Command(positional: true, trailing_var_arg: true, allow_hyphen_values: true, value_name: "COMMAND", help: "The command and its arguments, after --")
+        command: Vec<str>
+    }
+    @cli.Command(help: "Run the service. Without --close it only records what it would close")
+    Watch {
+        @cli.Command(help: "Close jobs when memory runs out")
+        close: bool
+        @cli.Command(value_name: "JOBS", default: "16", help: "From this number on, the number of jobs stops counting again after memory ran out, from 1 to 64")
+        jobs: u64
+        @cli.Command(value_name: "NAME", default: "", help: "Orca automation to start after a job was closed and when there is room again")
+        automation: str
+        @cli.Command(value_name: "DIR", help: "Folder for the events and the number of jobs [default: $$XDG_STATE_HOME/agent-memory]")
+        state: Option<str>
+    }
+    @cli.Command(help: "Start an Orca automation by name, as the service does")
+    Wake {
+        @cli.Command(positional: true, value_name: "NAME", help: "The automation's full name")
+        automation: str
+    }
+    @cli.Command(help: "Run recorded memory readings through the rules and print what they would do")
+    Replay {
+        @cli.Command(positional: true, value_name: "FILE", help: "One JSON reading per line: at (milliseconds), places (name, free, stalled) and jobs")
+        file: str
+        @cli.Command(value_name: "JOBS", default: "16", help: "From this number on, the number of jobs stops counting again after memory ran out, from 1 to 64")
+        jobs: u64
+        @cli.Command(help: "Print the findings as JSON")
+        json: bool
+    }
+}
+
+pub fn main() -> u8
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+{
+    provide { MemoryLock, std.sys.ProcSys } { kit.run<Args>(TOOL) { args => try run(args) } }
+}
+
+fn run(args: Args)
+    needs { MemoryLock, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.ProcSys, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    match args {
+        .Status { json } => {
+            let .Some(status) = ask(Ask { what: "status" })?.status else { fail missing() }
+            if json { kit.print_json(status)? } else { kit.print(status.as_text())? }
+        },
+        .Events { since, limit, json } => show_events(since, limit, json)?,
+        .Limit { jobs, json } => show_limit(jobs, json)?,
+        .Ready { kind, timeout, json } => {
+            let turn = wait_for_turn(kind, timeout)?
+            if !turn.start { fail kit.Failed { kind: "wait", message: "wait: ${turn.reason}", code: WAIT } }
+            if json { kit.print_json(turn)? } else { kit.print("a heavy job may start\n")? }
+        },
+        .Keep { command } => keep(command)?,
+        .Watch { close, jobs, automation, state } => watch(Settings {
+            closing: close
+            automation: automation.clone()
+            folder: state_folder(state)?
+            full: job_count("--jobs", jobs)?
+            limits: Limits {}
+        }, socket_path()?)?,
+        .Wake { automation } => wake(automation)?,
+        .Replay { file, jobs, json } => {
+            let found = replay(file, job_count("--jobs", jobs)?)?
+            if json { kit.print_json(found)? } else { kit.print(found.as_text())? }
+        },
+    }
+}
+
+priv fn job_count(name: str, jobs: u64) -> u64 fails { kit.Failed } {
+    if jobs < 1 || jobs > MOST_JOBS { fail kit.usage("$name must be from 1 to $MOST_JOBS") }
+    jobs
+}
+
+priv fn state_folder(given: Option<str>) -> str needs { std.sys.Env } fails { kit.Failed } {
+    if given is .Some(folder) { return folder.clone() }
+    if std.sys.Env.var_non_empty("XDG_STATE_HOME") is .Some(state) { return "$state/agent-memory" }
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else {
+        fail kit.usage("give --state, since neither XDG_STATE_HOME nor HOME is set")
+    }
+    "$home/.local/state/agent-memory"
+}
+
+priv fn show_events(since: str, limit: u64, json: bool)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let .Some(from) = moment(since, std.sys.Clock.wall()) else {
+        fail kit.usage("--since takes a time such as 2027-01-01T08:00:00Z, or how long ago, such as 30m, 24h or 7d")
+    }
+    if limit < 1 || limit > MOST_EVENTS { fail kit.usage("--limit must be from 1 to $MOST_EVENTS") }
+    let .Some(events) = ask(Ask { what: "events", since: from.ns, most: limit })?.events else { fail missing() }
+    if json {
+        kit.print_json(events)?
+        return
+    }
+    if events.is_empty() { kit.print("nothing happened\n")? }
+    for event in events { kit.print("${event.at}  ${event.kind}  ${event.message}\n")? }
+}
+
+priv fn show_limit(jobs: Option<u64>, json: bool)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let wanted = if jobs is .Some(count) { job_count("JOBS", count)? } else { 0 }
+    let .Some(limit) = ask(Ask { what: "limit", jobs: wanted })?.limit else { fail missing() }
+    if json { kit.print_json(limit)? } else { kit.print(limit.as_text())? }
+}

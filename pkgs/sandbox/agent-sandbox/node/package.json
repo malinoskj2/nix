@@ -8,13 +8,10 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "1.32.2",
-    "tar-stream": "3.3.0",
-    "toml-eslint-parser": "1.0.3",
-    "yauzl": "3.4.0"
+    "tar-stream": "3.3.0"
   },
   "devDependencies": {
     "@types/node": "24.19.4",
-    "@types/yauzl": "3.4.0",
     "typescript": "5.9.3"
   }
 }

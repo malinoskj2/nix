@@ -1,0 +1,26 @@
+namespace sandbox
+
+const POLL_MS: i64 = 100
+
+/// Waits up to `seconds` until no launcher runs, and keeps new ones waiting until the lock is
+/// released. Every launcher holds the lock shared for as long as it lives.
+pub fn block_launches(places: Places, seconds: u64) -> Option<std.sys.Fs.Lock>
+    needs { std.sys.Clock, std.sys.Fs }
+    fails { kit.Failed }
+{
+    let tries = seconds * 1000 / POLL_MS.to_u64()
+    for _ in 0..tries {
+        if try_launches(places, .Exclusive)? is .Some(lock) { return .Some(move lock) }
+        std.sys.Clock.sleep(std.time.Duration { ns: POLL_MS * 1_000_000 })
+    }
+    try_launches(places, .Exclusive)?
+}
+
+pub fn try_launches(places: Places, kind: std.sys.Fs.Lock.Kind) -> Option<std.sys.Fs.Lock>
+    needs { std.sys.Fs }
+    fails { kit.Failed }
+{
+    std.sys.Fs.try_lock_path("${places.runtime}/agent-sandbox-launches", kind) catch {
+        std.sys.IoError { kind: why, path } => fail kit.failed("cannot lock $path: ${why.message()}"),
+    }
+}

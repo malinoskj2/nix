@@ -1,0 +1,7 @@
+Package {
+    name: "target-sweep"
+    entry: "sweep.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    ffi: Ffi {}
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+}

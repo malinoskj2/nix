@@ -1,0 +1,190 @@
+namespace ghbot
+
+/// The longest a field of an item may be for the broker, in characters.
+const MAX_FIELD: u64 = 16_384
+
+/// Why an item couldn't be read or synced.
+@derive(Eq, Show)
+enum Unsynced {
+    /// The Orca command itself is missing, so no other item can be read either.
+    NoOrca { message: str }
+    /// Orca isn't running, and stayed away for a second try.
+    Offline { message: str }
+    Other { message: str }
+}
+
+fn Unsynced.reason(trouble: Unsynced) -> str {
+    match trouble {
+        .NoOrca { message } => message.clone(),
+        .Offline { message } => message.clone(),
+        .Other { message } => message.clone(),
+    }
+}
+
+priv fn orca(args: Vec<str>, seconds: u64) -> std.json.Value
+    needs { std.sys.Env, std.sys.Process }
+    fails { Unsynced }
+{
+    let program = broker.setting("ORCA_CLI_COMMAND") ?? "orca"
+    let what = "$program ${std.text.join(args, " ")}"
+    let argv: Vec<str> = [program.clone()]
+    for arg in args { argv.push(arg.clone()) }
+    let command = std.sys.argv_command(argv)
+    command.stdout = .Capture
+    command.stderr = .Capture
+    std.sys.timeout(mut command, seconds * 1_000_000_000)
+    let output = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { kind: .TimedOut, .. } => fail .Other { message: "$what did not finish within $seconds s" },
+        std.sys.IoError { kind, .. } => fail .NoOrca { message: "can't run $program: ${kind.message()}" },
+    }
+    answer_of(output, what)?
+}
+
+/// The `result` in what Orca printed.
+fn answer_of(output: std.sys.Output, what: str) -> std.json.Value fails { Unsynced } {
+    let code = match output.status { .Code(code) => "exit $code", .Signal(number) => "signal $number", .Unknown => "ended abnormally" }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(output.stdout)
+    let .Some(reply) = parsed else {
+        fail .Other { message: "$what printed no JSON ($code): ${output.stderr.trim()[0..std.num.min(output.stderr.trim().len(), 300)]}" }
+    }
+    if broker.is_true(reply, "ok") { return broker.value_at(reply, "result") }
+    let error = broker.value_at(reply, "error")
+    let said = text_of(error, "message")
+    let message = "$what: ${if said.is_empty() { code } else { said }}"
+    if broker.text_at(error, "code") == .Some("runtime_unavailable") { fail .Offline { message } }
+    fail .Other { message }
+}
+
+/// What the broker needs to know of Orca's item `number`: only the fields its issue shows.
+priv fn read_item(number: str, seconds: u64) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { Unsynced }
+{
+    let args: Vec<str> = ["bot", "item", "show", number.clone(), "--json"]
+    let answer = match try orca(args, seconds) {
+        .Ok(found) => found,
+        .Err(.Offline { message }) => {
+            std.sys.Stdio.eprintln("$TOOL: $message, retrying the read once")
+            std.sys.Clock.sleep(std.time.seconds(2))
+            orca(args, seconds)?
+        },
+        .Err(trouble) => fail trouble.clone(),
+    }
+    let snapshot = snapshot_of(broker.value_at(answer, "item"))?
+    let answered = plain(snapshot, "number")
+    if answered != number { fail .Other { message: "Orca answered with item $answered, not $number" } }
+    snapshot
+}
+
+fn snapshot_of(item: std.json.Value) -> std.json.Value fails { Unsynced } {
+    let number = broker.number_at(item, "number") ?? 0.0
+    let given = text_of(item, "status")
+    let status = if given == "working" { "in_progress" } else { given }
+    let is_known = status is "planned" | "in_progress" | "waiting" | "needs_you" | "done" | "canceled"
+    if number < 1.0 || number > 9_007_199_254_740_991.0 || number.to_u64().to_f64() != number || !is_known {
+        fail .Other { message: "Orca's item has no number or a status this ghbot doesn't know" }
+    }
+    let snapshot = std.json.object()
+    snapshot.push("number", std.json.Value.from_u64(number.to_u64()))
+    snapshot.push("title", broker.text(clipped(text_of(item, "title"))))
+    snapshot.push("description", broker.text(clipped(text_of(item, "description"))))
+    snapshot.push("doneMeans", broker.text(clipped(text_of(item, "doneMeans"))))
+    snapshot.push("status", broker.text(status))
+    snapshot.finish()
+}
+
+priv fn clipped(text: str) -> str {
+    if text.len() <= MAX_FIELD { return text.clone() }
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let left = MAX_FIELD
+    for c in text.chars() {
+        if left == 0 { break }
+        out.push_scalar(c)
+        left -= 1
+    }
+    out.into_str_lossy()
+}
+
+/// The digest the broker keeps of the snapshot it last synced: the SHA-256 of its JSON, with the
+/// keys in the order `snapshot_of` gives them.
+fn digest(snapshot: std.json.Value) -> str {
+    let hash = std.crypto.Sha256.new()
+    hash.update(snapshot.encode())
+    let out = std.bytes.Bytes.with_capacity(64)
+    for b in hash.finish() { out.push_hex(b.to_u64(), 2, .Lower) }
+    out.into_str_lossy()
+}
+
+fn sync_item(repo: str, item: str) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { Unsynced }
+{
+    let asked = about("issue-sync", repo)
+    asked.push("item", broker.text(item))
+    asked.push("snapshot", read_item(item, 60)?)
+    ask(asked.finish(), .Writes) catch { failure => fail .Other { message: failure.message.clone() } }
+}
+
+priv fn links(seconds: u64) -> Vec<std.json.Value>
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    broker.items_at(ask_within(request("issue-links").finish(), .Reads, seconds)?, "links")
+}
+
+/// Reports one item's trouble, and answers how many of the `remaining` ones it rules out too.
+priv fn report_link(link: std.json.Value, trouble: Unsynced, remaining: u64) -> u64 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$TOOL: ${text_of(link, "repo")} item ${text_of(link, "item")}: ${trouble.reason()}")
+    if trouble is .Other { return 0 }
+    if remaining > 0 { std.sys.Stdio.eprintln("$TOOL: Orca unavailable, skipping $remaining remaining items") }
+    remaining
+}
+
+fn sync_all() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let linked = links(PATIENCE)?
+    let has_failed = false
+    for i in 0..linked.len() {
+        let link = linked[i]
+        match try sync_item(text_of(link, "repo"), text_of(link, "item")) {
+            .Ok(reply) => kit.print("${text_of(link, "repo")} item ${text_of(link, "item")}: #${plain(reply, "number")} writes ${plain(reply, "writes")}\n")?,
+            .Err(trouble) => {
+                has_failed = true
+                if report_link(link, trouble, linked.len() - i - 1) > 0 { break }
+            },
+        }
+    }
+    if has_failed { 1 } else { 0 }
+}
+
+/// Counts the linked items that differ from what their issue shows. One that can't be read counts
+/// as work too, so that the run it starts reports it.
+fn count_changed() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let deadline = Deadline.start()
+    let linked = links(deadline.seconds_left())?
+    let changed: u64 = 0
+    let unread: u64 = 0
+    for i in 0..linked.len() {
+        let link = linked[i]
+        if deadline.has_passed() {
+            unread += linked.len() - i
+            std.sys.Stdio.eprintln("$TOOL: out of time, skipping ${linked.len() - i} remaining items")
+            break
+        }
+        match try read_item(text_of(link, "item"), std.num.min(deadline.seconds_left(), 60)) {
+            .Ok(snapshot) => if digest(snapshot) != text_of(link, "digest") { changed += 1 },
+            .Err(trouble) => {
+                let skipped = report_link(link, trouble, linked.len() - i - 1)
+                unread += 1 + skipped
+                if skipped > 0 { break }
+            },
+        }
+    }
+    kit.print("$changed of ${linked.len()} linked items changed${if unread > 0 { ", $unread unreadable" } else { "" }}\n")?
+    if changed > 0 || unread > 0 { 0 } else { 1 }
+}

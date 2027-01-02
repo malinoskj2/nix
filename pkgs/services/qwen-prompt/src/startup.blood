@@ -1,0 +1,103 @@
+namespace qwen
+
+priv const STARTUP_MS: u64 = 30_000
+
+/// The agent OpenCode starts with, once its own server says that `model` can be used.
+fn startup_agent(config: Settings, program: str, env: std.sys.EnvMap, model: str) -> str
+    needs { std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.ProcSys, std.sys.Process, std.sys.Random }
+    fails { kit.Failed }
+{
+    let content = env.get("OPENCODE_CONFIG_CONTENT") ?? ""
+    let members = if content.trim() == "" { Members {} } else { Members.parse(content)? }
+    members.set("warming", "false")
+    let password = random_hex(24)?
+    let served = with_variable(env, "OPENCODE_CONFIG_CONTENT", members.text())?
+    served = with_variable(served, "OPENCODE_SERVER_USERNAME", "opencode")?
+    served = with_variable(served, "OPENCODE_SERVER_PASSWORD", password)?
+    let server = Work.start(guarded_child(config, [program.clone(), "serve", "--hostname", "127.0.0.1", "--port", "0"]), served, .{
+        stdin: .Null, stdout: .Capture, stderr: .Null, own_group: true, reset_sigpipe: true, detached: true,
+    })?
+    let basic = std.enc.base64_str(std.bytes.of_str("opencode:$password").view_of(), .Standard)
+    let chosen = try await_choice(mut server, config, "Basic $basic", model)
+    server.stop(1, true)
+    Work.close(move server)
+    let choice: Option<Choice> = match chosen { .Ok(answer) => answer.clone(), .Err(_) => .None }
+    if choice is .Some(found) && found.has_model { return found.agent.clone() }
+    let reason = if choice.is_some() { "is no longer available" } else { "could not be verified" }
+    fail kit.failed("Selected OpenCode model $model $reason. Reselect an available model in Orca.")
+}
+
+priv struct Choice { agent: str, has_model: bool }
+
+priv fn await_choice(mut server: Work, config: Settings, authorization: str, model: str) -> Option<Choice>
+    needs { std.sys.Clock, std.sys.Fs, std.sys.FsSys, std.sys.Process }
+    fails { kit.Failed }
+{
+    let timer = std.time.Timer.start()
+    let output = std.bytes.Bytes.new()
+    let tools = with_variable(config.env, "PATH", tools_path(config.env))?
+    let folder = std.sys.cwd() catch { e => fail cannot("find the current folder", e) }
+    let address = ""
+    while timer.elapsed_ms() < STARTUP_MS {
+        if address == "" {
+            if !server.read(mut output, 100_000_000)? { return .None }
+            address = address_in(std.text.from_utf8_lossy(output.view_of()))
+            continue
+        }
+        let rows = Rows { address: address.clone(), authorization: authorization.clone(), folder: folder.clone(), tools: tools.clone() }
+        if rows.choice(model)? is .Some(choice) { return .Some(choice) }
+        if server.ended() { return .None }
+        std.time.sleep(std.time.millis(100))
+    }
+    .None
+}
+
+/// PATH with this package's own programs first.
+fn tools_path(env: std.sys.EnvMap) -> str {
+    let parts: Vec<str> = []
+    for name in ["QWEN_LOCAL_TOOLS", "PATH"] { if env.get(name) is .Some(path) && path != "" { parts.push(path) } }
+    std.text.join(parts, ":")
+}
+
+fn address_in(output: str) -> str {
+    for line in output.split("\n") {
+        if (try std.text.strip_prefix(line.trim_end(), "server listening on ")) is .Ok(address) {
+            let port = std.text.strip_prefix(address, "http://127.0.0.1:") ?? ""
+            let number: Option<u64> = try std.num.parse_u64(port)
+            if number.is_some() && output.contains("$line\n") { return address }
+        }
+    }
+    ""
+}
+
+/// The lists that OpenCode's server answers for the current folder.
+priv struct Rows { address: str, authorization: str, folder: str, tools: std.sys.EnvMap }
+
+priv fn Rows.choice(rows: Rows, model: str) -> Option<Choice> needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    // A cold server can list `build` before the plugins apply the configured default.
+    if rows.get("plugin")?.is_empty() { return .None }
+    let agents = rows.get("agent")?
+    if agents.is_empty() { return .None }
+    // The API puts the effective default first. `debug agents` sorts its output by ID.
+    let .Some(agent) = field(agents[0], "id").as_str() else { return .None }
+    if field(agents[0], "mode").as_str() == .Some("subagent") || field(agents[0], "hidden").as_bool() == .Some(true) { return .None }
+    let has_model = false
+    for row in rows.get("model")? {
+        if field(row, "providerID").as_str() is .Some(provider) && field(row, "id").as_str() is .Some(id) && "$provider/$id" == model { has_model = true }
+    }
+    .Some(Choice { agent, has_model })
+}
+
+priv fn Rows.get(rows: Rows, list: str) -> Vec<std.json.Value> needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let folder = ""
+    std.url.encode_component(mut folder, rows.folder)
+    let ask = Ask { url: "${rows.address}/api/$list?location%5Bdirectory%5D=$folder", authorization: rows.authorization.clone(), timeout_ms: 30_000 }
+    let reply = send(ask, rows.tools) { => .Ok(()) }?
+    if !reply.is_ok() { return [] }
+    let answer = std.json.Value.parse(reply.body) catch { _ => fail kit.failed("OpenCode's server sent something that isn't JSON") }
+    let found: Vec<std.json.Value> = []
+    if field(field(answer, "location"), "directory").as_str() == .Some(rows.folder.clone()) && field(answer, "data") is .List { items } {
+        for i in 0..items.len() { found.push(items[i].clone()) }
+    }
+    found
+}

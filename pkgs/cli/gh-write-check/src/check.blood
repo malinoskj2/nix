@@ -1,0 +1,132 @@
+namespace ghcheck
+
+const MAX_BODY_BYTES: u64 = 67_108_864
+const COMMIT_MUTATION: str = "createCommitOnBranch"
+const WRITE_PATHS: [str; 7] = ["/git/blobs", "/git/trees", "/git/commits", "/git/tags", "/git/refs", "/contents/", "/merge-upstream"]
+
+/// What a gh command line would write without git, or nothing.
+fn write_in(words: [str]) -> Option<str> needs { std.sys.Fs } {
+    let (command, rest) = split_command(words)
+    match command {
+        "repo" => if syncs(rest) { .Some("repo sync") } else { .None },
+        "api" => api_write(read_api(rest)),
+        _ => .None,
+    }
+}
+
+/// gh takes flags before the command too, each with the word after it unless it is joined by `=`.
+priv fn split_command(words: [str]) -> (str, Vec<str>) {
+    let rest: Vec<str> = []
+    let command = ""
+    let value_next = false
+    for word in words {
+        if !command.is_empty() || value_next {
+            rest.push(word.clone())
+            value_next = false
+        } else if word.starts_with("-") {
+            rest.push(word.clone())
+            value_next = takes_word(word)
+        } else {
+            command = word.clone()
+        }
+    }
+    (command, rest)
+}
+
+priv fn takes_word(flag: str) -> bool {
+    if flag == "--" || flag == "--help" || flag == "--version" || flag == "-h" { return false }
+    if flag.starts_with("--") { !flag.contains("=") } else { flag.len() == 2 }
+}
+
+priv fn syncs(rest: [str]) -> bool {
+    for word in rest {
+        if word == "sync" { return true }
+        if !word.starts_with("-") { return false }
+    }
+    false
+}
+
+@derive(Eq, Show)
+pub struct Call { method: str = "", endpoint: str = "", input: Option<str> = .None, fields: Vec<str> = [] }
+
+/// The parts of a `gh api` command line that decide whether it writes.
+fn read_api(rest: [str]) -> Call {
+    let call = Call {}
+    let pending: Option<str> = .None
+    for word in rest {
+        if pending is .Some(flag) {
+            call.take(flag, word)
+            pending = .None
+        } else if word.starts_with("--") {
+            let joined: Option<u64> = try word.find("=")
+            let flag = if joined is .Some(at) { word[0..at].clone() } else { word.clone() }
+            if !takes_value(flag) { continue }
+            if joined is .Some(at) { call.take(flag, word[at + 1..word.len()].clone()) } else { pending = .Some(flag) }
+        } else if word.starts_with("-") && word.len() > 1 {
+            pending = call.take_short(word)
+        } else if call.endpoint.is_empty() {
+            call.endpoint = word.clone()
+        }
+    }
+    call
+}
+
+/// Reads a cluster such as `-iXPOST`, and answers the flag whose value is the next word.
+priv fn Call.take_short(mut call: Call, word: str) -> Option<str> {
+    for at in 1..word.len() {
+        if word.byte(at) >= 128 { return .None }
+        let flag = "-${word[at..at + 1]}"
+        if !takes_value(flag) { continue }
+        let value = word[at + 1..word.len()].clone()
+        if value.is_empty() { return .Some(flag) }
+        call.take(flag, std.text.strip_prefix(value, "=") ?? value)
+        return .None
+    }
+    .None
+}
+
+priv fn takes_value(flag: str) -> bool {
+    for known in [
+        "-X", "--method", "-f", "--raw-field", "-F", "--field", "--input", "-H", "--header", "-q", "--jq", "-t", "--template",
+        "--hostname", "--cache", "-p", "--preview",
+    ] { if flag == known { return true } }
+    false
+}
+
+priv fn Call.take(mut call: Call, flag: str, value: str) {
+    match flag {
+        "-X" | "--method" => { call.method = value.upper() },
+        "-f" | "--raw-field" | "-F" | "--field" => call.fields.push(value.clone()),
+        "--input" => { call.input = .Some(value.clone()) },
+        _ => {},
+    }
+}
+
+priv fn api_write(call: Call) -> Option<str> needs { std.sys.Fs } {
+    let path = "/${std.text.strip_prefix(call.endpoint, "/") ?? call.endpoint}"
+    if path.split("?")[0].ends_with("/graphql") {
+        if call.input is .Some(file) && commit_mutation_in(file) is .Some(found) { return .Some(found) }
+        for field in call.fields {
+            if field.contains(COMMIT_MUTATION) { return .Some("api graphql $COMMIT_MUTATION") }
+            if (try field.find("=@")) is .Ok(at) && commit_mutation_in(field[at + 2..field.len()]) is .Some(found) {
+                return .Some(found)
+            }
+        }
+    }
+    let sends = call.input.is_some() || !call.fields.is_empty()
+    let method = if !call.method.is_empty() { call.method.clone() } else if sends { "POST" } else { "GET" }
+    if method == "GET" || method == "HEAD" { return .None }
+    for written in WRITE_PATHS { if path.contains(written) { return .Some("api $method ${call.endpoint}") } }
+    .None
+}
+
+/// Reading a pipe would leave gh nothing to send, so only a regular file can be checked. gh itself
+/// reports a file that isn't there.
+priv fn commit_mutation_in(file: str) -> Option<str> needs { std.sys.Fs } {
+    if file == "-" { return .Some("api graphql with a query on stdin (it cannot be checked)") }
+    if !(std.sys.Fs.exists(file) ?? true) { return .None }
+    match try std.sys.Fs.read_regular_bounded(file, MAX_BODY_BYTES) {
+        .Ok(body) => if body.into_str_lossy().contains(COMMIT_MUTATION) { .Some("api graphql $COMMIT_MUTATION") } else { .None },
+        .Err(_) => .Some("api graphql with a query in $file (it cannot be checked)"),
+    }
+}

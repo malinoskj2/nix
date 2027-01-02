@@ -1,0 +1,164 @@
+namespace council
+
+const AGENT: str = "council-member-7c41e9"
+const MARKER: str = "# Written by the council command, which rewrites this file; rename it to keep your own agent."
+const AGENT_FILE: str = "---
+$MARKER
+name: $AGENT
+description: Read-only member of the council skill's review panel.
+tools: [read_file]
+subagent: false
+hidden: true
+---
+# $AGENT
+
+You review code and answer design questions read-only, from the repository and the context you are given.
+"
+
+const SIGN_IN_PROMPT: str = "Authentication required. Please visit the URL to log in:"
+const NOT_SIGNED_IN: str = "failed: agy is not signed in; run `agy` on the host and sign in (a sandbox copies the login when it starts)"
+
+/// The longest prompt that goes on agy's command line.
+const MAX_INLINE: u64 = 100_000
+
+/// The time agy gets less than its member, to print what it has.
+const MARGIN_S: u64 = 15
+
+fn gemini_command(request: Request) -> Vec<str> {
+    let text = if request.prompt.len > MAX_INLINE {
+        "Read the file ${request.prompt_file} and follow the instructions in it exactly."
+    } else {
+        request.prompt.clone()
+    }
+    let print_s = if request.timeout_s > MARGIN_S { request.timeout_s - MARGIN_S } else { 1 }
+    [
+        "agy", "--agent", AGENT, "--model", "gemini-4-neon-high", "--output-format", "stream-json", "--print-timeout",
+        "${print_s}s", "-p=$text",
+    ]
+}
+
+/// Installs the agent whose only tool reads files, and refuses to replace one that isn't ours. The
+/// file appears whole, so a council that starts at the same time never reads half of it.
+fn install_agent(home: str) needs { std.sys.Fs, std.sys.Random } fails { kit.Failed } {
+    let folder = "$home/.gemini/config/agents"
+    let path = "$folder/$AGENT.md"
+    let part = "$folder/.$AGENT.${random_part()?}"
+    let clash = try {
+        std.sys.Fs.make_dir_all(folder)?
+        write_private(part, AGENT_FILE)?
+        let clash = try publish(part, path)
+        std.sys.Fs.remove(part) ?? ()
+        clash?
+    } catch {
+        kit.Failed { message, .. } => fail kit.failed(message),
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot install $path: ${kind.message()}"),
+    }
+    if clash { fail kit.failed("$path exists and wasn't written by council; move it aside and rerun") }
+}
+
+/// Says whether a file of someone else stands at `path`.
+priv fn publish(part: str, path: str) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    match try std.sys.Fs.link_os(std.path.OsPath.from_str(part), std.path.OsPath.from_str(path)) {
+        .Ok(_) => return false,
+        .Err(std.sys.IoError { kind: .Exists, .. }) => {},
+        .Err(error) => fail error,
+    }
+    let current = text_if_any(path) ?? ""
+    if current == AGENT_FILE { return false }
+    if current != "" && !current.split("\n").contains(MARKER) { return true }
+    std.sys.Fs.rename(part, path)?
+    false
+}
+
+fn awaits_sign_in(log: str, stream: str) -> bool needs { std.sys.Fs } {
+    (text_if_any(stream) ?? "") == "" && (text_if_any(log) ?? "").split("\n").contains(SIGN_IN_PROMPT)
+}
+
+/// What agy's events say so far.
+pub struct Progress {
+    pub answer: Option<std.json.Value> = .None
+    pub error: Option<str> = .None
+    pub steps: Vec<Step> = []
+    pub paths: Vec<str> = []
+}
+
+pub struct Step { pub key: str, pub text: str }
+
+pub fn progress_in(events: str) -> Progress {
+    let progress = Progress {}
+    for line in events.split("\n") {
+        let .Ok(event) = try std.json.Value.parse(line) else { continue }
+        if text_at(event, "event") == "result" { note_result(mut progress, field(event, "result")); continue }
+        let update = field(event, "step_update")
+        match text_at(update, "step_type") {
+            "agent_response" => note_text(mut progress, field(update, "step_index").encode(), text_at(update, "text_delta")),
+            "tool" => if text_at(update, "state") == "DONE" {
+                let path = text_at(field(field(update, "tool_info"), "parameters"), "Path")
+                if path != "" && !progress.paths.contains(path) { progress.paths.push(path) }
+            },
+            _ => {},
+        }
+    }
+    progress
+}
+
+priv fn note_result(mut progress: Progress, result: std.json.Value) {
+    let status = text_at(result, "status")
+    if status == "SUCCESS" {
+        let response = result.get("response") ?? .Str { value: "" }
+        progress.answer = if response.is_null() { .None } else { .Some(response.clone()) }
+        return
+    }
+    let error = field(result, "error")
+    progress.error = .Some(
+        if error.as_str() is .Some(text) && text != "" { text.clone() }
+        else if error.as_str().is_none() && !error.is_null() { error.encode() }
+        else if status != "" { status }
+        else { "unknown error" }
+    )
+}
+
+priv fn note_text(mut progress: Progress, key: str, text: str) {
+    if text == "" { return }
+    for i in 0..progress.steps.len() {
+        if progress.steps[i].key == key { progress.steps[i].text.push(text); return }
+    }
+    progress.steps.push(Step { key: key.clone(), text: text.clone() })
+}
+
+priv fn field(value: std.json.Value, name: str) -> std.json.Value { (value.get(name) ?? .Null).clone() }
+
+priv fn text_at(value: std.json.Value, name: str) -> str { field(value, name).as_str() ?? "" }
+
+pub fn partial_answer(progress: Progress) -> Option<str> {
+    let bodies = [step.text.trim().clone() for step in progress.steps if step.text.trim() != ""]
+    if bodies.is_empty() && progress.paths.is_empty() { return .None }
+    let note = "> Partial answer: Gemini stopped before finishing."
+    if !progress.paths.is_empty() {
+        let paths = std.text.join(["`$path`" for path in progress.paths], ", ")
+        note.push(" It had read ${progress.paths.len()} path(s): $paths.")
+    }
+    let text = if bodies.is_empty() { "(no answer text yet)" } else { std.text.join(bodies, "\n\n") }
+    .Some("$note\n\n$text\n")
+}
+
+/// Saves the answer in agy's events, whole or partial, and answers the member's status.
+priv fn settle_gemini(status: str, stream: str, answer: str, timeout_s: u64) -> str needs { std.sys.Fs } {
+    let .Some(events) = text_if_any(stream) else { return status.clone() }
+    let progress = progress_in(events)
+    if progress.answer is .Some(response) {
+        let .Some(text) = response.as_str() else { return "failed: agy's answer isn't text" }
+        return saved(answer, text, status)
+    }
+    let error = progress.error ?? "no result"
+    let failure = if error.starts_with("print timeout") { timed_out(timeout_s) }
+        else if status == "ok" { "failed: $error" }
+        else { status.clone() }
+    let .Some(partial) = partial_answer(progress) else { return failure }
+    saved(answer, partial, "$failure (partial answer kept)")
+}
+
+priv fn saved(path: str, text: str, status: str) -> str needs { std.sys.Fs } {
+    write_private(path, text) catch { kit.Failed { message, .. } => return "failed: $message" }
+    status.clone()
+}

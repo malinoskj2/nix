@@ -1,0 +1,284 @@
+namespace gpu
+
+const SETTLE_SECONDS: i64 = 5
+const MATCH_SECONDS: u64 = 45
+
+priv fn rest(seconds: i64) needs { std.sys.Clock } { std.time.sleep(std.time.seconds(seconds)) }
+
+/// Notes a failed step of a reset, which carries on so that the rest still happens.
+priv fn done(mut errors: Vec<str>, name: str, step: Result<(), DriverError>) -> bool {
+    match step {
+        .Ok(_) => true,
+        .Err(refused) => {
+            errors.push("$name: ${refused.message}")
+            false
+        },
+    }
+}
+
+priv fn read_back(clock: Clock, pstates: Vec<u32>, mut errors: Vec<str>) needs { Gpu } {
+    for pstate in pstates {
+        let name = "${clock.name()} offset P$pstate"
+        match try Gpu.clock_offset(clock, pstate) {
+            .Ok(offset) => if offset != 0 { errors.push("$name reads ${signed(offset.to_i64())}") },
+            .Err(refused) => errors.push("$name unreadable: ${refused.message}"),
+        }
+    }
+}
+
+priv fn read_back_curve(mut errors: Vec<str>) needs { Gpu } {
+    match try Gpu.curve() {
+        .Ok(points) => for point in points {
+            if point.offset_khz == 0 { continue }
+            let mhz = point.offset()
+            let offset = if mhz == 0 { "${signed(point.offset_khz.to_i64())} kHz" } else { signed(mhz) }
+            errors.push("curve point ${point.index} offset reads $offset")
+        },
+        .Err(refused) => errors.push("curve unreadable: ${refused.message}"),
+    }
+}
+
+@derive(Eq, Show)
+pub struct Reset { pub errors: Vec<str>, pub unlocked: bool }
+
+/// Puts offsets, curve and power limit back to stock, and unlocks the core clock only once the
+/// core offsets and curve read back at stock: an uncapped undervolt can crash the driver.
+fn reset_to_stock(locked: bool) -> Reset needs { Gpu } {
+    let errors: Vec<str> = []
+    let pstates: Vec<u32> = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15]
+    match try Gpu.pstates() {
+        .Ok(supported) => { pstates = supported },
+        .Err(refused) => errors.push("P-states: ${refused.message}"),
+    }
+    for clock in CLOCKS {
+        for pstate in pstates {
+            done(mut errors, "${clock.name()} offset P$pstate", try Gpu.set_clock_offset(clock, pstate, 0))
+        }
+    }
+    done(mut errors, "curve", try Gpu.reset_curve())
+    done(mut errors, "power limit", try Gpu.reset_power_limit())
+
+    let capped: Vec<str> = []
+    read_back(.Core, pstates, mut capped)
+    read_back_curve(mut capped)
+    let unlocked = false
+    if capped.is_empty() {
+        unlocked = done(mut errors, "clock lock", try Gpu.unlock())
+    } else {
+        errors.append_cloned(capped)
+        errors.push(if locked {
+            "kept the core clock lock, which is in place, because the core offsets or curve aren't stock"
+        } else {
+            "didn't issue an unlock, but no core clock lock is known to be in place, and the core offsets or curve aren't stock"
+        })
+    }
+    read_back(.Memory, pstates, mut errors)
+    Reset { errors, unlocked }
+}
+
+/// Locks the core clock and records it, or forgets the record and answers why it couldn't.
+fn hold_lock(machine: Machine, bounds: Bounds) -> Option<str> needs { Gpu, std.sys.Fs } fails { kit.Failed } {
+    if (try Gpu.lock(bounds)) is .Err(refused) {
+        machine.forget_lock()?
+        return .Some("could not lock the core clock to ${bounds.text()} MHz: ${refused.message}")
+    }
+    machine.record_lock(bounds)?
+    .None
+}
+
+fn lock(machine: Machine, config: std.json.Value) needs { Gpu, std.sys.Fs } fails { kit.Failed } {
+    let bounds = read_bounds(config) catch { bad => fail kit.failed("invalid expected configuration: ${bad.problem}") }
+    if hold_lock(machine, bounds)? is .Some(reason) { fail kit.failed(reason) }
+}
+
+/// Everything about the card that differs from the undervolt.
+fn problems(machine: Machine, expected: Expected) -> Vec<str> needs { Gpu, std.sys.Fs } fails { DriverError } {
+    let found: Vec<str> = []
+    let power = Gpu.power_limit()?.to_i64()
+    if power != expected.power_limit_mw { found.push("power limit $power mW, expected ${expected.power_limit_mw} mW") }
+    for pstate in Gpu.pstates()? {
+        for clock in CLOCKS {
+            let wanted = if clock == .Core { expected.core_offset(pstate) } else { expected.memory_offset }
+            let offset = Gpu.clock_offset(clock, pstate)?.to_i64()
+            if offset != wanted {
+                found.push("${clock.name()} offset P$pstate is ${signed(offset)}, expected ${signed(wanted)}")
+            }
+        }
+    }
+    let recorded = lock_text(machine.recorded_lock())
+    if recorded != expected.locked_clocks.text() {
+        found.push("recorded clock lock $recorded, expected ${expected.locked_clocks.text()}")
+    }
+    let curve = Gpu.curve()?
+    for target in expected.curve { if point_problem(curve, target) is .Some(problem) { found.push(problem) } }
+    found
+}
+
+priv fn point_at(curve: Vec<Point>, index: u32) -> Option<Point> {
+    for point in curve { if point.index == index { return .Some(point) } }
+    .None
+}
+
+priv fn point_problem(curve: Vec<Point>, target: Target) -> Option<str> {
+    let index = target.index
+    let .Some(point) = point_at(curve, index) else { return .Some("curve point $index is missing") }
+    if point.voltage.to_i64() != target.voltage {
+        return .Some("curve point $index is at ${point.voltage} mV, expected ${target.voltage} mV")
+    }
+    if point.offset() == target.offset { return .None }
+    .Some("curve point $index (${point.voltage} mV) offset ${signed(point.offset())}, expected ${signed(target.offset)}")
+}
+
+priv fn summary(machine: Machine, expected: Expected) -> str needs { Gpu, std.sys.Fs } fails { DriverError } {
+    let curve = Gpu.curve()?
+    for target in expected.curve {
+        if target.voltage != expected.cap_voltage { continue }
+        let .Some(point) = point_at(curve, target.index) else { break }
+        let memory = signed(Gpu.clock_offset(.Memory, 0)?.to_i64())
+        let lock = lock_text(machine.recorded_lock())
+        return "lock $lock MHz, ${point.voltage} mV point ${point.frequency} MHz (${signed(point.offset())}), memory P0 $memory, power limit ${Gpu.power_limit()? / 1000} W"
+    }
+    fail DriverError { message: "curve is missing the ${expected.cap_voltage} mV point" }
+}
+
+/// Waits for the card to match the undervolt: its summary, or what still differs.
+priv fn wait_for_match(machine: Machine, expected: Expected) -> Result<str, Vec<str>> needs { Gpu, std.sys.Clock, std.sys.Fs } {
+    let deadline = std.sys.Clock.now() + MATCH_SECONDS * 1_000_000_000
+    loop {
+        let found: Vec<str> = try {
+            let found = problems(machine, expected)?
+            if found.is_empty() { return .Ok(summary(machine, expected)?) }
+            found
+        } catch { refused => [refused.message.clone()] }
+        if std.sys.Clock.now() >= deadline { return .Err(found) }
+        rest(2)
+    }
+}
+
+/// Stops lactd and resets the card. Fails with the reason unless the card reads back at stock.
+priv fn stop_and_reset(machine: Machine, config: std.json.Value)
+    needs { Gpu, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if machine.stop_lactd()? is .Some(reason) {
+        fail kit.failed("not resetting the GPU while lactd may still write it: $reason")
+    }
+    let bounds = read_bounds(config) catch {
+        bad => fail kit.failed("not resetting the GPU without valid lock bounds: ${bad.problem}"),
+    }
+    let unlockable = hold_lock(machine, bounds)?
+    if unlockable is .Some(reason) { say(reason) }
+    let reset = reset_to_stock(unlockable.is_none())
+    if reset.unlocked { machine.forget_lock()? }
+    for error in reset.errors { say("  reset: $error") }
+    if !reset.errors.is_empty() { fail kit.failed("the reset didn't complete; the GPU isn't confirmed stock") }
+    say("the GPU is back at stock clocks, offsets, curve and power limit")
+}
+
+fn verify(machine: Machine, config: std.json.Value)
+    needs { Gpu, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if machine.held_at_stock() {
+        say("${machine.marker()} exists: a manual reset holds the GPU at stock until the next boot or switch")
+        if machine.stop_lactd()? is .Some(reason) { fail kit.failed("lactd is running despite the manual reset: $reason") }
+        return
+    }
+    match try read_expected(config) {
+        .Ok(expected) => if applied(machine, expected)? { return },
+        .Err(bad) => say("invalid expected configuration: ${bad.problem}"),
+    }
+    say("stopping lactd and resetting the GPU to stock")
+    stop_and_reset(machine, config)?
+    fail kit.failed("the undervolt isn't applied and lactd is stopped; fix the cause above, then run '$TOOL reapply'")
+}
+
+/// Whether the undervolt is in place, restarting lactd once to apply it again.
+priv fn applied(machine: Machine, expected: Expected) -> bool
+    needs { Gpu, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    for turn in 1..3 {
+        rest(SETTLE_SECONDS)
+        match wait_for_match(machine, expected) {
+            .Ok(found) => {
+                say("undervolt applied: $found")
+                return true
+            },
+            .Err(found) => {
+                say("attempt $turn: the GPU doesn't match the undervolt:")
+                for problem in found { say("  $problem") }
+            },
+        }
+        if turn == 1 {
+            say("restarting lactd to apply it again")
+            if !machine.restart_lactd()? { say("systemctl restart lactd failed or timed out") }
+        }
+    }
+    false
+}
+
+fn reset(machine: Machine, config: std.json.Value)
+    needs { Gpu, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    machine.hold_at_stock()?
+    machine.stop_verifier()?
+    stop_and_reset(machine, config)?
+}
+
+fn suspend(machine: Machine, config: std.json.Value)
+    needs { Gpu, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    stop_and_reset(machine, config) catch {
+        failure => {
+            say(failure.message)
+            fail kit.failed("not sleeping: the GPU isn't confirmed stock")
+        },
+    }
+}
+
+fn reapply(machine: Machine) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    machine.release()?
+    let restarted = machine.restart_lactd()?
+    if !machine.restart_verifier()? || !restarted {
+        fail kit.failed("lactd or gpu-undervolt-verify failed; see journalctl -b -u lactd -u gpu-undervolt-verify")
+    }
+}
+
+fn show(machine: Machine) needs { Gpu, std.sys.Fs, std.sys.Stdio } fails { DriverError, kit.Failed } {
+    let milliwatts = Gpu.power_limit()?
+    let watts = milliwatts / 1000
+    let over = milliwatts % 1000
+    if over > 500 || (over == 500 && watts % 2 == 1) { watts += 1 }
+    let text = "power limit $watts W\n"
+    for clock in CLOCKS {
+        let offsets: Vec<str> = []
+        for pstate in Gpu.pstates()? { offsets.push("P$pstate ${signed(Gpu.clock_offset(clock, pstate)?.to_i64())}") }
+        text.push("${clock.name()} offsets ${std.text.join(offsets, ", ")}\n")
+    }
+    text.push("core lock (as last set) ${lock_text(machine.recorded_lock())}\n")
+    text.push("core voltage ${Gpu.voltage()?} mV\n")
+    text.push("point     mV    MHz  factory  offset\n")
+    for point in Gpu.curve()? {
+        let cells: [(str, u64); 5] = [
+            ("${point.index}", 5), ("${point.voltage}", 7), ("${point.frequency}", 7), ("${point.factory}", 9),
+            (signed(point.offset()), 8),
+        ]
+        for (cell, width) in cells { std.text.push_pad_start(mut text, cell, width, std.text.Char(' ')) }
+        text.push("\n")
+    }
+    kit.print(text)?
+}
+
+fn factory() needs { Gpu, std.sys.Stdio } fails { DriverError, kit.Failed } {
+    let pairs: Vec<str> = []
+    for point in Gpu.curve()? { pairs.push("${point.voltage}:${point.factory}") }
+    let text: str = ""
+    for i in 0..pairs.len() {
+        text.push(pairs[i])
+        text.push(if i % 8 == 7 || i + 1 == pairs.len() { "\n" } else { " " })
+    }
+    kit.print(text)?
+}

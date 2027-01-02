@@ -53,7 +53,7 @@ Two routes; the ComfyUI one is the simpler to start with.
   offers `model_group_offload` (its default), `model_cpu_offload`,
   `sequential_cpu_offload`, `text_encoder_offload` and `*_and_qfloat8`
   variants. None has been tried on the 5090.
-- CPU offload holds the offloaded weights in RAM. Every sandbox shares a 64 GB
+- CPU offload holds the offloaded weights in RAM. Every sandbox shares an 88 GiB
   memory limit, and the bf16 transformer plus text encoder alone are about
   124 GB, so whole-model CPU offload of both will be killed. Prefer the qfloat8
   modes, sequential offload, or the ComfyUI route with the NVFP4 encoder from `h3`.

@@ -1,0 +1,144 @@
+namespace safegit
+
+/// What the repository lends to git. A symlink at any of these is refused.
+const LINKED: [str; 7] = ["objects", "refs", "packed-refs", "logs", "worktrees", "shallow", "reftable"]
+
+/// A checkout whose .git was found to be what Git itself would have written.
+pub struct Checkout {
+    /// Where git runs.
+    start: str
+    top: str
+    main: str
+    /// The main checkout's .git.
+    common: str
+    /// The checkout's own git directory: `common`, or a directory in its worktrees.
+    gitdir: str
+}
+
+/// `directory` without symlinks. The checkout itself may sit below a symlink the caller trusts;
+/// nothing the checkout chooses may.
+fn start_of(directory: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let start = std.sys.Fs.resolve(directory) catch { _ => fail refused("$directory is not a directory") }
+    if kind_of(start)? != .Some(.Dir) { fail refused("$directory is not a directory") }
+    start
+}
+
+fn find_top(start: str, directory: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let top = start.clone()
+    while kind_of(under(top, ".git"))?.is_none() {
+        if top == "/" { fail refused("$directory is not in a Git checkout") }
+        top = std.path.parent(top) ?? "/"
+    }
+    top
+}
+
+fn locate(directory: str) -> Checkout needs { std.sys.Fs } fails { kit.Failed } {
+    let start = start_of(directory)?
+    let top = find_top(start, directory)?
+    let dot = under(top, ".git")
+    let (main, gitdir) = match kind_of(dot)? {
+        .Some(.Symlink) => fail refused("$dot is a symlink"),
+        .Some(.Dir) => {
+            if kind_of("$dot/commondir")?.is_some() { fail refused("$dot/commondir redirects the repository") }
+            (top.clone(), dot.clone())
+        },
+        .Some(.File) => linked_worktree(top, dot)?,
+        _ => fail refused("$top is not a Git checkout"),
+    }
+    let checkout = Checkout { start, top, common: under(main, ".git"), main, gitdir }
+    checkout.check_files()?
+    checkout
+}
+
+/// The main checkout and git directory that the .git file of a linked worktree names.
+priv fn linked_worktree(top: str, dot: str) -> (str, str) needs { std.sys.Fs } fails { kit.Failed } {
+    let line = only_line(dot)?
+    let pointer = std.text.strip_prefix(line, "gitdir: ") ?? ""
+    if pointer.is_empty() { fail refused("$dot is not a gitdir pointer") }
+    let target = if pointer.starts_with("/") { pointer.clone() } else { under(top, pointer) }
+    let .Some(gitdir) = plain_path(target)? else { fail refused("$dot points through a symlink") }
+    let parts = gitdir.split("/")
+    let count = parts.len()
+    if count < 5 || parts[count - 2] != "worktrees" || parts[count - 3] != ".git" {
+        fail refused("$dot does not point into a .git/worktrees directory")
+    }
+    let main = std.text.join(parts[0..count - 3].to_vec(), "/")
+    for dir in [gitdir.clone(), "$main/.git"] { if kind_of(dir)? != .Some(.Dir) { fail refused("$dir is not a plain directory") } }
+    if main == top { fail refused("$top points at its own worktrees") }
+    if only_line("$gitdir/gitdir")? != dot { fail refused("$gitdir belongs to another checkout than $top") }
+    (main, gitdir)
+}
+
+fn Checkout.must_belong_to(checkout: Checkout, wanted: str) needs { std.sys.Fs } fails { kit.Failed } {
+    let main = std.sys.Fs.resolve(wanted) catch { _ => fail refused("$wanted does not exist") }
+    if kind_of(main)?.is_none() { fail refused("$wanted does not exist") }
+    if checkout.main != main { fail refused("${checkout.top} belongs to ${checkout.main}, not $main") }
+}
+
+/// The repository's own config file, or `.None` when it has none. One reached through a symlink
+/// counts as none.
+fn Checkout.config(checkout: Checkout) -> Option<std.bytes.Bytes> needs { std.sys.Fs } fails { kit.Failed } {
+    let path = "${checkout.common}/config"
+    if kind_of(path)? != .Some(.File) { return .None }
+    .Some(contents(path, 16777216)?)
+}
+
+priv fn Checkout.check_files(checkout: Checkout) needs { std.sys.Fs } fails { kit.Failed } {
+    let common = checkout.common
+    if kind_of("${checkout.gitdir}/HEAD")? != .Some(.File) { fail refused("${checkout.gitdir}/HEAD is not a regular file") }
+    for file in ["${checkout.gitdir}/index", "$common/packed-refs", "$common/shallow", "$common/info/exclude"] { must_be_regular(file)? }
+    for name in LINKED { if kind_of("$common/$name")? == .Some(.Symlink) { fail refused("$common/$name is a symlink") } }
+    if kind_of("$common/info")? == .Some(.Symlink) { fail refused("$common/info is a symlink") }
+    if kind_of("$common/objects/info/alternates")?.is_some() { fail refused("$common borrows objects from elsewhere") }
+    if kind_of("$common/config")? != .Some(.Symlink) { must_be_regular("$common/config")? }
+}
+
+priv fn must_be_regular(file: str) needs { std.sys.Fs } fails { kit.Failed } {
+    match kind_of(file)? {
+        .None | .Some(.File) => (),
+        _ => fail refused("$file is not a regular file"),
+    }
+}
+
+/// `path` without `.`, `..` and repeated slashes, or `.None` when a symlink is on the way.
+fn plain_path(path: str) -> Option<str> needs { std.sys.Fs } fails { kit.Failed } {
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if !parts.is_empty() { parts.truncate(parts.len() - 1) }
+            continue
+        }
+        parts.push(part.clone())
+        if kind_of("/${std.text.join(parts, "/")}")? == .Some(.Symlink) { return .None }
+    }
+    .Some("/${std.text.join(parts, "/")}")
+}
+
+/// What is at `path` itself, or `.None` when nothing is.
+fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails { kit.Failed } {
+    match try std.sys.Fs.lstat(path) {
+        .Ok(stat) => .Some(stat.kind),
+        .Err(error) => if error.kind is .NotFound || error.kind is .NotDir { .None } else {
+            fail refused("cannot look at $path: ${error.kind}")
+        },
+    }
+}
+
+/// The one line of a small file.
+priv fn only_line(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let bytes = contents(path, 65536)?
+    let text = std.bytes.to_str(bytes) catch { _ => fail refused("$path is not text") }
+    let line = text.clone()
+    while line.ends_with("\n") { line = line[0..line.len() - 1].clone() }
+    if line.contains("\n") || line.contains("\0") { fail refused("$path holds more than one line") }
+    line
+}
+
+/// A regular file's contents. A sandbox can put a FIFO or a symlink where a file is expected, or
+/// swap one in after a check, so what was opened is what gets checked.
+fn contents(path: str, most: u64) -> std.bytes.Bytes needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.read_regular_bounded_nofollow(path, most) catch { error => fail refused("cannot read $path: ${error.kind}") }
+}
+
+fn under(dir: str, name: str) -> str { if dir == "/" { "/$name" } else { "$dir/$name" } }

@@ -50,7 +50,9 @@
       # GitHub's runners build every check except the hosts and those named here with the reason.
       notHosted = lib.optionalAttrs (system == "x86_64-linux") {
         agent-sandbox-credential-units = "its closure holds the whole sandbox image, too large for a runner";
+        agent-memory-vm = "it fills a virtual machine's 12 GB of memory";
         orca-host-git = "it runs bubblewrap, and Ubuntu's AppArmor policy can refuse unprivileged user namespaces";
+        secrets-install-parity = "it runs bubblewrap too";
       };
       unknownNotHosted = lib.subtractLists (lib.attrNames self'.checks) (lib.attrNames notHosted);
       hostCheckNames = map (name: "host-${name}") (lib.attrNames self.nixosConfigurations);
@@ -73,6 +75,8 @@
           hostSystems = nixosHostSystems;
           otherChecks = {
             local-models = self'.packages.local-models.tests.unit;
+            local-models-commands = self'.packages.local-models.tests.commands;
+            local-models-run = self'.packages.local-models.tests.run;
             devshell = self'.devShells.default;
             # Secrets stay on each host; the repository is public, so not even ciphertext goes in.
             no-committed-secrets = import ./unit-checks.nix { inherit lib pkgs; } {
@@ -114,17 +118,18 @@
             agent-sandbox-no-secret-mounts =
               pkgs.runCommand "agent-sandbox-no-secret-mounts" { nativeBuildInputs = [ pkgs.ripgrep ]; }
                 ''
-                  if rg --pcre2 --line-number --glob '*.{sh,py,nix}' \
+                  if rg --pcre2 --line-number --glob '*.{sh,py,nix,blood}' \
                     -e '/run/secrets(?!-agents\b)' \
                     -e '/run/agent-broker-' \
                     -e '/var/lib/(secrets|sops-nix|agent-colab-login)' \
                     -e '/mnt/gdrive' \
                     -e 'oo7-pam\.sock|\.local/share/keyrings' \
-                    -e '(src=|--volume "?|-v "?|mount_readonly "?)(/run/user/[^/: "]+|\$(runtime|XDG_RUNTIME_DIR))(/bus)?[:,"[:space:]]' \
+                    -e '(src=|--volume(?:", | )"?|-v "?|mount_readonly "?|(volume|mount|mount_read_only)\(")(/run/user/[^/: "]+|\$(runtime|XDG_RUNTIME_DIR)|\$\{[a-z_.]*runtime\})(/bus)?[:,"[:space:]]' \
+                    -e '(volume|mount|mount_read_only)\(([a-z_]+\.)*runtime[,)]' \
                     -e 'basalt-a3b/key' \
-                    -e '\$runtime/basalt-a3b(/|[:,"[:space:]]|$)' \
+                    -e '(\$runtime|\$\{[a-z_.]*runtime\})/basalt-a3b(/|[:,"[:space:]]|$)' \
                     -e '/var/cache/gdrive' \
-                    -e '(src=|--volume "?|-v "?|mount_readonly "?)/(run|var|var/lib)?[:,"[:space:]]' \
+                    -e '(src=|--volume(?:", | )"?|-v "?|mount_readonly "?|(volume|mount|mount_read_only)\(")/(run|var|var/lib)?[:,"[:space:]]' \
                     ${../pkgs/sandbox/agent-sandbox}; then
                     echo "the sandbox must never mount the host bus, keyrings, decrypted secrets, the encrypted file, the host key, Basalt's key or Google Drive" >&2
                     exit 1
@@ -146,29 +151,55 @@
                   node --test nix-annotate.test.ts
                   touch "$out"
                 '';
-            gpu-undervolt =
-              (pkgs.callPackage ../hosts/home/gpu-undervolt/package.nix {
-                expected = pkgs.writeText "gpu-undervolt-test-expected.json" "{}";
-              }).tests.unit;
+            gpu-undervolt = self'.packages.gpu-undervolt.tests.unit;
+            gpu-undervolt-driver = self'.packages.gpu-undervolt.tests.driver;
             agent-egress = self'.packages.agent-egress.tests.egress;
             agent-github = self'.packages.agent-github.tests.github;
+            agent-github-client = self'.packages.agent-github.tests.unit;
+            agent-github-push-client = self'.packages.agent-github.tests.push-unit;
+            agent-github-setup = self'.packages.agent-github.tests.setup-unit;
             agent-github-push = self'.packages.agent-github.tests.push;
             agent-mail = self'.packages.agent-mail.tests.mail;
-            media-inspect = self'.packages.media-inspect.tests.redaction;
-            reddit-answers = self'.packages.reddit-answers.tests.cli;
+            agent-vault = self'.packages.agent-vault.tests.services;
+            agent-vault-client = self'.packages.agent-vault.tests.unit;
+            agent-mail-client = self'.packages.agent-mail.tests.unit;
+            media-inspect = self'.packages.media-inspect.tests.unit;
+            reddit-answers = self'.packages.reddit-answers.tests.unit;
             reddit-read = self'.packages.reddit-read.tests.read;
+            ai-usage = self'.packages.ai-usage.tests.responses;
+            google-flow-usage = self'.packages.google-flow-usage.tests.responses;
             h1-reports = self'.packages.h1-reports.tests.unit;
             venice-e2ee = self'.packages.venice-e2ee.tests.unit;
             web-mcp = self'.packages.web-mcp.tests.lifecycle;
             agent-fal = self'.packages.agent-fal.tests.fal;
+            agent-fal-client = self'.packages.agent-fal.tests.unit;
             agent-colab = self'.packages.agent-colab.tests.colab;
-            dev-bin = self'.packages.dev-bin.tests.install;
+            agent-colab-client = self'.packages.agent-colab.tests.unit;
+            dev-bin = self'.packages.dev-bin.tests.unit;
+            dev-bin-install = self'.packages.dev-bin.tests.install;
+            dev-bin-broker = self'.packages.dev-bin-broker.tests.broker;
             drive-writes = self'.packages.drive-writes.tests.drives;
             target-sweep = self'.packages.target-sweep.tests.sweep;
-            sbox-tools = self'.packages.sbox-tools.tests.cache;
+            target-sweep-unit = self'.packages.target-sweep.tests.unit;
+            agent-job = self'.packages.agent-job.tests.unit;
+            agent-job-jobs = self'.packages.agent-job.tests.jobs;
+            agent-timings = self'.packages.agent-timings.tests.unit;
+            agent-timings-reports = self'.packages.agent-timings.tests.reports;
+            sandbox-runner = self'.packages.sandbox-runner.tests.unit;
+            sandbox-runner-requests = self'.packages.sandbox-runner.tests.requests;
+            sandbox-video = self'.packages.sandbox-video.tests.unit;
+            sandbox-video-export = self'.packages.sandbox-video.tests.export;
+            unreal-sandbox = self'.packages.unreal-sandbox.tests.unit;
+            unreal-sandbox-engine = self'.packages.unreal-sandbox.tests.engine;
             nix-health = self'.packages.nix-health.tests.sweep;
+            item-close = self'.packages.item-close.tests.landing;
+            item-close-unit = self'.packages.item-close.tests.unit;
+            nix-health-unit = self'.packages.nix-health.tests.unit;
             game-stream = self'.packages.game-stream.tests.unit;
             betterleaks-allowlist = self'.packages.betterleaks-push-gate.tests.allowlist;
+            betterleaks-push-gate = self'.packages.betterleaks-push-gate.tests.unit;
+            codex-model-overrides = self'.packages.codex-model-overrides.tests.unit;
+            gh-write-check = self'.packages.gh-write-check.tests.unit;
             rust-deny-template =
               pkgs.runCommand "rust-deny-template"
                 {
@@ -188,21 +219,25 @@
             rust-lints-library = self'.packages.rust-lints.lintLibrary;
             rust-lints-ui = self'.packages.rust-lints.tests.library;
             rust-lints-unit = self'.packages.rust-lints.tests.unit;
+            rust-lints-passes = self'.packages.rust-lints.tests.passes;
             rust-lints-fixture = self'.packages.rust-lints.tests.fixture;
             ts-lints = self'.packages.ts-lints;
             ts-lints-unit = self'.packages.ts-lints.tests.unit;
             secrets-unlock = self'.packages.secret.tests.unlock;
             secrets-agents = self'.packages.secret.tests.agents;
             worktree-closeout = self'.packages.worktree-closeout.tests.closeout;
+            worktree-closeout-unit = self'.packages.worktree-closeout.tests.unit;
             mcp-lazy = self'.packages.mcp-lazy.tests.protocol;
             mcp-lazy-clippy = self'.packages.mcp-lazy.tests.clippy;
             mcp-lazy-unit = self'.packages.mcp-lazy.tests.unit;
             mcp-lazy-doc = self'.packages.mcp-lazy.tests.doc;
             laravel-boost-mcp = self'.packages.laravel-boost-mcp.tests.launcher;
             tmp-sweep = self'.packages.tmp-sweep.tests.sweep;
+            tmp-sweep-unit = self'.packages.tmp-sweep.tests.unit;
             main-checkout-report = self'.packages.main-checkout-report.tests.report;
             nixos-mcp = pkgs.callPackage ../pkgs/mcp/mcp-nixos/test.nix { };
-            orca-patch-report = self'.packages.orca-patch-report.tests.report;
+            orca-patch-report = self'.packages.orca-patch-report.tests.unit;
+            orca-patch-report-patches = self'.packages.orca-patch-report.tests.report;
             orca-reconcile =
               pkgs.runCommand "orca-reconcile-test"
                 { nativeBuildInputs = [ (pkgs.python3.withPackages (ps: [ ps.inotify-simple ])) ]; }
@@ -213,43 +248,39 @@
                   touch "$out"
                 '';
             orca-restart = self'.packages.orca-restart.tests.unit;
-            zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
-            youtube-skills =
-              pkgs.runCommand "youtube-skills-tests"
-                {
-                  nativeBuildInputs = [
-                    pkgs.nodejs-slim
-                    pkgs.python3
-                    pkgs.yt-dlp
-                  ];
-                }
-                ''
-                  mkdir -p claude/skills/youtube-video-summary
-                  cp ${../users/jesse/claude/skills/youtube-video-summary/captions.mjs} claude/skills/youtube-video-summary/captions.mjs
-                  cp ${../users/jesse/test-youtube-captions.mjs} test-youtube-captions.mjs
-                  node --test test-youtube-captions.mjs
-                  cp ${../users/jesse/claude/skills/youtube-search/scripts/search_shorts.py} search_shorts.py
-                  cp ${../users/jesse/test_search_shorts.py} test_search_shorts.py
-                  python3 -B -m unittest -v test_search_shorts
-                  touch "$out"
-                '';
-          }
-          // lib.optionalAttrs (system == "x86_64-linux") {
+            orca-restart-refusals = self'.packages.orca-restart.tests.refusals;
+            switch-and-reset-sandboxes = self'.packages.switch-and-reset-sandboxes.tests.unit;
             blood = self'.packages.blood.tests.program;
             blood-kit = self'.packages.blood-kit;
+            broker-client = self'.packages.broker-client;
+            zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
+            youtube-captions = self'.packages.youtube-captions.tests.unit;
+            youtube-shorts = self'.packages.youtube-shorts.tests.unit;
+          }
+          // lib.optionalAttrs (system == "x86_64-linux") {
+            agent-memory = self'.packages.agent-memory.tests.unit;
+            agent-memory-vm = import ../pkgs/services/agent-memory/vm-test.nix { inherit inputs lib pkgs; };
             game-latency-check = self'.packages.game-latency-check.tests.unit;
             amd-co = self'.packages.amd-co.tests.unit;
             media-web = self'.packages.media-web.tests.unit;
             monitor-recorder = self'.packages.monitor-recorder.tests.unit;
             wallpaper-randomize = self'.packages.wallpaper-randomize.tests.unit;
+            sbox-launch = self'.packages.sbox-tools.tests.unit;
+            sbox-tools = self'.packages.sbox-tools.tests.cache;
+            wallpaper-autopause = self'.packages.wallpaper-autopause.tests.unit;
             basalt-a3b = self'.packages.basalt-a3b.tests.profile;
             basalt-a3b-ffmpeg = self'.packages.basalt-a3b.tests.ffmpeg;
             basalt-a3b-media = self'.packages.basalt-a3b.tests.media;
             dory2 = self'.packages.dory2.tests.bridge;
             secrets-eval = import ../hosts/common/optional/secret-store-eval-test.nix { inherit inputs pkgs; };
+            secrets-install = self'.packages.secrets-install.tests.unit;
+            secrets-install-parity = import ../hosts/common/optional/secret-store-install-test.nix {
+              inherit pkgs;
+            };
             gflow-cli = self'.packages.gflow-cli.tests.settings;
             gflow-cli-lease = self'.packages.gflow-cli.tests.lease;
             soulseek-rs = self'.packages.soulseek-rs.tests.watchdog;
+            soulseek-rs-wrapper = self'.packages.soulseek-rs.tests.unit;
             gdrive-eval = import ../hosts/common/optional/gdrive-eval-test.nix { inherit inputs pkgs; };
             memory-notifications =
               pkgs.runCommand "memory-notifications-tests" { nativeBuildInputs = [ pkgs.nodejs-slim ]; }
@@ -309,7 +340,7 @@
                   EOF
                   done
                   SYSTEMD_LOG_TARGET=console SYSTEMD_UNIT_PATH="$PWD/units" systemd-analyze --user verify units/local-models-sync.service
-                  node ${../pkgs/services/local-models/test/activation.ts}
+                  node ${../pkgs/services/local-models-engine/test/activation.ts}
                   touch "$out"
                 '';
             agent-sandbox-credential-units =
@@ -458,18 +489,25 @@
                   node ${../users/jesse/check-agent-instructions.ts} "$MANIFEST"
                   touch "$out"
                 '';
-            council = self'.packages.council.tests.council;
-            qwen-prompt = self'.packages.qwen-prompt.tests.launchers;
+            codex-image = self'.packages.codex-image.tests.unit;
+            council = self'.packages.council.tests.unit;
+            qwen-prompt = self'.packages.qwen-prompt.tests.unit;
+            qwen-prompt-launchers = self'.packages.qwen-prompt.tests.launchers;
             basalt-pack-identity = self'.packages.basalt.tests.packIdentity;
             agent-sandbox-node = self'.packages.agent-sandbox.nodeTests;
             agent-sandbox-exec = self'.packages.agent-sandbox.execTests;
+            agent-sandbox-kill = self'.packages.agent-sandbox.killTests;
+            agent-sandbox-tools = self'.packages.agent-sandbox.toolTests;
             agent-sandbox-codex = self'.packages.agent-sandbox.codexTests;
             agent-sandbox-launcher-opencode = self'.packages.agent-sandbox.launcherOpencodeTests;
             agent-sandbox-launcher = self'.packages.agent-sandbox.launcherTests;
+            agent-sandbox-old-launcher = self'.packages.agent-sandbox.oldLauncherTests;
             agent-sandbox-claude-login = self'.packages.agent-sandbox.claudeLoginTests;
             agent-sandbox-preview-ports = self'.packages.agent-sandbox.previewPortsTests;
             git-repo-guard = self'.packages.git-repo-guard.tests.guard;
+            git-repo-guard-unit = self'.packages.git-repo-guard.tests.unit;
             safe-git = self'.packages.safe-git.tests.safe-git;
+            safe-git-unit = self'.packages.safe-git.tests.unit;
             nix-land = self'.packages.nix-land.tests.landing;
             host-check-mapping =
               let
@@ -512,7 +550,9 @@
               pkgs.writeText "host-check-mapping" "";
             repo-land = self'.packages.repo-land.tests.landing;
             bot-sandbox-refresh = self'.packages.bot-sandbox-refresh.tests.notify;
+            bot-sandbox-refresh-unit = self'.packages.bot-sandbox-refresh.tests.unit;
             orca-host-git = self'.packages.orca-ade.tests.hostGit;
+            orca-host-git-unit = self'.packages.orca-host-git.tests.unit;
             sandbox-display = self'.packages.agent-sandbox.displayTests;
             sandbox-steam = self'.packages.agent-sandbox.steamTests;
           }

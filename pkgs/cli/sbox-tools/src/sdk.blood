@@ -1,0 +1,40 @@
+namespace sbox
+
+pub struct Sdk { pub tool: str, pub game: str, pub cli: str }
+
+fn open_sdk(tool: str) -> Sdk needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let root = setting("SBOX_ROOT") ?? "/opt/sbox"
+    let game = "$root/game"
+    let cli = "$game/bin/managed/sbox-cli"
+    if std.sys.which(cli, .AllowScripts) is .None {
+        fail kit.failed("$tool: no built s&box SDK at $root; set SBOX_ROOT to a checkout whose game/ holds the build")
+    }
+    // The SDK's own executables name the release glibc's loader they were linked against.
+    let interpreter = kit.capture(["patchelf", "--print-interpreter", cli.clone()], 30)?.trim()
+    if !(std.sys.Fs.exists(interpreter) ?? false) {
+        fail kit.failed("$tool: the SDK at $root was linked against $interpreter, which is gone; rebuild it")
+    }
+    Sdk { tool: tool.clone(), game, cli }
+}
+
+fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+fn sdk_environment(sdk: Sdk, library_path: str) -> std.sys.EnvMap needs { std.sys.Env } fails { kit.Failed } {
+    let libraries = "${sdk.game}/bin/linuxsteamrt64:$library_path"
+    if setting("LD_LIBRARY_PATH") is .Some(inherited) { libraries.push(":$inherited") }
+    try {
+        let map = std.sys.EnvMap.from_entries_in(.Exact, std.sys.Env.vars_bytes())?
+        for pair in [
+            ("FACEPUNCH_ENGINE", sdk.game.clone()),
+            ("DOTNET_ROOT", "${sdk.game}/bin/dotnet"),
+            ("DOTNET_CLI_TELEMETRY_OPTOUT", "1"),
+            ("QT_QPA_PLATFORM", setting("QT_QPA_PLATFORM") ?? "xcb"),
+            ("QT_PLUGIN_PATH", "${sdk.game}/bin/linuxsteamrt64/qt5_plugins"),
+            ("LD_LIBRARY_PATH", libraries),
+        ] { map = std.sys.EnvMap.set(move map, pair.0, pair.1)? }
+        map
+    } catch { std.Malformed { .. } => fail kit.failed("${sdk.tool}: the environment holds an entry that can't be passed on") }
+}

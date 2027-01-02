@@ -1,0 +1,153 @@
+namespace kit
+
+/// One `Name: value` line of a request or a response. Response names are in lower case.
+@derive(Eq, Show)
+pub struct Header { pub name: str, pub value: str }
+
+/// A request for `kit.send`. curl reads it from a pipe, so no part of it shows in a process list.
+pub struct Request {
+    pub url: str
+    pub method: str = "GET"
+    pub headers: Vec<Header> = []
+    pub body: Option<str> = .None
+    pub timeout_s: u64 = 30
+    /// Follow redirects. Otherwise a redirect is the answer.
+    pub follow: bool = false
+    /// The transfer stops, and the response says `truncated`, past this size.
+    pub max_bytes: u64 = 32_000_000
+}
+
+/// What a server answered, whatever its status.
+pub struct Response {
+    pub status: u64
+    /// The address that answered, after any redirects.
+    pub url: str
+    pub headers: Vec<Header> = []
+    pub body: Vec<u8> = []
+    pub truncated: bool = false
+}
+
+/// Why there is no response.
+@derive(Eq, Show)
+pub enum Unanswered {
+    TimedOut,
+    Broken { reason: str },
+}
+
+/// Sends requests. Tests provide `kit.Recorded`.
+pub shareable service Http default Curl {
+    fn send(request: Request) -> Response fails { Unanswered }
+}
+
+/// The first value of the header called `name` (in lower case).
+pub fn Response.header(response: Response, name: str) -> Option<str> {
+    for header in response.headers { if header.name == name { return .Some(header.value.clone()) } }
+    .None
+}
+
+pub fn Response.text(response: Response) -> str { std.text.from_utf8_lossy(response.body) }
+
+/// Sends through the `curl` command, which does the TLS. Add `curl` to the tool's `runtimeInputs`.
+pub layer Curl: Http needs { std.sys.Process } {
+    fn send(request: Request) -> Response fails { Unanswered } {
+        try { exchange(request)? } catch {
+            std.sys.IoError { kind: .NotFound, .. } => fail .Broken("curl is not installed or not on PATH"),
+            std.sys.IoError { kind: .TimedOut, .. } => fail .TimedOut,
+            std.sys.IoError { kind, .. } => fail .Broken("cannot run curl: $kind"),
+            Unanswered.TimedOut => fail .TimedOut,
+            Unanswered.Broken { reason } => fail .Broken(reason),
+        }
+    }
+}
+
+const MARK: str = "\n@@kit-http@@"
+
+priv fn exchange(request: Request) -> Response
+    needs { std.sys.Process }
+    fails { std.sys.IoError, Unanswered }
+{
+    let command = std.sys.argv_command(["curl", "--disable", "--config", "-"])
+    command.stdout = .Capture
+    std.sys.timeout(mut command, (request.timeout_s + 5) * 1_000_000_000)
+    let child = std.sys.spawn_io(command, .{
+        stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true,
+    })?
+    let body = std.bytes.Bytes.new()
+    try {
+        child.write_all(curl_config(request))?
+        child.close_stdin()
+        while child.read_stdout_some(mut body)? > 0 {}
+    } catch {
+        e => { std.sys.IoChild.abort(move child); fail e },
+    }
+    let output = std.sys.IoChild.close(move child)?
+    read_report(output.stderr, move body)?
+}
+
+priv fn curl_config(request: Request) -> str {
+    let config = ""
+    option(mut config, "url", request.url)
+    option(mut config, "request", request.method)
+    for header in request.headers { option(mut config, "header", "${header.name}: ${header.value}") }
+    if request.body is .Some(body) { option(mut config, "data-raw", body) }
+    option(mut config, "max-time", "${request.timeout_s}")
+    option(mut config, "max-filesize", "${request.max_bytes}")
+    option(mut config, "proto", "=http,https")
+    option(mut config, "write-out", "%{stderr}$MARK%{json}$MARK%{header_json}")
+    config.push("silent\nshow-error\nno-buffer\ngloboff\ncompressed\n")
+    if request.follow { config.push("location\n") }
+    config
+}
+
+priv fn option(mut config: str, name: str, value: str) {
+    config.push("$name = \"")
+    for char in value.chars() {
+        match char {
+            '\\' => config.push("\\\\"),
+            '"' => config.push("\\\""),
+            '\n' => config.push("\\n"),
+            '\r' => config.push("\\r"),
+            _ => config.push_char(char),
+        }
+    }
+    config.push("\"\n")
+}
+
+priv const TIMED_OUT: u64 = 28
+priv const TOO_LARGE: u64 = 63
+
+priv fn read_report(stderr: str, move body: std.bytes.Bytes) -> Response fails { Unanswered } {
+    let parts = stderr.split(MARK)
+    if parts.len() != 3 { fail .Broken("curl gave no report${last_line(stderr)}") }
+    let transfer = std.json.Value.parse(parts[1]) ?? .Null
+    let code = number(transfer, "exitcode")
+    if code == TIMED_OUT { fail .TimedOut }
+    if code != 0 && code != TOO_LARGE { fail .Broken(text_of(transfer, "errormsg")) }
+    Response {
+        status: number(transfer, "response_code"),
+        url: text_of(transfer, "url_effective"),
+        headers: headers_of(std.json.Value.parse(parts[2]) ?? .Null),
+        body: body.into_vec(),
+        truncated: code == TOO_LARGE,
+    }
+}
+
+priv fn number(value: std.json.Value, key: str) -> u64 {
+    if value.get_first_view(key) is .Some(found) { found.as_u64() ?? 0 } else { 0 }
+}
+
+priv fn text_of(value: std.json.Value, key: str) -> str {
+    if value.get_first_view(key) is .Some(found) { found.as_str() ?? "" } else { "" }
+}
+
+priv fn headers_of(value: std.json.Value) -> Vec<Header> {
+    let headers: Vec<Header> = []
+    if value is .Object { keys: names, values } {
+        for i in 0..names.len() {
+            if values[i] is .List { items } {
+                for at in 0..items.len() { headers.push(.{ name: names[i].clone(), value: items[at].as_str() ?? "" }) }
+            }
+        }
+    }
+    headers
+}

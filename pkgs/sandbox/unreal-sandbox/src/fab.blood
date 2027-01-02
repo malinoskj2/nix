@@ -1,0 +1,147 @@
+namespace unreal
+
+const FAB: str = "Engine/Plugins/Fab"
+const DESCRIPTOR: str = "Engine/Plugins/Fab/Fab.uplugin"
+const BINARIES: str = "Engine/Plugins/Fab/Binaries/Linux"
+const MODULES: str = "Engine/Plugins/Fab/Binaries/Linux/UnrealEditor.modules"
+const ENGINE_MODULES: str = "Engine/Binaries/Linux/UnrealEditor.modules"
+const FAB_ZIP: str = "the Linux Fab ZIP downloaded from Fab"
+const MOST_METADATA: u64 = 1_048_576
+
+struct Engine { major: u64, minor: u64, build: str }
+
+fn engine_facts(root: str) -> Engine needs { std.sys.Fs } fails { kit.Failed } {
+    let version = read_json(std.path.join(root, VERSION))?
+    let .Some(build) = text_at(read_json(std.path.join(root, ENGINE_MODULES))?, "BuildId") else {
+        fail kit.failed("the engine at $root has no BuildId in $ENGINE_MODULES")
+    }
+    Engine { major: count_at(version, "MajorVersion"), minor: count_at(version, "MinorVersion"), build }
+}
+
+/// Fab's version, once it fits `engine`. Unreal loads a binary plugin only when its BuildId matches
+/// the editor's: anything else would stop an unattended editor at a rebuild prompt it cannot answer.
+fn checked_fab(engine: Engine, descriptor: std.json.Value, modules: std.json.Value, libraries: Vec<str>) -> str
+    fails { kit.Failed }
+{
+    let built_for = text_at(descriptor, "EngineVersion") ?? ""
+    let .Some((major, minor)) = version_of(built_for) else { fail kit.failed("Fab.uplugin has no EngineVersion") }
+    if major != engine.major || minor != engine.minor {
+        fail kit.failed("this Fab build is for Unreal $built_for, but the engine is ${engine.major}.${engine.minor}; download the Linux Fab ZIP for this engine version")
+    }
+    let build = text_at(modules, "BuildId") ?? "unknown"
+    if build != engine.build {
+        fail kit.failed("Fab's Linux binaries were built for engine build $build, but the engine is build ${engine.build}")
+    }
+    let named = value_at(modules, "Modules")
+    for name in editor_modules(descriptor)? {
+        let library = text_at(named, name) ?? ""
+        if library.is_empty() || !libraries.contains(library) { fail kit.failed("Fab's Linux binaries lack the $name editor module") }
+    }
+    fab_version(descriptor)
+}
+
+fn fab_version(descriptor: std.json.Value) -> str { text_at(descriptor, "VersionName") ?? "unknown" }
+
+/// The editor modules that Fab has on Linux.
+fn editor_modules(descriptor: std.json.Value) -> Vec<str> fails { kit.Failed } {
+    let modules = value_at(descriptor, "Modules")
+    if !modules.is_array() { fail kit.failed("Fab.uplugin has no Modules list") }
+    let names: Vec<str> = []
+    for module in items(modules) {
+        let .Some(name) = text_at(module, "Name") else { fail kit.failed("Fab.uplugin names a module without a Name") }
+        let allowed = value_at(module, "PlatformAllowList")
+        let on_linux = !allowed.is_array()
+        for platform in items(allowed) { on_linux = on_linux || platform.as_str() == .Some("Linux") }
+        if on_linux && text_at(module, "Type") == .Some("Editor") { names.push(name) }
+    }
+    names
+}
+
+/// The first two numbers of a version such as `5.9.0`.
+fn version_of(text: str) -> Option<(u64, u64)> {
+    let parts = text.split(".")
+    if parts.len() < 2 { return .None }
+    let first: Option<u64> = try std.text.parse_u64(parts[0])
+    let end: u64 = 0
+    while end < parts[1].len() && std.text.is_ascii_digit(parts[1].byte(end)) { end += 1 }
+    let second: Option<u64> = try std.text.parse_u64(parts[1][0..end])
+    if first is .Some(major) && second is .Some(minor) { .Some((major, minor)) } else { .None }
+}
+
+/// The installed Fab's version and place, or that there is none. Fails when it doesn't fit the engine.
+fn installed_fab(root: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let descriptor = std.path.join(root, DESCRIPTOR)
+    if !is_file(descriptor) { return "not installed" }
+    let libraries: Vec<str> = []
+    for entry in std.sys.Fs.list(std.path.join(root, BINARIES)) ?? [] { libraries.push(entry.name.clone()) }
+    let version = checked_fab(engine_facts(root)?, read_json(descriptor)?, read_json(std.path.join(root, MODULES))?, libraries)?
+    "$version at ${std.path.join(root, FAB)}"
+}
+
+/// Reads Fab's ZIP without extracting it, and answers its version once it fits `engine`.
+fn inspect_fab(source: str, engine: Engine) -> str needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let names = entries_of(source, FAB_ZIP)?
+    for name in names {
+        if !name.starts_with("$FAB/") && name != "Engine/" && name != "Engine/Plugins/" {
+            fail kit.failed("the ZIP holds $name outside $FAB; it is not a Linux Fab plugin ZIP")
+        }
+    }
+    let links = links_in(source)?
+    if !links.is_empty() { fail kit.failed("the ZIP holds a symbolic link: ${links[0]}") }
+    if !names.contains(DESCRIPTOR) { fail kit.failed("the ZIP has no $DESCRIPTOR") }
+    if !names.contains(MODULES) { fail kit.failed("the ZIP has no Linux editor binaries ($MODULES)") }
+    let libraries: Vec<str> = []
+    for name in names { if (try std.text.strip_prefix(name, "$BINARIES/")) is .Ok(library) { libraries.push(library) } }
+    checked_fab(engine, metadata(source, DESCRIPTOR)?, metadata(source, MODULES)?, libraries)?
+}
+
+fn metadata(source: str, name: str) -> std.json.Value needs { std.sys.Process } fails { kit.Failed } {
+    let text = kit.capture(["unzip", "-p", source.clone(), name.clone()], LISTING_SECONDS)?
+    if text.len() > MOST_METADATA { fail kit.failed("$name in the ZIP is too large") }
+    json_object(name, text)?
+}
+
+fn install_fab(archive: str, replace: bool)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let root = engine_root()?
+    let source = physical(archive)?
+    let engine = engine_facts(root)?
+    let name = std.path.file_name(source) ?? ""
+    if (try std.text.strip_prefix(name, "Linux_Fab_")) is .Ok(rest) && version_of(rest) is .Some((major, minor)) {
+        if major != engine.major || minor != engine.minor {
+            fail kit.failed("$name is for Unreal ${rest.split("_")[0]}, but the engine is ${engine.major}.${engine.minor}")
+        }
+    }
+    let version = inspect_fab(source, engine)?
+    let target = std.path.join(root, FAB)
+    let installed = std.sys.Fs.exists(target) ?? false
+    if installed && !replace { fail kit.failed("Fab is already installed at $target; pass --replace to upgrade it") }
+
+    let shared = std.path.parent(root) ?? "/"
+    let staging = std.path.join(shared, ".fab-install-${unique()}")
+    make_folders(staging)?
+    defer std.sys.Fs.remove_tree(staging) ?? ()
+    extract(source, staging)?
+    let staged = std.path.join(staging, FAB)
+    if !is_file(std.path.join(staging, DESCRIPTOR)) { fail kit.failed("extracting the ZIP produced no Fab.uplugin") }
+    if !installed {
+        moved(staged, target)?
+        kit.print("Installed Fab $version at $target\n")?
+        return
+    }
+    let old = fab_version(read_json(std.path.join(root, DESCRIPTOR))?)
+    let kept = std.path.join(shared, "fab-previous/${std.path.file_name(root) ?? ""}-Fab-$old-${std.time.wall_ns() / 1_000_000}")
+    make_folders(std.path.parent(kept) ?? "/")?
+    moved(target, kept)?
+    moved(staged, target) catch { failure => {
+        moved(kept, target)?
+        fail failure
+    } }
+    kit.print("Installed Fab $version at $target; previous version moved to $kept\n")?
+}
+
+fn moved(from: str, to: str) needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.rename(from, to) catch { e => fail kit.failed("cannot move $from to $to: ${e.kind.message()}") }
+}

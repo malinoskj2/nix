@@ -1,0 +1,142 @@
+namespace closeout
+
+/// A file inventory, equal to a later one only if nothing came, went or changed its kind.
+@derive(std.Eq)
+struct Taken {
+    tracked: Vec<str>
+    untracked: Vec<str>
+    ignored: Vec<str>
+    temporary: Vec<str>
+    /// Directories Git removal can't empty: it can't read, enter or write them.
+    closed: Vec<str>
+    sorted: Sorted
+}
+
+/// The ref that must hold the worktree's commits, once it does.
+fn Closeout.find_destination(c: Closeout) -> str needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let into: Option<str> = if c.landing is .Some(landing) { .Some(landing.landed.clone()) } else { c.args.into.clone() }
+    let parent = text(c.info, "parentWorktreeId")
+    if into.is_none() && !parent.is_empty() { into = c.merged_parent("id:$parent")? }
+    let destination = into ?? c.git(["-C", c.main.clone(), "symbolic-ref", "-q", "HEAD"])?.line() ??
+        fail kit.failed("main checkout ${c.main} has a detached HEAD; pass --into")
+    if c.in_checkout(["rev-parse", "-q", "--verify", "$destination^{commit}"])?.code != 0 { fail kit.failed("no such ref $destination") }
+    if !c.is_merged(destination)? {
+        let missing = c.in_checkout(["log", "--oneline", "-n", "20", "$destination..HEAD"])?
+        fail kit.failed("${c.path} has commits that aren't in $destination:\n${(std.bytes.to_str(missing.output) ?? "").trim_end()}")
+    }
+    destination
+}
+
+/// The HEAD of the parent worktree, if it holds the commits.
+priv fn Closeout.merged_parent(c: Closeout, selector: str) -> Option<str> needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let shown: Option<std.json.Value> = try show_worktree(selector)
+    let path = text(shown ?? return .None, "path")
+    if path.is_empty() { return .None }
+    let known = finish(Job { argv: ["safe-git", "--main", c.main.clone(), "--main-of", path.clone()], quiet: true })?
+    if known.code != 0 { return .None }
+    let head = c.git(["-C", path, "rev-parse", "-q", "--verify", "HEAD^{commit}"])?.line() ?? return .None
+    if c.is_merged(head)? { .Some(head) } else { .None }
+}
+
+/// Whether `ref` holds the commits themselves or, unless nix-land merged them, an exact rebased copy.
+priv fn Closeout.is_merged(c: Closeout, ref: str) -> bool needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let compared = c.history(["merge-base", "--is-ancestor", c.head.clone(), ref.clone()])?.code
+    if compared == 0 { return true }
+    if compared != 1 { fail kit.failed("can't compare history in ${c.path} with $ref") }
+    if c.landing is .Some(landing) && landing.tool == "nix-land" { return false }
+    let fork = c.history(["merge-base", "--all", ref.clone(), c.head.clone()])?.line() ?? return false
+    if fork.contains("\n") { return false }
+    let commits = std.num.parse_u64(c.history(["rev-list", "--count", "$fork..${c.head}"])?.line() ?? return false) ?? return false
+    if commits == 0 { return false }
+    let base = c.history(["rev-parse", "--verify", "--quiet", "$ref~$commits"])?.line() ?? return false
+    if c.history(["merge-base", "--is-ancestor", fork.clone(), base.clone()])?.code != 0 { return false }
+    for range in ["$fork..${c.head}", "$base..$ref"] {
+        let merges = c.history(["rev-list", "--merges", "-n", "1", range.clone()])?
+        if merges.code != 0 || !merges.output.is_empty() { return false }
+    }
+    let reviewed = c.series("$fork..${c.head}")?
+    let landed = c.series("$base..$ref")?
+    reviewed.code == 0 && landed.code == 0 && !reviewed.output.is_empty() && reviewed.output == landed.output
+}
+
+/// A patch ID ignores whitespace and cannot establish order or multiplicity. Compares the exact
+/// linear suffix, including old/new blob IDs for binary changes.
+priv fn Closeout.series(c: Closeout, range: str) -> Ended needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    c.history(["log", "--no-renames", "--raw", "--no-abbrev", "-z", "--format=%x00%an%x00%ae%x00%B%x00", range.clone()])?
+}
+
+/// Checks that the reviewed commit is still the HEAD and its landing is published.
+fn Closeout.check_landing(c: Closeout) needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let .Some(landing) = c.landing else { return }
+    if c.head != landing.expected { fail kit.failed("HEAD differs from the reviewed revision ${landing.expected}") }
+    let published = if landing.tool == "repo-land" { "refs/repo-land/landed" } else { "refs/heads/main" }
+    let tip = c.history(["show-ref", "--verify", "--hash", published.clone()])?.line() ?? fail kit.failed("no verified landing ref $published")
+    let named = c.history(["rev-parse", "--verify", "${landing.landed}^{commit}"])?.line() ?? ""
+    if named != landing.landed { fail kit.failed("invalid landed commit ${landing.landed}") }
+    if c.history(["merge-base", "--is-ancestor", landing.landed.clone(), tip])?.code != 0 {
+        fail kit.failed("${landing.landed} is not published in $published")
+    }
+}
+
+/// Checks that the checkout has no unfinished work Git would lose.
+fn Closeout.check_tracked(c: Closeout) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    for flag in ["locked", "rebase-apply", "rebase-merge", "MERGE_HEAD", "CHERRY_PICK_HEAD", "REVERT_HEAD", "sequencer", "index.lock"] {
+        if std.sys.Fs.exists("${c.admin}/$flag") ?? true { fail kit.failed("locked or unfinished work in ${c.path} ($flag)") }
+    }
+    let flags = c.in_checkout(["ls-files", "-v", "-z"])?
+    if flags.code != 0 { fail kit.failed("cannot verify index flags in ${c.path}") }
+    for entry in flags.names()? { if !entry.starts_with("H ") { fail kit.failed("hidden or unresolved index entries in ${c.path}") } }
+    let status = c.in_checkout(["status", "--porcelain", "--untracked-files=no", "--ignore-submodules=all"])?
+    if status.code != 0 { fail kit.failed("can't check tracked files in ${c.path}") }
+    if !status.output.is_empty() { fail kit.failed("${c.path} has uncommitted changes:\n${(std.bytes.to_str(status.output) ?? "").trim_end()}") }
+    if c.in_checkout(["rev-parse", "--verify", "HEAD"])?.line() != .Some(c.head.clone()) { fail kit.failed("HEAD changed in ${c.path}; run closeout again") }
+}
+
+/// Lists everything in the checkout and sorts it into evidence and build files.
+fn Closeout.take_inventory(c: Closeout) -> Taken needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let temporary = "${c.path}/.tmp"
+    let kind: Option<std.sys.Stat> = try std.sys.Fs.stat(temporary)
+    if kind is .Some(stat) && stat.kind == .Symlink { fail kit.failed("refusing a symlink at $temporary") }
+    let files = Files {
+        tracked: c.listed(["ls-files", "-z"], "tracked")?,
+        untracked: c.listed(["ls-files", "-z", "--others", "--exclude-standard"], "untracked")?,
+        ignored: c.listed(["ls-files", "-z", "--ignored", "--others", "--exclude-standard"], "ignored")?,
+        temporary: if kind is .Some(stat) && stat.kind == .Dir {
+            c.find(words(".tmp -type d ( ! -readable -o ! -executable ) -prune -o ( -type f -o -type l ) -print0"), "can't list files in $temporary")?
+        } else { [] },
+    }
+    let special = c.find(
+        words(". -mindepth 1 ! -path ./.git ( -name .git -o -name .tmp-sweep-keep -o ! ( -type d -o -type f -o -type l ) ) -print0 -quit"),
+        "can't check for pins or nested checkouts in ${c.path}",
+    )?
+    if !special.is_empty() { fail kit.failed("pin, nested checkout or special file: ${special[0]}") }
+    let closed = c.find(
+        words(". -type d ( ! -readable -o ! -executable ) -prune -print0 -o -type d ! -writable -print0"), "can't scan ${c.path} for read-only directories",
+    )?
+    let sorted = sort_files(c.path, c.main, files) catch {
+        failure => fail kit.failed("cannot verify reproducible files in ${c.path}: ${failure.message}"),
+    }
+    Taken {
+        tracked: files.tracked.clone(), untracked: files.untracked.clone(), ignored: files.ignored.clone(), temporary: files.temporary.clone(), closed, sorted,
+    }
+}
+
+priv fn Closeout.listed(c: Closeout, argv: Vec<str>, kind: str) -> Vec<str> needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let found = c.in_checkout(argv)?
+    if found.code != 0 { fail kit.failed("can't list $kind files in ${c.path}") }
+    let names = found.names()?
+    names.sort()
+    names
+}
+
+priv fn Closeout.find(c: Closeout, tests: Vec<str>, refusal: str) -> Vec<str> needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let argv: Vec<str> = ["find"]
+    argv.append_cloned(tests)
+    let found = finish(Job { argv, folder: c.path.clone() })?
+    if found.code != 0 { fail kit.failed(refusal) }
+    let names = found.names()?
+    names.sort()
+    names
+}
+
+priv fn words(line: str) -> Vec<str> { line.split(" ") }

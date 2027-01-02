@@ -160,9 +160,9 @@ Rebase [`host-git-guard.patch`](../pkgs/vendor/orca-ade/host-git-guard.patch), w
 `gh` and `glab` through the [host Git wrapper](agent-sandbox-orca.md#orcas-own-git-on-the-host), and
 check that no new code spawns them without `resolveCommand` in `wsl-command-resolution.ts`: `rg -n
 "(spawn|execFile)(Sync)?\(\s*'(git|gh|glab)'" src --glob '!*.test*' --glob '!*.spec.ts' --glob
-'!*-ssh-shim.cjs'` should list nothing. A new Git option that runs a program goes in `host-git.sh`
-and its test. The wrapper runs `pkgs.unstable.git`, since it switches hooks off per event, which
-needs Git 2.56; after a Git update, compare its `events` list with githooks(5) and check new
+'!*-ssh-shim.cjs'` should list nothing. A new Git option that runs a program goes in
+[`orca-host-git`](../pkgs/cli/orca-host-git) and `test-host-git.sh`. The wrapper runs `pkgs.unstable.git`, since it switches hooks off per event, which
+needs Git 2.56; after a Git update, compare `EVENTS` in `trusted.blood` with githooks(5) and check new
 commands against its host list, which must only hold commands that need the network or the
 credential helpers and never read attributes, format commits or start help. The jail hides worktrees
 outside the repository, so also check that no newly jailed command prunes or repairs other
@@ -170,7 +170,7 @@ worktrees; the wrapper skips `worktree prune`, `gc` and `maintenance`, and turns
 housekeeping everywhere. A new subcommand that starts gc or maintenance needs the same treatment. In
 `~/nix` the wrapper relies on Git listing the ref a symbolic ref leads to, not the symbolic ref, in
 the `reference-transaction` hook's `prepared` input, and on a new per-worktree ref namespace being
-added to `host-git-ref-guard.sh`; the test's redirected commits fail if either changes. The jail is
+added to its `ref-guard.sh`; the test's redirected commits fail if either changes. The jail is
 bubblewrap, at least 0.9 for `--bind-fd`, so `checks.orca-host-git` runs it in the build.
 
 ## Default base branches
@@ -718,7 +718,7 @@ from a transient user unit, leaves the terminal daemon for the new Orca to reatt
 Orca sender identity, so `orchestration send` refuses it (`no_active_sender_terminal`); it reports
 the outcome to the calling chat with `agent send`, and retries only with `--retry-request`. Orca
 refuses that for a bot's session in a group room, so a restart run from one needs `--notify-chat`.
-If Orca changes that command's flags, receipt or refusal codes, follow them in `classifyReply`.
+If Orca changes that command's flags, receipt or refusal codes, follow them in `classify` (`src/orca.blood`).
 
 ## Checks after an update
 

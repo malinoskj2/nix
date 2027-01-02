@@ -1,0 +1,11 @@
+Package {
+    name: "local-models"
+    entry: "models.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]
+    deps: [
+        Dep { name: "kit", caps: [.Env, .Process, .Stdio] }
+        Dep { name: "broker", caps: [.Env, .Fs, .Net] }
+        Dep { name: "regex", source: .Blood }
+    ]
+    ffi: Ffi {}
+}

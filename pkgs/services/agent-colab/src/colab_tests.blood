@@ -1,0 +1,78 @@
+namespace colab.tests
+
+priv fn job(text: str) -> std.json.Value fails { std.json.Bad } { std.json.Value.parse(text)? }
+
+test "a job is described by its phase, note or error" {
+    for (text, want, code) in [
+        ("{\"id\":\"c1\",\"state\":\"running\",\"phase\":\"run\",\"gpu\":\"L4\"}", "c1 running (run on L4)", 3u8),
+        ("{\"id\":\"c1\",\"state\":\"queued\",\"note\":\"2 jobs before it\"}", "c1 queued: 2 jobs before it", 3u8),
+        ("{\"id\":\"c1\",\"state\":\"failed\",\"reason\":\"EXIT\",\"error\":\"it ended with 3\"}", "c1 failed: EXIT, it ended with 3", 4u8),
+        ("{\"id\":\"c1\",\"state\":\"cancelled\"}", "c1 cancelled", 4u8),
+        ("{\"id\":\"c1\",\"state\":\"done\"}", "c1 done", 0u8),
+    ] {
+        assert colab.describe(job(text)?) == want
+        assert colab.code_of(job(text)?) == code
+    }
+}
+
+test "the units used show a limit only when there is one" {
+    let limited = job("{\"signedIn\":true,\"today\":{\"units\":3.25,\"cap\":15},\"balance\":{\"units\":80.5}}")?
+    assert colab.overview(limited) == "3.25 of 15 compute units used today, 80.5 left on the account\nno machine is running"
+    let free = job("{\"signedIn\":true,\"today\":{\"units\":3.25,\"cap\":null},\"balance\":null}")?
+    assert colab.overview(free) == "3.25 compute units used today\nno machine is running"
+}
+
+test "a missing sign-in and a problem are shown" {
+    let text = colab.overview(job("{\"today\":{\"units\":0},\"problem\":{\"text\":\"still listed\",\"since\":\"noon\"}}")?)
+    assert text.contains("NO SIGN-IN")
+    assert text.contains("PROBLEM since noon: still listed")
+}
+
+test "result names stay in their folder" {
+    for good in ["a", "a/b.txt", "a/b/c/d/e", "A-1_2.bin"] { assert colab.is_safe_path(good) }
+    for bad in ["", "/a", "a/", "a//b", "..", "a/../b", ".h", "a b", "a/b/c/d/e/f", "a\n", "é"] { assert !colab.is_safe_path(bad) }
+    assert colab.are_distinct(["a", "ab", "b/a"])
+    assert !colab.are_distinct(["a", "a"])
+    assert !colab.are_distinct(["a/b", "a"])
+}
+
+test "a result with an unsafe file is refused whole" {
+    let sha = "a".repeat(64)
+    let good = "{\"name\":\"a\",\"size\":1,\"sha256\":\"$sha\"}"
+    assert colab.outputs_of(job("{\"outputs\":[$good]}")?)?.len() == 1
+    for bad in [
+        "{\"name\":\"../a\",\"size\":1,\"sha256\":\"$sha\"}",
+        "{\"name\":\"b\",\"size\":-1,\"sha256\":\"$sha\"}",
+        "{\"name\":\"b\",\"size\":2147483649,\"sha256\":\"$sha\"}",
+        "{\"name\":\"b\",\"size\":1,\"sha256\":\"${"A".repeat(64)}\"}",
+        "{\"name\":\"a/b\",\"size\":1,\"sha256\":\"$sha\"}",
+    ] { assert (try colab.outputs_of(job("{\"outputs\":[$good,$bad]}")?)) is .Err }
+}
+
+test "equal folders pack to equal bytes and leave .git out" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("colab")?
+        defer dir.close_quiet()
+        let root = dir.path()
+        let sources: Vec<colab.Source> = []
+        for (name, time) in [("one", "2026-01-01T00:00:00Z"), ("two", "2026-02-02T00:00:00Z")] {
+            std.sys.Fs.make_dir_all("$root/$name/.git")?
+            std.sys.write_text("$root/$name/.git/$name", name)?
+            std.sys.write_text("$root/$name/run.sh", "echo\n")?
+            std.sys.Fs.set_times("$root/$name/run.sh", .Omit, .At { value: std.time.parse_rfc3339(time)? })?
+            let _ = colab.packed(.Some("$root/$name"), "$root/$name.tar.gz", mut sources)?
+        }
+        assert sources[0].sha256 == sources[1].sha256
+        assert (try colab.packed(.Some("$root/none"), "$root/none.tar.gz", mut sources)) is .Err
+    }
+}
+
+test "settings are a JSON object" {
+    provide { std.sys.Host } {
+        assert colab.settings_of(.None)?.encode() == "{}"
+        assert colab.settings_of(.Some("{\"seed\":1}"))?.encode() == "{\"seed\":1}"
+        for bad in ["[1]", "{", "@/nonexistent"] {
+            assert (try colab.settings_of(.Some(bad.clone()))) is .Err(failure) && failure.code == 2
+        }
+    }
+}

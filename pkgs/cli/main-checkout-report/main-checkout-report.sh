@@ -13,16 +13,15 @@ USAGE
 }
 
 case ${1:-} in
-  '') ;;
   -h | --help)
     usage
     exit 0
     ;;
-  *)
-    usage >&2
-    exit 2
-    ;;
 esac
+if (($#)); then
+  echo "main-checkout-report: takes no arguments, got '$1'; see main-checkout-report --help" >&2
+  exit 2
+fi
 
 orca=${ORCA_CLI_COMMAND:-orca-ide}
 

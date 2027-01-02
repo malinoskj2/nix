@@ -1,0 +1,181 @@
+namespace qwen
+
+priv const LOAD_TIMEOUT_S: u64 = 24 * 60 * 60
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Open OpenCode on a local model, which loads on demand and unloads when idle.\n\nThe default model is Qwen 4 35B-A3B on Basalt, or on llama.cpp until qwen-prompt has prepared Basalt's pack. Everything from the first argument that isn't one of these options goes to OpenCode.",
+    after_help: "Exit codes: OpenCode's own, 130 after an interruption, 2 for a refused command line, 1 for any other failure.\n\nExample:\n  qwen-opencode --uncensored --idle-minutes 15 ~/projects/app",
+)
+pub struct ChatArgs {
+    @cli.Command(help: "Serve Qwen 4 35B-A3B Uncensored")
+    uncensored: bool
+    @cli.Command(help: "Serve Ternary Bonsai 2.5 27B through llama.cpp")
+    bonsai: bool
+    @cli.Command(help: "Serve Qwen 4 35B-A3B through llama.cpp instead of Basalt")
+    llama: bool
+    @cli.Command(value_name: "MINUTES", help: "Unload the model and free its VRAM after this long without requests [default: 5]")
+    idle_minutes: Option<str>
+    @cli.Command(hidden: true, help: "Gone")
+    strata: bool
+    @cli.Command(hidden: true, help: "Gone")
+    moe: bool
+    @cli.Command(positional: true, allow_hyphen_values: true, trailing_var_arg: true, value_name: "OPENCODE_ARG", help: "Passed on to OpenCode")
+    forward: Vec<str>
+}
+
+priv const OWN_FLAGS: [str; 7] = ["--uncensored", "--bonsai", "--llama", "--strata", "--moe", "-h", "--help"]
+
+/// The command line with `--` in front of OpenCode's arguments, which start at the first one that
+/// isn't an option of this program.
+fn with_divider(args: [str]) -> Vec<str> {
+    let at: u64 = 0
+    while at < args.len {
+        if args[at] == "--idle-minutes" { at += 2; continue }
+        if !among(args[at], OWN_FLAGS) && !args[at].starts_with("--idle-minutes=") { break }
+        at += 1
+    }
+    if at >= args.len { return args.to_vec() }
+    let divided = args[0..at].to_vec()
+    divided.push("--")
+    for arg in args[at..args.len] { divided.push(arg.clone()) }
+    divided
+}
+
+/// One model an OpenCode session offers.
+pub struct Offer { pub source: Source, pub alias: str, pub title: str, pub server_title: str }
+
+pub struct Session {
+    pub offers: Vec<Offer>
+    pub idle_minutes: f64
+    pub log_name: str
+    /// Printed before "loads on demand".
+    pub announce: str = ""
+    pub program: str = "opencode"
+    pub args: Vec<str>
+    /// Whether OpenCode also gets its configuration as a file.
+    pub own_file: bool = true
+}
+
+fn idle_minutes_in(text: str) -> f64 fails { kit.Failed } {
+    let .Some(minutes) = finite(text) else { fail kit.usage("--idle-minutes isn't a number: $text") }
+    if minutes <= 0.0 || minutes > 1_000_000_000.0 { fail kit.usage("--idle-minutes must be positive") }
+    minutes
+}
+
+fn run_interactive(args: ChatArgs, config: Settings) -> u8
+    needs {
+        std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio,
+    }
+    fails { kit.Failed }
+{
+    for (given, name) in [(args.strata, "--strata"), (args.moe, "--moe")] {
+        if given { fail kit.usage("$name is gone: use --uncensored for Qwen 4 35B-A3B Uncensored") }
+    }
+    let idle_minutes = idle_minutes_in(args.idle_minutes ?? config.idle_minutes)?
+    if args.bonsai && args.uncensored { fail kit.usage("--bonsai cannot be combined with --uncensored") }
+    if args.llama && (args.bonsai || args.uncensored) { fail kit.usage("--llama selects Qwen 4 and takes no other model") }
+
+    let model: Model = if args.bonsai { .Bonsai } else if args.uncensored { .Uncensored } else { .Regular }
+    let source = Source { model }
+    if model == .Regular && !args.llama { source.pack = prepared_pack(config) ?? "" }
+    require_programs(config.env, ["opencode", source.server(), SUPERVISOR, "llama-swap", "curl"])?
+    if source.pack == "" { source.path = resolve_model(config, model.alias(), model.file())? }
+    check_open_code(config.env, "opencode")?
+
+    let (alias, variant, server_title) = match model {
+        .Bonsai => (model.alias(), "bonsai", "Ternary Bonsai 2.5 27B OpenCode"),
+        .Uncensored => ("qwen", "uncensored", "Qwen OpenCode (uncensored)"),
+        .Regular => ("qwen", "regular", "Qwen OpenCode (regular)"),
+    }
+    let forward: Vec<str> = ["--standalone"]
+    for arg in args.forward { forward.push(arg.clone()) }
+    let session = Session {
+        offers: [Offer { source, alias: alias.clone(), title: model.title(), server_title }],
+        idle_minutes,
+        log_name: "qwen-opencode-$variant",
+        announce: "qwen-opencode: ${model.alias()}",
+        args: forward,
+    }
+    serve_open_code(config, session, config.env) { port => .Ok(only_local(port, listed_in(session.offers), alias)) }?
+}
+
+fn listed_in(offers: Vec<Offer>) -> Vec<Listed> { [listed(offer.source.model, offer.alias, offer.title) for offer in offers] }
+
+/// Runs OpenCode with a llama-swap of its own, which starts the offered models when asked. `content`
+/// is OpenCode's configuration for llama-swap's port, and `env` the environment it starts in.
+fn serve_open_code(config: Settings, session: Session, env: std.sys.EnvMap, content: u64 -> Result<str, kit.Failed>) -> u8
+    needs {
+        std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio,
+    }
+    fails { kit.Failed }
+{
+    let stops = Stops.watch(true)?
+    let code = try {
+        let folder = private_folder("qwen-opencode", config.env)?
+        let ended = try session_in(config, session, env, folder, stops, content)
+        std.sys.Fs.remove_tree(folder) ?? ()
+        ended?
+    }
+    Stops.close(move stops)
+    code?
+}
+
+priv fn session_in(config: Settings, session: Session, env: std.sys.EnvMap, folder: str, stops: Stops, content: u64 -> Result<str, kit.Failed>) -> u8
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Net, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let key = random_hex(24)?
+    let served: Vec<Served> = []
+    for offer in session.offers {
+        let port = free_port()?
+        let server = server_command(config, offer.source, .{ alias: offer.alias.clone(), port, key: key.clone(), folder: folder.clone() })?
+        let words = leased_server(config, offer.source, supervised(config, guarded(config, server)))?
+        served.push(.{
+            alias: offer.alias.clone(), title: offer.server_title.clone(), port, words: guarded(config, words),
+            ttl_s: (session.idle_minutes * 60.0).ceil().to_u64(),
+        })
+    }
+    let plan = SwapPlan { folder: folder.clone(), port: free_port()?, key: key.clone(), load_timeout_s: LOAD_TIMEOUT_S, shows_loading: true }
+    let own_file: Option<str> = if session.own_file { .Some("$folder/opencode.json") } else { .None }
+    let harness_env = open_code_environment(env, content(plan.port)?, key, own_file)?
+    let log = SessionLog.open(config.state, session.log_name, KEPT_LOGS, LOG_LIMIT)?
+    if session.announce != "" {
+        std.sys.Stdio.eprintln("${session.announce} loads on demand and unloads after ${plain(session.idle_minutes)} min idle; log: ${log.path}")
+    }
+    let swap = Swap.start(config, plan, served, .Some(move log), stops)?
+    let words: Vec<str> = [session.program.clone()]
+    for arg in session.args { words.push(arg.clone()) }
+    // OpenCode stays in the terminal's foreground group and handles Ctrl-C itself.
+    let started = try Work.start(guarded_child(config, words), harness_env, .{
+        stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    })
+    match move started {
+        .Err(reason) => { Swap.stop(move swap, config); fail reason },
+        .Ok(opened) => {
+            let harness = move opened
+            let code = try attend(mut harness, mut swap, stops)
+            Swap.stop(move swap, config)
+            harness.stop(10, false)
+            Work.close(move harness)
+            code?
+        },
+    }
+}
+
+priv fn attend(mut harness: Work, mut swap: Swap, stops: Stops) -> u8
+    needs { std.sys.Fs, std.sys.ProcSys, std.sys.Signals }
+    fails { kit.Failed }
+{
+    loop {
+        if harness.ended_within(SLICE_NS)? is .Some(exit) { return status_of(exit) }
+        swap.follow()?
+        if stops.next() is .Some(signal) {
+            harness.send(signal.number(), false)
+            fail interrupted()
+        }
+    }
+}
+
+/// `5`, not `5.0`.
+fn plain(number: f64) -> str { std.text.strip_suffix("$number", ".0") ?? "$number" }

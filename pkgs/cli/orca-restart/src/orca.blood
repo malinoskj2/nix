@@ -1,0 +1,114 @@
+namespace restart
+
+const SESSION: str = "orca_session_id:"
+const CHAT_PANE: str = "structured-agent-session"
+
+/// The codes after which a request may still have been carried out.
+const UNKNOWN_OUTCOMES: [str; 3] = ["runtime_timeout", "runtime_unavailable", "operation_unknown"]
+
+/// What Orca said about a request. Only its JSON answer says what happened: after a timeout or an
+/// unreadable answer, the request may have gone through.
+pub enum Answer {
+    Done { result: std.json.Value }
+    Refused { code: str, message: str }
+    Unknown { code: str, message: str, request: Option<str> }
+}
+
+fn text_at(value: std.json.Value, key: str) -> Option<str> {
+    let found = (value.get(key) ?? .Null).as_str() ?? ""
+    if found.is_empty() { .None } else { .Some(found) }
+}
+
+fn object_at(value: std.json.Value, key: str) -> std.json.Value {
+    let found = value.get(key) ?? .Null
+    if found.is_object() { found } else { .Null }
+}
+
+fn is_true(value: std.json.Value, key: str) -> bool { (value.get(key) ?? .Null).as_bool() ?? false }
+
+priv fn first_line(text: str) -> str {
+    let lines = text.trim().lines()
+    if lines.is_empty() { "" } else { lines[0].clone() }
+}
+
+/// Runs an Orca command and answers the `result` of its JSON.
+fn orca(ide: str, args: Vec<str>, what: str, seconds: u64) -> std.json.Value needs { std.sys.Process } fails { kit.Failed } {
+    let ran = call_orca(ide, args, seconds)
+    if ran.stdout.trim().is_empty() {
+        let reason = first_line(ran.stderr)
+        fail kit.failed("$what: exit ${ran.status}${if reason.is_empty() { "" } else { ": $reason" }}")
+    }
+    read_result(ran.stdout, what)?
+}
+
+fn call_orca(ide: str, args: Vec<str>, seconds: u64) -> Ran needs { std.sys.Process } {
+    let argv: Vec<str> = [ide.clone()]
+    for arg in args { argv.push(arg.clone()) }
+    argv.push("--json")
+    call(argv, seconds, .None)
+}
+
+fn read_result(text: str, what: str) -> std.json.Value fails { kit.Failed } {
+    let answer = std.json.Value.parse(text) catch { _ => fail kit.failed("$what: output is not JSON") }
+    if !answer.is_object() { fail kit.failed("$what: output is not a JSON object") }
+    if !is_true(answer, "ok") {
+        let error = answer.get("error") ?? .Null
+        fail kit.failed("$what: ${if error.is_object() { text_at(error, "message") ?? "unknown error" } else { "ok is not true" }}")
+    }
+    object_at(answer, "result")
+}
+
+fn classify(ran: Ran) -> Answer {
+    let answer = std.json.Value.parse(ran.stdout) catch {
+        std.json.Bad { .. } => {
+            let reason = first_line(ran.stderr)
+            return .Unknown { code: "exit ${ran.status}", message: if reason.is_empty() { "no JSON answer" } else { reason }, request: .None }
+        },
+    }
+    if !answer.is_object() { return .Unknown { code: "exit ${ran.status}", message: "answer is not a JSON object", request: .None } }
+    if is_true(answer, "ok") {
+        let result = object_at(answer, "result")
+        if text_at(result, "status") != .Some("refused") { return .Done { result } }
+        return .Refused { code: text_at(result, "code") ?? "refused", message: text_at(result, "message") ?? "refused" }
+    }
+    let error = object_at(answer, "error")
+    let code = text_at(error, "code") ?? "runtime_error"
+    let message = first_line(text_at(error, "message") ?? "unknown error")
+    if !UNKNOWN_OUTCOMES.to_vec().contains(code) { return .Refused { code, message } }
+    .Unknown { code, message, request: text_at(object_at(error, "data"), "orchestrationRequestId") }
+}
+
+pub struct Status { pub pid: Option<u64>, pub running: bool, pub version: Option<str> }
+
+fn orca_status(ide: str) -> Status needs { std.sys.Process } fails { kit.Failed } {
+    let result = orca(ide, ["status"], "orca-ide status", 30)?
+    let app = object_at(result, "app")
+    let pid = (app.get("pid") ?? .Null).as_u64() ?? 0
+    let running = is_true(app, "running")
+    Status { pid: if running && pid > 1 { .Some(pid) } else { .None }, running, version: text_at(object_at(result, "runtime"), "appVersion") }
+}
+
+/// The paused bots' names in lower case.
+fn paused_bots(ide: str) -> Vec<str> needs { std.sys.Process } fails { kit.Failed } {
+    let paused: Vec<str> = []
+    for bot in items_at(orca(ide, ["bot", "list"], "orca-ide bot list", 60)?, "bots") {
+        if is_true(bot, "paused") && text_at(bot, "name") is .Some(name) { paused.push(name.lower()) }
+    }
+    paused
+}
+
+fn items_at(value: std.json.Value, key: str) -> Vec<std.json.Value> {
+    let found: Vec<std.json.Value> = []
+    let .List { items } = value.get(key) ?? .Null else { return found }
+    for i in 0..items.len() { found.push(items[i].clone()) }
+    found
+}
+
+fn bare_session(id: str) -> str { std.text.strip_prefix(id, SESSION) ?? id }
+
+/// Whether a process's executable is the desktop Orca.
+fn is_orca(executable: Option<str>) -> bool {
+    let .Some(path) = executable else { return false }
+    let name = std.path.file_name(path) ?? ""
+    path.contains("orca") && path.contains("/") && [".orca-ide-wrapped", "orca-ide", "electron"].to_vec().contains(name)
+}

@@ -147,6 +147,8 @@ codex_socket_dir=$runtime/agent-sandbox-codex
 model_stage_dir=$runtime/local-models
 basalt_bridge_dir=$runtime/basalt-a3b-bridge
 dory_bridge_dir=$runtime/dory2
+# The folder above it holds the host's own socket, which tells and allows more.
+memory_service_dir=$runtime/agent-memory/sandbox
 gallery_registry=$HOME/.local/state/media-gallery
 gflow_home=$HOME/.local/share/gflow-cli
 dev_bin=${DEV_BIN:-$HOME/.local/dev-bin}
@@ -1248,6 +1250,12 @@ args=(
 if [[ -z $work ]]; then
   if [[ -d $dory_bridge_dir ]]; then
     args+=(--mount "type=bind,src=$dory_bridge_dir,dst=/run/dory2,readonly")
+  fi
+  if [[ -d $memory_service_dir ]]; then
+    args+=(
+      --mount "type=bind,src=$memory_service_dir,dst=/run/agent-memory,readonly"
+      --env AGENT_MEMORY_SOCKET=/run/agent-memory/agent-memory.sock
+    )
   fi
   # The driver adds GLCache to a configured cache path but never creates the path itself: without
   # it, it silently caches nothing.

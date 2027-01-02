@@ -60,9 +60,9 @@ architectures in the package.
 
 `llama-cpp-cuda`, which serves Qwen 4's llama.cpp fallback, is
 `nixpkgs-unstable`'s llama.cpp built with CUDA, so any update that moves
-`nixpkgs-unstable` can move it. `checks.<system>.qwen-prompt` only builds it:
+`nixpkgs-unstable` can move it. `checks.<system>.host-home` only builds it:
 a release that renames or drops the MTP draft, `--mmproj` or Q4_0 KV cache
-arguments in [`pkgs/services/qwen-prompt/models.ts`](../pkgs/services/qwen-prompt/models.ts)
+arguments in [`pkgs/services/qwen-prompt/src/models.blood`](../pkgs/services/qwen-prompt/src/models.blood)
 fails only once Qwen 4 loads. After such an update, load it on llama.cpp with
 a one-line prompt, `qwen-prompt --llama --prompt-file <file>`, and check that
 it answers; a failed load leaves llama-server's error in the session log under
@@ -252,9 +252,12 @@ with `nix flake update`. [Secrets](secrets.md) depend on its
 `system.build.sops-nix-manifest` and the manifest's JSON fields:
 `hosts/common/optional/secret-store.nix` gives the unit an `ExecCondition`, so
 a missing file or key withdraws everything instead of failing the switch, and
-replaces its `ExecStart` with a wrapper that deploys only the secrets present
-in the file. After an update, build `checks.x86_64-linux.secrets-eval` to verify
-that invalid secret declarations fail evaluation.
+replaces its `ExecStart` with `secrets-install`
+(`pkgs/services/secrets-install`), which deploys only the secrets present in the
+file. After an update, build `checks.x86_64-linux.secrets-eval` to verify that
+invalid secret declarations fail evaluation, and
+`checks.x86_64-linux.secrets-install-parity`, which runs `secrets-install` and its
+Bash predecessor on the same stores.
 
 ## Inputs pinned to a commit
 
@@ -434,13 +437,13 @@ Treat a bump as a hardware change and test it on the device.
   [`codex-model-config.nix`](../pkgs/sandbox/agent-sandbox/codex-model-config.nix) lists
   settings by model (GPT-6.3 Astra's 872k window, compacting at 400k), and they
   reach a session on that model three ways: the host's and the sandbox's
-  `codex` wrappers ([`codex-model.sh`](../pkgs/sandbox/agent-sandbox/codex-model.sh)) add
+  `codex` wrappers ([`codex-model-overrides`](../pkgs/cli/codex-model-overrides)) add
   them as `-c` overrides when the model Codex will pick names it: `-m`/`--model`,
   else `-c model=`, else the `-p`/`--profile` file `<name>.config.toml`, else
   `config.toml`'s top-level `model` (an unreadable file counts as no model). They
   leave a launch alone whose first word that isn't an option or an option's value
   is `app-server` or `mcp-server`, so the wrapper must know which options take a
-  value: add any new top-level one to its list. Orca's Chat adds them to the
+  value: add any new top-level one to `TAKES_VALUE` in its `src/launch.blood`. Orca's Chat adds them to the
   thread config of a thread it opens on its record's model
   (`codex-model-settings.patch`). A session that switches model with `/model`
   or the Chat picker keeps the settings it started with. Resuming follows the
@@ -474,7 +477,7 @@ Treat a bump as a hardware change and test it on the device.
   TUI process still maps `libwayland-client`. Every `opencode` runs through
   `qwen-prompt.opencode`, whose wrapper turns a root `--model` (which OpenCode
   2's TUI refuses) into the config a private server reads, so build
-  `checks.<system>.qwen-prompt`. Orca files OpenCode 2's sessions under its
+  `checks.<system>.qwen-prompt-launchers`. Orca files OpenCode 2's sessions under its
   `opencode2` agent: `home` installs `opencode2` as another name for the same
   wrapper and routes `agentCmdOverrides.opencode2` to the sandbox's `opencode`,
   while Tohru's `hostBotCommands` names both agents so her chats run on the host.
@@ -512,15 +515,18 @@ Treat a bump as a hardware change and test it on the device.
   up. Orca reads agy's hook payloads and transcripts, so check that an agy
   session in a sandbox shows working and done in Orca's sidebar and resumes
   in a sandbox after Orca restarts.
-- **Blood.** [`pkgs/vendor/blood/`](../pkgs/vendor/blood) installs the official x86_64 Linux
-  release that `source.json` names, with its precompiled `std`, and points it at
-  Clang with LLD. Releases come almost daily and break code, so move it only when
-  a project needs to: `pkgs/vendor/blood/update.sh [VERSION]` takes the digest from the
-  release's `SHA256SUMS.txt`, then builds the package and
+- **Blood.** [`pkgs/vendor/blood/`](../pkgs/vendor/blood) installs the official x86_64
+  or arm64 Linux release that `source.json` names, with its precompiled `std`, and
+  points it at Clang with LLD. Releases come almost daily and break code, so move it only when
+  a project needs to: `pkgs/vendor/blood/update.sh [VERSION]` takes both digests from
+  the release's `SHA256SUMS.txt`, checks both archives against them, hashes Blood's own
+  packages at that tag, then builds the package and
   `checks.x86_64-linux.blood`, which builds, tests and runs a program offline in
-  the Nix sandbox. Then build `checks.x86_64-linux.blood-kit` and each Blood tool's
+  the Nix sandbox. The same checks exist for `aarch64-linux` and need an arm64
+  machine. Then build `checks.x86_64-linux.blood-kit` and each Blood tool's
   tests ([command-line-tools.md](command-line-tools.md)). Blood's own packages lock
-  to the compiler's version, so run `blood pkg update` in projects that use them.
+  to the compiler's version, so run `blood pkg update` in projects that use them, which
+  includes [`pkgs/`](../pkgs) here (`package.lock`).
   The wrapper sets
   `BLOOD_TOOLCHAIN_AUTO=0`, so a project that pins another version gets an error
   rather than a download.
@@ -630,7 +636,7 @@ Treat a bump as a hardware change and test it on the device.
   graphql-js must stay on a major the schema package's `dependencies` allow.
 - **soulseek-rs.** [`pkgs/vendor/soulseek-rs/`](../pkgs/vendor/soulseek-rs) installs one
   release's static musl binary for x86_64 as `soulseek-rs-unwrapped`, behind a
-  Node wrapper that seeds `config.toml` with `shared_dirs = []`, reads the
+  Blood wrapper (`src/`) that seeds `config.toml` with `shared_dirs = []`, reads the
   login from `/run/secrets-agents/soulseek-{username,password}` (the password
   through `SOULSEEK_PASSWORD_CMD`, never argv) and runs `soulseek-rs daemon`
   under a watchdog that calls `daemon.stop` after two minutes with no queued

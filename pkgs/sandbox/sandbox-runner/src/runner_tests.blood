@@ -1,0 +1,29 @@
+namespace runner
+
+test "a stack's name comes from its folder" {
+    let names = [
+        ("/srv/My App", "my-app"), ("/srv/.hidden_", "hidden"), ("/srv/Ünï", "ünï"), ("/", "stack"), ("/srv/---", "stack"),
+        ("/srv/abcdefghijklmnopqrstuvwxyz", "abcdefghijklmnopqrstuvwx"),
+    ]
+    for (folder, name) in names { assert stack_name(folder) == name }
+}
+
+test "the renderer gets each file, profile and variable file in order" {
+    let compose = Compose {
+        file: ["a.yml", "b c.yml"], project_directory: .Some("/srv"), profile: ["debug"], env_file: [".env"], name: .None,
+        action: .Ps,
+    }
+    assert std.text.join(render_argv(compose, ["a.yml", "b c.yml"], "owned"), "|")
+        == "docker-compose|--project-name|owned|--file|a.yml|--file|b c.yml|--project-directory|/srv|--profile|debug|--env-file|.env|config|--format|json"
+}
+
+test "an exit code outside a byte is a failure" {
+    for (text, code) in [("{}", 0u8), ("{\"exit\":0}", 0), ("{\"exit\":255}", 255), ("{\"exit\":256}", 1), ("{\"exit\":-9}", 1), ("{\"exit\":\"no\"}", 1)] {
+        assert exit_code(std.json.Value.parse(text)?) == code
+    }
+}
+
+test "an option that wasn't given is null" {
+    let sent = request("sandbox.exec", [("env", any([])), ("argv", texts([])), ("timeout", number(.None)), ("cwd", optional(.Some("/a")))])
+    assert sent.encode() == "{\"env\":null,\"argv\":[],\"timeout\":null,\"cwd\":\"/a\",\"op\":\"sandbox.exec\"}"
+}

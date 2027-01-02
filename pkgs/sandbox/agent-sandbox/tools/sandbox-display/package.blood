@@ -1,0 +1,9 @@
+Package {
+    name: "sandbox-display"
+    entry: "display.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "kit", caps: [.Env, .Process, .Stdio] },
+        Dep { name: "sandbox", caps: [.Clock, .Env, .Fs, .Process, .Stdio] },
+    ]
+}

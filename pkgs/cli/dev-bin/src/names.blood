@@ -1,0 +1,110 @@
+namespace devbin
+
+const PREFIX: str = "dev-"
+const TEMPORARY: str = ".dev-bin-tmp."
+const MAX_NAME: u64 = 64
+const BACKUPS: [str; 6] = [".old", ".bak", ".orig", ".prev", ".new", "~"]
+
+/// A single `dev-*` file name inside DEV_BIN, never a path.
+fn full_name(text: str) -> str fails { kit.Failed } {
+    let name = if text.starts_with(PREFIX) { text.clone() } else { "$PREFIX$text" }
+    let fits = name.len() > PREFIX.len() && name.len() <= MAX_NAME && is_alphanumeric(name.byte(PREFIX.len()))
+    for i in PREFIX.len()..name.len() { fits = fits && is_name_byte(name.byte(i)) }
+    if !fits {
+        fail kit.failed("invalid name ${std.json.encode(name)}: use letters, digits, '.', '_', '+' and '-', starting with a letter or digit")
+    }
+    name
+}
+
+/// The name of something to install, which also can't be this tool's own or name a version.
+fn new_name(text: str) -> str fails { kit.Failed } {
+    let name = full_name(text)?
+    if name == TOOL { fail kit.failed("$name is reserved") }
+    if is_versioned(name) { fail kit.failed("$name looks versioned; install it under its plain name so only the newest copy exists") }
+    name
+}
+
+priv fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_alphanumeric(c: u8) -> bool { is_digit(c) || (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') }
+
+priv fn is_name_byte(c: u8) -> bool { is_alphanumeric(c) || c == '.' || c == '_' || c == '+' || c == '-' }
+
+priv fn is_label_byte(c: u8) -> bool { is_alphanumeric(c) || c == '.' }
+
+/// Where a `1.2.3` with at least `dots` dots that starts at `at` ends, or `at` without one.
+priv fn skip_version(text: str, at: u64, dots: u64) -> u64 {
+    let end = skip_digits(text, at)
+    if end == at { return at }
+    let seen: u64 = 0
+    while end < text.len() && text.byte(end) == '.' {
+        let next = skip_digits(text, end + 1)
+        if next == end + 1 { break }
+        end = next
+        seen += 1
+    }
+    if seen < dots { at } else { end }
+}
+
+priv fn skip_digits(text: str, at: u64) -> u64 {
+    let end = at
+    while end < text.len() && is_digit(text.byte(end)) { end += 1 }
+    end
+}
+
+/// Where a label such as `-rc.1` that `mark` opens at `at` ends, or `at` without one.
+priv fn skip_label(text: str, at: u64, mark: u8) -> u64 {
+    if at >= text.len() || text.byte(at) != mark { return at }
+    let end = at + 1
+    while end < text.len() && is_label_byte(text.byte(end)) { end += 1 }
+    if end == at + 1 { at } else { end }
+}
+
+/// Whether a name ends in a version, such as `tool-1.2.0` or `tool_v2.1-rc.1`.
+priv fn is_versioned(name: str) -> bool {
+    for i in 1..name.len() {
+        let c = name.byte(i - 1)
+        if c != '-' && c != '_' && c != '@' { continue }
+        let start = if name.byte(i) == 'v' { i + 1 } else { i }
+        let end = skip_version(name, start, 1)
+        if end == start { continue }
+        let labelled = skip_label(name, end, '-')
+        if labelled == end { labelled = skip_label(name, end, '+') }
+        if end == name.len() || labelled == name.len() { return true }
+    }
+    false
+}
+
+/// Whether `rest` is what a versioned or backup copy adds to the plain name.
+priv fn is_leftover_suffix(rest: str) -> bool {
+    if BACKUPS.to_vec().contains(rest) { return true }
+    if rest.len() < 2 || !"-_.@".contains(rest[0..1]) { return false }
+    let start: u64 = if rest.byte(1) == 'v' { 2 } else { 1 }
+    let end = skip_version(rest, start, 0)
+    if end == start { return false }
+    skip_label(rest, skip_label(rest, end, '-'), '+') == rest.len()
+}
+
+/// The files that older installs of `name` left behind: versioned, backup and temporary copies
+/// that have no record of their own.
+fn leftovers(name: str, files: Vec<str>, managed: Vec<str>) -> Vec<str> {
+    let found: Vec<str> = []
+    for file in files {
+        if file == name || managed.contains(file) { continue }
+        let stale = if (try std.text.strip_prefix(file, "$TEMPORARY$name.")) is .Ok(text) {
+            is_random(text)
+        } else {
+            file.starts_with(name) && is_leftover_suffix(file[name.len()..file.len()])
+        }
+        if stale { found.push(file.clone()) }
+    }
+    found
+}
+
+priv fn is_random(text: str) -> bool {
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !(is_digit(c) || (c >= 'a' && c <= 'f')) { return false }
+    }
+    text.len() == 16
+}

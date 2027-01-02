@@ -1,0 +1,19 @@
+namespace closeout
+
+/// What the process scan reads below /proc. Tests answer with processes they make up.
+pub service Proc default SystemProc {
+    fn inode(path: str) -> u64 fails { std.sys.IoError };
+    fn list(path: str) -> Vec<str> fails { std.sys.IoError };
+    fn read(path: str) -> str fails { std.sys.IoError };
+    fn link(path: str) -> str fails { std.sys.IoError };
+    /// Waits for a process that has started to exit.
+    fn pause();
+}
+
+pub layer SystemProc: Proc needs { std.sys.Clock, std.sys.Fs } {
+    fn inode(path: str) -> u64 fails { std.sys.IoError } { std.sys.Fs.stat(path)?.inode }
+    fn list(path: str) -> Vec<str> fails { std.sys.IoError } { [entry.name.clone() for entry in std.sys.Fs.list(path)?] }
+    fn read(path: str) -> str fails { std.sys.IoError } { std.sys.Fs.read(path)?.into_str_lossy() }
+    fn link(path: str) -> str fails { std.sys.IoError } { std.sys.Fs.read_link(path)? }
+    fn pause() { std.time.sleep(.{ ns: 10_000_000 }) }
+}

@@ -1,0 +1,71 @@
+namespace unreal
+
+const TEMPORARY: str = "/tmp"
+const PROCESSES: str = "/proc"
+
+fn edit(input: str, more: Vec<str>)
+    needs { Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.ProcSys, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let root = engine_root()?
+    let project = prepare(input, .Existing)?
+    let .Some(runtime) = setting("XDG_RUNTIME_DIR") else { fail kit.failed("XDG_RUNTIME_DIR is not set") }
+    finished(["sandbox-display", "up"], .None, .Null)?
+    let env = runtime_env()
+    env.insert("SDL_VIDEODRIVER", "x11")
+    if setting("DISPLAY").is_none() {
+        let .Some(display) = sway_display(TEMPORARY, PROCESSES) else {
+            fail kit.failed("cannot find sway's Xwayland display; check ${std.path.join(runtime, "logs")}, or set DISPLAY")
+        }
+        env.insert("DISPLAY", display)
+    }
+    let cache = std.path.join(home()?, ".cache/unreal-engine")
+    let temporary = std.path.join(cache, "Temporary")
+    make_folders(temporary)?
+    env.insert("TMPDIR", temporary)
+    env.insert("UE-LocalDataCachePath", std.path.join(cache, "DerivedDataCache"))
+    let lock = std.path.join(runtime, "unreal-editor.lock")
+    claim(lock)?
+    kit.print("Editor MCP: ${server_url()}\n")?
+    let argv: Vec<str> = [
+        "flock", "--nonblock", "--no-fork", lock, std.path.join(root, EDITOR), project, "-vulkan",
+        "-ModelContextProtocolStartServer", "-ModelContextProtocolPort=$PORT", "-unattended", "-nosplash",
+    ]
+    argv.append_cloned(more)
+    become(argv, env)?
+}
+
+/// Fails while another editor holds `lock`. `flock` takes it again and hands it to the editor, which
+/// keeps it until it exits.
+fn claim(lock: str) needs { std.sys.Fs } fails { kit.Failed } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(lock), .ReadWriteCreate, 0o600) catch {
+        e => fail kit.failed("cannot open $lock: ${e.kind.message()}"),
+    }
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.lock(file, .ExclusiveNonBlocking) catch {
+        std.sys.IoError { kind: .WouldBlock, .. } => fail kit.failed("an Unreal editor is already running in this sandbox"),
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot lock $lock: ${kind.message()}"),
+    }
+}
+
+/// The display of the Xwayland that sway serves, which VNC shows. The nested Hyprland has its own.
+fn sway_display(temporary: str, processes: str) -> Option<str> needs { std.sys.Fs } {
+    let displays: Vec<str> = []
+    for socket in std.sys.Fs.list(std.path.join(temporary, ".X11-unix")) ?? [] {
+        let .Ok(number) = try std.text.strip_prefix(socket.name, "X") else { continue }
+        // The compositor that opened the display writes its PID into the lock file, and wlroots
+        // ends it with a NUL.
+        let lock: Option<str> = try std.sys.Fs.read_text(std.path.join(temporary, ".X$number-lock"))
+        let pid = (lock ?? "").replace("\0", "").trim()
+        if pid.is_empty() { continue }
+        let owner: Option<str> = try std.sys.Fs.read_text("$processes/$pid/comm")
+        if (owner ?? "").trim() == "sway" { displays.push(":$number") }
+    }
+    if displays.len() == 1 { .Some(displays[0].clone()) } else { .None }
+}
+
+fn automate(more: Vec<str>) needs { std.sys.Env, std.sys.Fs, std.sys.ProcSys } fails { kit.Failed } {
+    let argv: Vec<str> = [setting("UNREAL_BASH") ?? "/bin/bash", std.path.join(engine_root()?, "Engine/Build/BatchFiles/RunUAT.sh")]
+    argv.append_cloned(more)
+    become(argv, runtime_env())?
+}

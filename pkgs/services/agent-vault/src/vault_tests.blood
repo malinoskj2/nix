@@ -1,0 +1,62 @@
+namespace vault.tests
+
+priv fn args(line: str) -> vault.Args fails { cli.Usage } {
+    cli.parse_spec<vault.Args>(cli.describe<vault.Args>("agent-vault"), line.split(" "))?
+}
+
+priv fn request(line: str) -> str needs { std.sys.Stdio } fails { cli.Usage, kit.Failed } {
+    vault.request_for(args(line)?.action.clone())?.encode()
+}
+
+test "commands become requests" {
+    provide { std.sys.Host } {
+        for (line, want) in [
+            ("list", "{\"op\":\"list\"}"),
+            ("create ex https://e.com -me", "{\"op\":\"create\",\"name\":\"ex\",\"origin\":\"https://e.com\",\"username\":\"-me\"}"),
+            ("type #q -5", "{\"op\":\"type\",\"selector\":\"#q\",\"text\":\"-5\"}"),
+            ("fill ex username #u password #p", "{\"op\":\"fill\",\"name\":\"ex\",\"selectors\":{\"username\":\"#u\",\"password\":\"#p\"}}"),
+            ("--owner grant kanna https://e.com 900 1", "{\"op\":\"grant\",\"bot\":\"kanna\",\"origin\":\"https://e.com\",\"ttl\":900,\"uses\":1}"),
+            ("--owner grant-revoke kanna https://e.com", "{\"op\":\"grant-revoke\",\"bot\":\"kanna\",\"origin\":\"https://e.com\"}"),
+        ] { assert request(line)? == want }
+    }
+}
+
+test "recovery codes are a list and other values are text" {
+    assert vault.stored_value("password", "a\nb").encode() == "\"a\\nb\""
+    assert vault.stored_value("recovery", "a\r\n\n b \nc").encode() == "[\"a\",\" b \",\"c\"]"
+}
+
+test "fill takes whole pairs and each field once" {
+    for bad in ["username", "a #1 a #2"] {
+        assert (try vault.selectors(bad.split(" "))) is .Err(failure) && failure.code == 2
+    }
+    assert (try vault.selectors([])) is .Err
+}
+
+test "bots and the owner have their own commands" {
+    for line in ["list", "fill ex a #b", "--owner list", "--owner show kanna ex"] { vault.check_role(args(line)?)? }
+    for line in ["show kanna ex", "grant-list", "--owner text", "--owner create ex https://e.com me"] {
+        assert (try vault.check_role(args(line)?)) is .Err(failure) && failure.code == 2
+    }
+    assert (try args("--owner --host-bot kanna list")) is .Err
+}
+
+test "a host bot's name can't leave its folder" {
+    for good in ["kanna", "a_b-2"] { assert vault.is_bot(good) }
+    for bad in ["", "../x", "a/b", "Kanna", "2b", "-a", "a".repeat(65)] { assert !vault.is_bot(bad) }
+}
+
+test "a file that exists is refused before the vault is asked" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("vault")?
+        defer dir.close_quiet()
+        let nowhere = vault.Vault { path: "${dir.path()}/none.sock", seconds: 1, missing: "ask", unclear: "check" }
+        let taken = "${dir.path()}/taken"
+        std.sys.write_text(taken, "x")?
+        assert (try vault.save(nowhere, .Null, taken, .Json)) is .Err(failure) && failure.message.contains("already exists")
+        assert std.sys.Fs.read_text(taken)? == "x"
+        let new = "${dir.path()}/new"
+        assert (try vault.save(nowhere, .Null, new, .Json)) is .Err(failure) && failure.message.ends_with("none.sock. ask")
+        assert !std.sys.Fs.exists(new)?
+    }
+}

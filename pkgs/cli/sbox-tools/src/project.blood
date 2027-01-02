@@ -1,0 +1,46 @@
+namespace sbox
+
+/// The folder of the project a start opens: an argument names its .sbproj or folder, or it is the
+/// one around the current directory. Symlinks stay, as in the path the engine hashes.
+fn project_folder(words: [str]) -> Option<str> needs { std.sys.Fs } {
+    let here = std.sys.Fs.resolve(".") ?? return .None
+    for word in words {
+        let folder = word.clone()
+        if word.ends_with(".sbproj") && kind_of(word) is .Some(.File) { folder = std.path.parent(word) ?? "." }
+        if folder.is_empty() { folder = "." }
+        if holds_project(folder) { return .Some(std.path.normalize(std.path.join(here, folder))) }
+    }
+    let folder = here.clone()
+    while folder != "/" && !folder.is_empty() {
+        if holds_project(folder) { return .Some(folder) }
+        folder = std.path.parent(folder) ?? return .None
+    }
+    .None
+}
+
+fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let found = std.sys.Fs.stat(path) ?? return .None
+    .Some(found.kind)
+}
+
+priv fn holds_project(folder: str) -> bool needs { std.sys.Fs } {
+    for entry in std.sys.Fs.list(folder) ?? [] { if entry.name.ends_with(".sbproj") { return true } }
+    false
+}
+
+/// Every shader of the project, leaving out hidden folders and node_modules.
+fn project_shaders(project: str) -> Vec<str> needs { std.sys.Fs } {
+    let shaders: Vec<str> = []
+    let waiting: Vec<str> = [project.clone()]
+    while (try waiting.pop()) is .Ok(folder) {
+        for entry in std.sys.Fs.list(folder) ?? [] {
+            let path = "$folder/${entry.name}"
+            match entry.kind {
+                .Dir => if !entry.name.starts_with(".") && entry.name != "node_modules" { waiting.push(path) },
+                .File => if entry.name.ends_with(".shader") { shaders.push(path) },
+                .Symlink | .Other => {},
+            }
+        }
+    }
+    shaders
+}

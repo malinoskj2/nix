@@ -1,0 +1,50 @@
+namespace qwen
+
+fn quoted(text: str) -> str { std.json.encode(text) }
+
+/// A JSON object's members as text, in the order they were first set.
+pub struct Members { priv names: Vec<str> = [], priv texts: Vec<str> = [] }
+
+fn Members.of(value: std.json.Value) -> Members fails { kit.Failed } {
+    let members = Members {}
+    let .Object { keys: names, values } = value else { fail kit.failed("expected a JSON object in the OpenCode configuration") }
+    for i in 0..names.len() { members.set(names[i], values[i].encode()) }
+    members
+}
+
+fn Members.parse(text: str) -> Members fails { kit.Failed } {
+    Members.of(std.json.Value.parse(text) catch { _ => fail kit.failed("the OpenCode configuration isn't JSON") })?
+}
+
+fn Members.set(mut members: Members, name: str, json: str) {
+    for i in 0..members.names.len() {
+        if members.names[i] == name { members.texts[i] = json.clone(); return }
+    }
+    members.names.push(name.clone())
+    members.texts.push(json.clone())
+}
+
+fn Members.get(members: Members, name: str) -> Option<str> {
+    for i in 0..members.names.len() { if members.names[i] == name { return .Some(members.texts[i].clone()) } }
+    .None
+}
+
+fn Members.add_all(mut members: Members, others: Members) {
+    for i in 0..others.names.len() { members.set(others.names[i], others.texts[i]) }
+}
+
+fn Members.text(members: Members) -> str {
+    "{${std.text.join(["${quoted(members.names[i])}:${members.texts[i]}" for i in 0..members.names.len()], ",")}}"
+}
+
+fn field(value: std.json.Value, name: str) -> std.json.Value { value.get(name) ?? .Null }
+
+/// Whether two values are the same whatever the order of an object's members.
+fn same(a: std.json.Value, b: std.json.Value) -> bool {
+    if a is .Object { keys: names, values } && b is .Object { keys: others, .. } {
+        if names.len() != others.len() { return false }
+        for i in 0..names.len() { if !same(values[i], field(b, names[i])) { return false } }
+        return true
+    }
+    a == b
+}

@@ -1,5 +1,7 @@
 {
   lib,
+  blood-kit,
+  broker-client,
   esbuild,
   nodejs-slim,
   runCommand,
@@ -20,7 +22,7 @@ let
     };
 
   programs = runCommand "agent-mail-programs" { nativeBuildInputs = [ esbuild ]; } ''
-    esbuild ${sources false}/{broker,client}.ts --bundle --platform=node --format=esm --target=node24 --out-extension:.js=.mjs --outdir="$out"
+    esbuild ${sources false}/broker.ts --bundle --platform=node --format=esm --target=node24 --out-extension:.js=.mjs --outdir="$out"
   '';
 
   server = writeShellApplication {
@@ -31,12 +33,11 @@ let
     '';
   };
 
-  client = writeShellApplication {
-    name = "agent-mail";
-    text = ''
-      unset NODE_OPTIONS NODE_PATH
-      exec ${lib.getExe nodejs-slim} ${programs}/client.mjs "$@"
-    '';
+  client = blood-kit.buildTool {
+    pname = "agent-mail";
+    directory = ./.;
+    description = "Read and send an agent's own mail through the host's mail broker";
+    libraries = [ broker-client ];
   };
 in
 symlinkJoin {
@@ -47,6 +48,7 @@ symlinkJoin {
   ];
   passthru = {
     inherit client;
+    tests.unit = client.tests.unit;
     tests.mail = runCommand "agent-mail-tests" { nativeBuildInputs = [ nodejs-slim ]; } ''
       export MAIL_TEST_CLIENT=${lib.getExe client}
       export MAIL_TEST_BROKER=${lib.getExe server}

@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -9,7 +10,7 @@ import tomllib
 import unittest
 
 HERE = Path(__file__).parent
-LAUNCHER = HERE / "agent-sandbox.sh"
+LAUNCHER = shlex.split(os.environ["AGENT_SANDBOX"])
 
 STUBS = {
     "docker": """#!/bin/sh
@@ -78,12 +79,9 @@ class LauncherOpenCode(unittest.TestCase):
             (bin_dir / name).chmod(0o755)
         self.sync_credentials = bin_dir / "agent-sandbox-sync-credentials"
         self.sync_credentials.write_text(
-            f'#!/bin/sh\nexec bash -o errexit -o nounset -o pipefail {LAUNCHER.parent / "agent-sandbox-sync-credentials.sh"} "$@"\n'
+            f'#!/bin/sh\nexec bash -o errexit -o nounset -o pipefail {HERE / "agent-sandbox-sync-credentials.sh"} "$@"\n'
         )
         self.sync_credentials.chmod(0o755)
-        script = LAUNCHER.read_text().replace("runtime=/run/user/$uid", f"runtime={self.root}/run")
-        self.script = self.root / "agent-sandbox.sh"
-        self.script.write_text(script)
         self.config = self.home / ".config/opencode"
         (self.config / "skills/example").mkdir(parents=True)
         (self.config / "skills/example/SKILL.md").write_text("---\nname: example\n---\n")
@@ -94,6 +92,7 @@ class LauncherOpenCode(unittest.TestCase):
             "HOME": str(self.home),
             "TMPDIR": str(self.root),
             "STUB_LOG": str(self.log),
+            "XDG_RUNTIME_DIR": str(self.root / "run"),
             "AGENT_SANDBOX_TAG": "hash-test",
             "AGENT_SANDBOX_IMAGE": "true",
             "AGENT_SANDBOX_CODEX": "codex",
@@ -105,8 +104,8 @@ class LauncherOpenCode(unittest.TestCase):
             "AGENT_SANDBOX_STEAM_WORKSPACE_LIB": str(HERE / "steam-workspace.sh"),
             "AGENT_SANDBOX_ORCA_PATH": "/usr/bin",
             "AGENT_SANDBOX_ORCA_RELAY": str(bin_dir / "orca-relay"),
-            "AGENT_SANDBOX_EGRESS_LIB": str(LAUNCHER.with_name("egress.sh")),
-            "AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB": str(LAUNCHER.with_name("claude-credentials.sh")),
+            "AGENT_SANDBOX_EGRESS_LIB": str(HERE / "egress.sh"),
+            "AGENT_SANDBOX_CLAUDE_CREDENTIALS_LIB": str(HERE / "claude-credentials.sh"),
             "AGENT_SANDBOX_SYNC_CREDENTIALS": str(self.sync_credentials),
             "AGENT_SANDBOX_EGRESS_CONFIG": str(self.root / "no-egress.json"),
             "AGENT_SANDBOX_EGRESS_ENV": "/dev/null",
@@ -114,7 +113,7 @@ class LauncherOpenCode(unittest.TestCase):
 
     def launched(self, *args, cwd=None):
         result = subprocess.run(
-            ["bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", str(self.script), *args],
+            [*LAUNCHER, *args],
             cwd=cwd or self.home,
             env=self.env,
             capture_output=True,
@@ -184,19 +183,7 @@ class LauncherOpenCode(unittest.TestCase):
         secret.write_text("host secret\n")
         (shared / "opencode.db-wal").symlink_to(secret)
         result = subprocess.run(
-            [
-                "bash",
-                "-o",
-                "errexit",
-                "-o",
-                "nounset",
-                "-o",
-                "pipefail",
-                str(self.script),
-                "--steam-workspace",
-                str(workspace),
-                "--opencode",
-            ],
+            [*LAUNCHER, "--steam-workspace", str(workspace), "--opencode"],
             cwd=workspace,
             env=self.env,
             capture_output=True,

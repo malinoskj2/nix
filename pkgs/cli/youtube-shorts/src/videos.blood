@@ -1,0 +1,77 @@
+namespace shorts
+
+@derive(std.Json, Eq, Show)
+pub struct Video { pub id: str, pub url: str, pub title: Option<str>, pub views_label: Option<str> }
+
+/// Every Short in the page's data, once each, in page order.
+pub fn videos_in(data: std.json.Value) -> Vec<Video> {
+    let videos: Vec<Video> = []
+    gather(data, mut videos)
+    videos
+}
+
+priv fn gather(value: std.json.Value, mut videos: Vec<Video>) {
+    match value {
+        .Object { keys: _, values } => {
+            if short_in(value) is .Some(video) {
+                if videos.find_index({ seen => seen.id == video.id }).is_none() { videos.push(video) }
+            }
+            for i in 0..values.len() { gather(values[i], mut videos) }
+        },
+        .List { items } => for i in 0..items.len() { gather(items[i], mut videos) },
+        _ => {},
+    }
+}
+
+priv fn short_in(value: std.json.Value) -> Option<Video> {
+    let renderer = value_at(value, "shortsLockupViewModel")
+    if !renderer.is_object() { renderer = value_at(value, "reelItemRenderer") }
+    if !renderer.is_object() { return .None }
+    let id = endpoint_id(renderer) ?? text_at(renderer, "videoId")
+    if !is_video_id(id) { return .None }
+    let overlay = value_at(renderer, "overlayMetadata")
+    let title = text_at(value_at(overlay, "primaryText"), "content")
+    if title == "" { title = headline(value_at(renderer, "headline")) }
+    .Some(.{
+        url: "https://www.youtube.com/shorts/$id",
+        id,
+        title: if title == "" { .None } else { .Some(title) },
+        views_label: value_at(value_at(overlay, "secondaryText"), "content").as_str(),
+    })
+}
+
+/// The video that tapping the Short opens.
+priv fn endpoint_id(value: std.json.Value) -> Option<str> {
+    match value {
+        .Object { keys: _, values } => {
+            let id = text_at(value_at(value, "reelWatchEndpoint"), "videoId")
+            if id != "" { return .Some(id) }
+            for i in 0..values.len() { if endpoint_id(values[i]) is .Some(found) { return .Some(found) } }
+            .None
+        },
+        .List { items } => {
+            for i in 0..items.len() { if endpoint_id(items[i]) is .Some(found) { return .Some(found) } }
+            .None
+        },
+        _ => .None,
+    }
+}
+
+priv fn headline(text: std.json.Value) -> str {
+    let simple = text_at(text, "simpleText")
+    if simple != "" { return simple }
+    let joined = ""
+    if value_at(text, "runs") is .List { items } {
+        for i in 0..items.len() { joined.push(text_at(items[i], "text")) }
+    }
+    joined
+}
+
+priv fn is_video_id(id: str) -> bool {
+    let end = std.text.skip_bytes(id, 0) { b => std.text.is_ascii_alnum(b) || b == '_' || b == '-' }
+    id.len == 11 && end == 11
+}
+
+priv fn value_at(value: std.json.Value, key: str) -> std.json.Value { value.get(key) ?? .Null }
+
+priv fn text_at(value: std.json.Value, key: str) -> str { value_at(value, key).as_str() ?? "" }

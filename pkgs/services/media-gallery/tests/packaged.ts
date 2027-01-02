@@ -33,7 +33,7 @@ void test('the installed wrapper admits and serves mailcap image and video types
     for (const [index, [name, type, signature]] of types.entries()) {
       const media = await get(base, `/media/${index + 1}`);
       assert.equal(media.status, 200);
-      assert.equal(media.headers['server'], 'media-gallery Python/3.13.17');
+      assert.equal(media.headers['server'], 'media-gallery');
       assert.equal(media.headers['content-type'], type);
       assert.equal(media.body.toString('latin1'), signature + name);
     }

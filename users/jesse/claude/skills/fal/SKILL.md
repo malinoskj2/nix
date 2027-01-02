@@ -78,6 +78,8 @@ fal run meshy/v7/retexture --file model_url=assets/crate.glb --set text_style_pr
 - `fal run` submits, waits (`--timeout`, 1200 s by default), then downloads the
   outputs into `<worktree>/.tmp/fal/<request-id>/`, with fal's response as
   `result.json`. Give the user the files' absolute paths.
+- Every command takes `--json`. For `run` and `result` it prints the saved files as
+  one JSON value.
 - If outputs exceed 512 MiB combined, keep the request ID. Run
   `fal result <id> --manifest` to save `result.json` and list numbered URLs without
   downloading assets. Run `fal result <id> --output N` for each wanted file
@@ -92,6 +94,8 @@ fal run meshy/v7/retexture --file model_url=assets/crate.glb --set text_style_pr
   Check it later with `fal status <id>` and fetch it with `fal result <id>`.
 - If a submit's outcome is unclear (no answer, a 5xx), the broker counts it as spent
   and won't send it again. Don't retry; tell the user, who can check fal's dashboard.
+  If the broker itself stops answering during a submit, `fal list` shows whether the
+  request got through.
 - The broker refuses the same input to the same endpoint again within a day (or ever,
   after an unclear submit). Pass `--resubmit` only when the user wants to pay for it
   again, such as for another seed; usually change the input instead.

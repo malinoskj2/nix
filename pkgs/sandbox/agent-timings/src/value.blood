@@ -1,0 +1,86 @@
+namespace timings
+
+const MAX_TOKEN: u64 = 512
+const MAX_MS: i64 = 8_640_000_000_000_000
+const MAX_SAFE: f64 = 9007199254740991.0
+
+/// 24 hex digits that stand for `parts` in the output.
+fn key(parts: Vec<str>) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(std.json.encode(parts))))[0..24].clone() }
+
+/// A short, non-empty string, which is all an ID may be.
+fn is_token(text: str) -> bool {
+    if text.is_empty() || text.len() > MAX_TOKEN * 3 { return false }
+    let units: u64 = 0
+    for c in text.chars() {
+        let code: u32 = c
+        units += if code > 0xffff { 2 } else { 1 }
+    }
+    units <= MAX_TOKEN
+}
+
+fn is_hash(text: str) -> bool {
+    if text.len() != 24 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        if !((c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')) { return false }
+    }
+    true
+}
+
+/// A record seen through its members. A missing member, and any member of something that isn't an
+/// object, is absent.
+fn member(value: std.json.Value, name: str) -> std.json.Value { value.get(name) ?? std.json.Value.Null }
+
+fn has_member(value: std.json.Value, name: str) -> bool { value.get_view(name).is_some() }
+
+fn text_of(value: std.json.Value, name: str) -> Option<str> { member(value, name).as_str() }
+
+fn token_of(value: std.json.Value, name: str) -> Option<str> {
+    let .Some(text) = text_of(value, name) else { return .None }
+    if is_token(text) { .Some(text) } else { .None }
+}
+
+fn is_true(value: std.json.Value, name: str) -> bool { member(value, name).as_bool() ?? false }
+
+/// Whether a member holds something: not null, false, zero or empty text.
+fn is_present(value: std.json.Value, name: str) -> bool {
+    let found = member(value, name)
+    match found {
+        .Null => false,
+        .Bool { value: flag } => flag,
+        .Number { .. } => (found.as_f64() ?? 0.0) != 0.0,
+        .Str { value: text } => !text.is_empty(),
+        _ => true,
+    }
+}
+
+/// A whole number of milliseconds that a date can hold.
+fn ms(value: std.json.Value) -> Option<i64> {
+    let whole = value.as_i64()
+    if whole.is_none() && value.as_f64() is .Some(number) && number >= 0.0 && number <= MAX_SAFE {
+        let rounded = number.to_i64()
+        if rounded.to_f64() == number { whole = .Some(rounded) }
+    }
+    if whole is .Some(number) && number >= 0 && number <= MAX_MS { .Some(number) } else { .None }
+}
+
+fn ms_of(value: std.json.Value, name: str) -> Option<i64> { ms(member(value, name)) }
+
+/// A time as milliseconds, an RFC 3339 string or SQLite's `YYYY-MM-DD HH:MM:SS` in UTC.
+fn date_of(value: std.json.Value, name: str) -> Option<i64> {
+    let found = member(value, name)
+    if found.as_str() is .Some(text) { parse_time(text) } else { ms(found) }
+}
+
+fn parse_time(text: str) -> Option<i64> {
+    let written = if text.len() == 19 && text.byte(10) == ' ' { "${text.replace(" ", "T")}Z" } else { text.clone() }
+    if written.len() == 10 { return day_start(written) }
+    let .Ok(at) = try std.time.parse_rfc3339(written) else { return .None }
+    if at.ns < 0 { .None } else { .Some(at.ns / 1_000_000) }
+}
+
+fn day_start(day: str) -> Option<i64> {
+    if day.len() != 10 { return .None }
+    let .Ok(at) = try std.time.parse_rfc3339("${day}T00:00:00Z") else { return .None }
+    if at.ns < 0 { .None } else { .Some(at.ns / 1_000_000) }
+}

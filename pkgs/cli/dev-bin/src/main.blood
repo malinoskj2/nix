@@ -1,0 +1,98 @@
+namespace devbin
+
+const TOOL: str = "dev-bin"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Keep one copy of each binary you build in $$DEV_BIN, which is on PATH.\n\nA binary installs as dev-NAME, replacing any older copy, with a record of where it came from. Inside a sandbox the host makes the copy, from the sandbox's own worktree only.",
+    after_help: "Environment:\n  DEV_BIN         Directory to install into [default: ~/.local/dev-bin]\n  DEV_BIN_SOCKET  Socket of the sandbox's broker\n\nExamples:\n  dev-bin install target/release/hello\n  dev-hello\n  dev-bin list",
+)
+pub enum Args {
+    @cli.Command(help: "Copy a built binary to $$DEV_BIN as dev-NAME")
+    Install {
+        @cli.Command(positional: true, value_name: "BINARY", help: "The binary you built")
+        binary: str
+        @cli.Command(value_name: "NAME", help: "Install under this name instead of the file's own")
+        name: Option<str>
+        @cli.Command(help: "Install even if the name hides another command on PATH (host only)")
+        allow_shadow: bool
+    },
+    @cli.Command(help: "List what is installed, checking each file's size against its record")
+    List {
+        @cli.Command(help: "Print the list as JSON")
+        json: bool
+    },
+    @cli.Command(help: "Remove a binary and its record (host only)")
+    Remove {
+        @cli.Command(positional: true, value_name: "NAME", help: "Name, with or without dev-")
+        name: str
+    },
+    @cli.Command(help: "Print the directory in use")
+    Dir,
+}
+
+pub fn main() -> u8
+    needs {
+        std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll,
+        std.sys.Random, std.sys.Stdio, std.sys.Unix,
+    }
+{
+    kit.run<Args>(TOOL) { args =>
+        match args {
+            .Install { binary, name, allow_shadow } => try add(binary, name, allow_shadow),
+            .List { json } => try show(json),
+            .Remove { name } => try drop(name),
+            .Dir => try locate(),
+        }
+    }
+}
+
+fn add(binary: str, name: Option<str>, allow_shadow: bool)
+    needs {
+        std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll,
+        std.sys.Random, std.sys.Stdio, std.sys.Unix,
+    }
+    fails { kit.Failed }
+{
+    let here = std.sys.Fs.resolve(".") catch { e => fail kit.failed("cannot read this directory: ${e.kind.message()}") }
+    let source = std.path.normalize(std.path.join(here, binary))
+    if name is .Some(wanted) { let _ = new_name(wanted)? }
+    let entry = if in_sandbox() {
+        ask_host(source, name, allow_shadow, here)?
+    } else {
+        install(directory()?, source, name ?? (std.path.file_name(source) ?? source), allow_shadow, here)?
+    }
+    kit.print("${entry.describe()}\n")?
+}
+
+fn show(json: bool) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    let dir = directory()?
+    let listing = list(dir)?
+    if json { kit.print_json(listing)? } else { kit.print(listing.table(dir))? }
+}
+
+fn drop(name: str)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let full = full_name(name)?
+    if in_sandbox() { fail kit.failed("removal runs on the host; ask Tohru to run: $TOOL remove $full") }
+    kit.print(if remove(directory()?, full)? { "removed $full\n" } else { "$full was not installed\n" })?
+}
+
+fn locate() needs { std.sys.Env, std.sys.Stdio } fails { kit.Failed } { kit.print("${directory()?}\n")? }
+
+fn in_sandbox() -> bool needs { std.sys.Env } { setting("AGENT_SANDBOX_INSTANCE").is_some() }
+
+fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+fn directory() -> str needs { std.sys.Env } fails { kit.Failed } {
+    let chosen = setting("DEV_BIN") ?? "${std.sys.home_dir() ?? ""}/.local/dev-bin"
+    if !std.path.is_abs(chosen) || chosen.contains(":") || chosen.split("/").contains("..") {
+        fail kit.failed("DEV_BIN must be an absolute path without ':' or '..', not $chosen")
+    }
+    chosen
+}

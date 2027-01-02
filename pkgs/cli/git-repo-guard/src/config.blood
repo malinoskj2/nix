@@ -1,0 +1,105 @@
+namespace guard
+
+/// Whether a repository's config may set `key`, which Git prints with its section and name in
+/// lower case. `own` is for a submodule's git directory, which also records its working tree.
+fn allowed(key: str, own: bool) -> bool {
+    if own && key == "core.worktree" { return true }
+    for plain in [
+        "core.repositoryformatversion", "core.filemode", "core.bare", "core.logallrefupdates", "core.ignorecase",
+        "core.precomposeunicode", "core.symlinks", "push.autosetupremote", "push.default", "user.name", "user.email",
+    ] {
+        if key == plain { return true }
+    }
+    match section(key, "remote.") {
+        .Some((name, setting)) => !name.contains(".") && one_of(setting, ["url", "pushurl", "fetch", "tagopt", "prune"]),
+        .None => match section(key, "branch.") {
+            .Some((_, setting)) => one_of(setting, ["remote", "merge", "base", "rebase"]),
+            // What git submodule add and init write; update and the rest can name a command.
+            .None => match section(key, "submodule.") {
+                .Some((_, setting)) => one_of(setting, ["url", "active"]),
+                .None => false,
+            },
+        },
+    }
+}
+
+/// The name and the setting of `<prefix><name>.<setting>`.
+fn section(key: str, prefix: str) -> Option<(str, str)> {
+    if !key.starts_with(prefix) { return .None }
+    let rest = key[prefix.len()..key.len()]
+    let .Some(dot) = std.bytes.rfind_byte(std.bytes.of_str(rest), '.') else { return .None }
+    if dot == 0 { return .None }
+    .Some((rest[0..dot].clone(), rest[dot + 1..rest.len()].clone()))
+}
+
+fn names_url(key: str) -> bool {
+    section(key, "remote.") is .Some((_, setting)) && one_of(setting, ["url", "pushurl"])
+        || section(key, "submodule.") is .Some((_, name)) && name == "url"
+}
+
+fn names_active(key: str) -> bool { section(key, "submodule.") is .Some((_, setting)) && setting == "active" }
+
+fn is_boolean(value: str) -> bool { one_of(std.text.ascii_lower_str(value), ["", "true", "false", "yes", "no", "on", "off", "1", "0"]) }
+
+/// An https or ssh URL or `user@host:path`, in which no part can be read as an option.
+fn is_remote_url(value: str) -> bool {
+    for byte in std.bytes.of_str(value) { if byte <= ' ' || byte >= 127 { return false } }
+    if value.starts_with("https://") { return has_authority(value["https://".len()..value.len()], .Https) }
+    if value.starts_with("ssh://") { return has_authority(value["ssh://".len()..value.len()], .Ssh) }
+    let .Some((before, path)) = cut(value, ":") else { return false }
+    let .Some((user, host)) = cut(before, "@") else { return false }
+    !path.is_empty() && is_user(user) && is_host(host)
+}
+
+@derive(Copy)
+priv enum Scheme { Https, Ssh }
+
+priv fn has_authority(rest: str, scheme: Scheme) -> bool {
+    let .Some((authority, path)) = cut(rest, "/") else { return false }
+    if path.is_empty() { return false }
+    let place = authority.clone()
+    if cut(authority, "@") is .Some((user, after)) {
+        let fine = match scheme {
+            .Https => !user.is_empty() && only(user, "._~+:-"),
+            .Ssh => is_user(user),
+        }
+        if !fine { return false }
+        place = after
+    }
+    match cut(place, ":") {
+        .Some((host, port)) => is_host(host) && !port.is_empty() && is_digits(port),
+        .None => is_host(place),
+    }
+}
+
+priv fn is_user(user: str) -> bool { !user.is_empty() && !user.starts_with("-") && only(user, "._-") }
+
+priv fn is_host(host: str) -> bool {
+    !host.is_empty() && only(host, ".-") && only(host[0..1], "") && only(host[host.len() - 1..host.len()], "")
+}
+
+priv fn is_digits(text: str) -> bool {
+    for byte in std.bytes.of_str(text) { if byte < '0' || byte > '9' { return false } }
+    true
+}
+
+/// Whether `text` holds only ASCII letters, digits and the bytes of `extra`.
+priv fn only(text: str, extra: str) -> bool {
+    let others = std.bytes.of_str(extra)
+    for byte in std.bytes.of_str(text) {
+        let alphanumeric = (byte >= '0' && byte <= '9') || (byte >= 'A' && byte <= 'Z') || (byte >= 'a' && byte <= 'z')
+        if !alphanumeric && !others.contains(byte) { return false }
+    }
+    true
+}
+
+/// The parts of `text` before and after the first `mark`.
+fn cut(text: str, mark: str) -> Option<(str, str)> {
+    let .Ok(at) = try text.find(mark) else { return .None }
+    .Some((text[0..at].clone(), text[at + mark.len()..text.len()].clone()))
+}
+
+fn one_of(text: str, words: [str]) -> bool {
+    for word in words { if word == text { return true } }
+    false
+}

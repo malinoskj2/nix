@@ -9,6 +9,7 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import shutil
 import signal
 from pathlib import Path
@@ -22,19 +23,30 @@ import time
 import unittest
 
 HERE = Path(__file__).parent
-LAUNCHER = HERE / "agent-sandbox.sh"
+CLEAN = shlex.split(os.environ["AGENT_SANDBOX_CLEAN"])
+LAUNCHER = shlex.split(os.environ["AGENT_SANDBOX"])
+only_new = unittest.skipIf("agent-sandbox.sh" in os.environ["AGENT_SANDBOX"], "agent-sandbox-old stays as it was")
 
 STUBS = {
     "docker": """#!/bin/sh
 printf '%s\\n' "$1" >>"$STUB_LOG/docker"
 case "$1" in
   network)
+    if [ "$2" = ls ]; then cat "$STUB_LOG/networks" 2>/dev/null; exit 0; fi
     printf '%s\n' "$@" >>"$STUB_LOG/network"
-    if [ "$2" = create ]; then echo steam-test-network; fi ;;
+    case "$2" in
+      create) echo steam-test-network ;;
+      rm)
+        printf '%s\n' "$*" >>"$STUB_LOG/network-rm"
+        echo $$ >"$STUB_LOG/network-rm-pid"
+        if [ -n "${NETWORK_RM_BLOCKS:-}" ]; then exec sleep 300; fi
+        exit "${NETWORK_RM_STATUS:-0}" ;;
+    esac ;;
   create)
     shift
     if [ -n "${STUB_BEFORE_CREATE:-}" ]; then "$STUB_BEFORE_CREATE"; fi
     printf '%s\\n' "$@" >"$STUB_LOG/create"
+    env -0 >"$STUB_LOG/create-environment"
     if grep -q '^LOCAL_MODELS_SANDBOX_SCRATCH=' "$STUB_LOG/create"; then
       cp "$STUB_LOG/create" "$STUB_LOG/with-scratch"
       if [ "${FAIL_SSD_CREATE:-}" = 1 ]; then exit 1; fi
@@ -42,6 +54,12 @@ case "$1" in
     echo cid ;;
   start)
     printf '%s\n' "$*" >>"$STUB_LOG/start"
+    if [ -n "${NETWORKS_REMOVED:-}" ]; then
+      for _ in $(seq 300); do
+        if [ -e "$STUB_LOG/network-rm" ]; then break; fi
+        sleep 0.1
+      done
+    fi
     if [ -n "${DISPLAY_STATE:-}" ]; then
       stat -c '%a %n' "$DISPLAY_STATE" "$DISPLAY_STATE/display" >"$STUB_LOG/display-modes"
       cp "$DISPLAY_STATE/launcher.pid" "$DISPLAY_STATE/instance" "$DISPLAY_STATE/preview-origins" "$STUB_LOG/"
@@ -49,7 +67,10 @@ case "$1" in
     if [ -n "${DOCKER_START_BLOCKS:-}" ]; then exec sleep 60; fi
     exit "${DOCKER_START_STATUS:-0}" ;;
   ps)
-    case "$*" in *label=agent-sandbox.launcher*) cat "$STUB_LOG/containers" 2>/dev/null ;; esac ;;
+    case "$*" in
+      *label=agent-sandbox.launcher*) cat "$STUB_LOG/containers" 2>/dev/null ;;
+      *.Networks*) cat "$STUB_LOG/used-networks" 2>/dev/null ;;
+    esac ;;
   rm)
     printf '%s\n' "$3" >>"$STUB_LOG/rm-attempts"
     if [ -s "$STUB_LOG/dockerd-down" ]; then
@@ -118,18 +139,12 @@ class LauncherMounts(unittest.TestCase):
         )
         self.sync_credentials.chmod(0o755)
         self.media_library = self.root / "mnt/media"
-        script = (
-            LAUNCHER.read_text()
-            .replace("runtime=/run/user/$uid", f"runtime={self.root}/run")
-            .replace("media_library=/mnt/media\n", f"media_library={self.media_library}\n")
-        )
-        self.script = self.root / "agent-sandbox.sh"
-        self.script.write_text(script)
         self.env = {
-            "PATH": f"{bin_dir}:{os.environ['PATH']}",
+            "PATH": f"{bin_dir}:{os.environ.get('AGENT_SANDBOX_PATH', os.environ['PATH'])}",
             "HOME": str(self.home),
             "TMPDIR": str(self.root),
             "STUB_LOG": str(self.log),
+            "XDG_RUNTIME_DIR": str(self.root / "run"),
             "AGENT_SANDBOX_TAG": "hash-test",
             "AGENT_SANDBOX_IMAGE": "true",
             "AGENT_SANDBOX_RUNNER": str(bin_dir / "runner"),
@@ -142,9 +157,10 @@ class LauncherMounts(unittest.TestCase):
             "AGENT_SANDBOX_SYNC_CREDENTIALS": str(self.sync_credentials),
             "AGENT_SANDBOX_ORCA_PATH": "/usr/bin",
             "AGENT_SANDBOX_ORCA_RELAY": str(bin_dir / "orca-relay"),
-            "AGENT_SANDBOX_EGRESS_LIB": str(LAUNCHER.with_name("egress.sh")),
+            "AGENT_SANDBOX_EGRESS_LIB": str(HERE / "egress.sh"),
             "AGENT_SANDBOX_EGRESS_CONFIG": str(self.root / "no-egress.json"),
             "AGENT_SANDBOX_EMPTY_DIR": str(self.empty),
+            "AGENT_SANDBOX_MEDIA_LIBRARY": str(self.media_library),
             **GIT_ENV,
         }
         self.nix = self.home / "nix"
@@ -182,7 +198,7 @@ class LauncherMounts(unittest.TestCase):
 
     def launch(self, *args, env=None, cwd=None):
         result = subprocess.run(
-            ["bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", str(self.script), *args],
+            [*LAUNCHER, *args],
             cwd=cwd or self.worktree,
             env={**self.env, **(env or {})},
             capture_output=True,
@@ -210,6 +226,23 @@ class LauncherMounts(unittest.TestCase):
         joined = "\n".join(argv)
         for needle in ("host-wayland", "host-clipboard", "/tmp/screenshot", "tohru-screens"):
             self.assertNotIn(needle, joined)
+
+    def test_containers_run_as_the_user_who_launched_them(self):
+        for args in ((), ("--participation", "--codex")):
+            argv, _ = self.launched(*args)
+            self.assertEqual(argv[argv.index("--user") + 1], f"{os.getuid()}:{os.getgid()}")
+            self.assertEqual(argv.count("--user"), 1)
+
+    def test_root_is_refused_before_docker_runs(self):
+        as_root = ["unshare", "--map-root-user"]
+        if subprocess.run([*as_root, "true"], capture_output=True).returncode != 0:
+            self.skipTest("no user namespaces here")
+        result = subprocess.run(
+            [*as_root, *LAUNCHER], cwd=self.worktree, env=self.env, capture_output=True, text=True, timeout=30
+        )
+        self.assertEqual(result.returncode, 2)
+        self.assertIn("refusing to run as root", result.stderr)
+        self.assertEqual(list(self.log.iterdir()), [])
 
     def test_display_directory_holds_only_the_socket_side_in_the_container(self):
         name = "agent-sandbox-display-test"
@@ -788,7 +821,7 @@ class LauncherMounts(unittest.TestCase):
         try:
             fcntl.flock(lock, fcntl.LOCK_EX)
             process = subprocess.Popen(
-                ["bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", str(self.script)],
+                LAUNCHER,
                 cwd=self.worktree,
                 env=self.env,
                 stdout=subprocess.DEVNULL,
@@ -1053,7 +1086,7 @@ exit 1
         (locked / "upload").write_text("old\n")
         locked.parent.chmod(0o555)
         cleaned = subprocess.run(
-            ["bash", "-euo", "pipefail", str(HERE / "agent-sandbox-clean.sh")],
+            [*CLEAN, "--now"],
             env=self.env,
             capture_output=True,
             text=True,
@@ -1094,7 +1127,7 @@ exit 1
 
     def clean(self):
         return subprocess.run(
-            ["bash", "-euo", "pipefail", str(HERE / "agent-sandbox-clean.sh")],
+            [*CLEAN, "--now"],
             env=self.env,
             capture_output=True,
             text=True,
@@ -1343,11 +1376,28 @@ require('node:module').syncBuiltinESMExports()
         self.assertIn(f"type=bind,src={bridge},dst=/run/dory2,readonly", argv)
         self.assertNotIn("8744", "\n".join(argv))
 
+    def test_home_variant_reaches_the_memory_service_when_it_runs(self):
+        service = self.root / "run/agent-memory"
+        state = self.home / ".local/state/agent-memory"
+        for folder in (service, state):
+            folder.mkdir(mode=0o700, parents=True)
+        argv, _ = self.launched()
+        self.assertFalse(any("agent-memory" in value for value in argv))
+        (service / "sandbox").mkdir(mode=0o700)
+        argv, volumes = self.launched()
+        self.assertIn(f"type=bind,src={service}/sandbox,dst=/run/agent-memory,readonly", argv)
+        self.assertIn("AGENT_MEMORY_SOCKET=/run/agent-memory/agent-memory.sock", argv)
+        sources = [Path(source) for source, _ in volumes.values() if source.startswith("/")]
+        sources += [Path(value.split("src=")[1].split(",")[0]) for value in argv if value.startswith("type=bind,")]
+        for private in (service / "agent-memory.sock", state / "events.jsonl", state / "state.json"):
+            self.assertEqual([source for source in sources if source in (private, *private.parents)], [])
+
     def test_work_variant_leaves_out_the_gpu_steam_and_models(self):
-        (self.root / "run/dory2").mkdir(mode=0o700)
+        for bridge in ("dory2", "agent-memory/sandbox"):
+            (self.root / "run" / bridge).mkdir(mode=0o700, parents=True)
         argv, volumes = self.launched(env={"AGENT_SANDBOX_VARIANT": "work"})
         self.assertFalse(any("basalt-a3b" in value for value in argv))
-        self.assertFalse(any("/run/dory2" in value for value in argv))
+        self.assertFalse(any("/run/dory2" in value or "agent-memory" in value for value in argv))
         self.assertNotIn("nvidia.com/gpu=all", argv)
         self.assertFalse(any(value.startswith(("MODEL_ROOT=", "HF_HUB_CACHE=", "CUDA_")) for value in argv))
         for path in (
@@ -2392,7 +2442,7 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
     def test_a_second_signal_does_not_cut_container_removal_short(self):
         (self.log / "dockerd-down").write_text("down\n" * 8)
         process = subprocess.Popen(
-            ["bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", str(self.script)],
+            LAUNCHER,
             cwd=self.worktree,
             env={**self.env, "DOCKER_START_BLOCKS": "1"},
             stdout=subprocess.DEVNULL,
@@ -2438,6 +2488,185 @@ sys.exit(subprocess.run([{shutil.which("rmdir")!r}, *sys.argv[1:]]).returncode)
                 calls = (self.log / "docker").read_text().split()
                 self.assertEqual(calls[: calls.index("create")].count("rm"), 2)
                 self.assertRegex(argv[argv.index("--label") + 1], r"^agent-sandbox\.launcher=[0-9]+:[0-9]+$")
+
+    def exited(self):
+        process = subprocess.Popen(["sleep", "60"])
+        identity = self.process_identity(process.pid)
+        process.kill()
+        process.wait()
+        return identity
+
+    def running(self, *command):
+        process = subprocess.Popen(command)
+        self.addCleanup(process.wait)
+        self.addCleanup(process.kill)
+        return process.pid
+
+    def removed_networks(self):
+        log = self.log / "network-rm"
+        lines = log.read_text().splitlines() if log.exists() else []
+        return [network for line in lines for network in line.split()[2:] if network != "steam-test-network"]
+
+    @only_new
+    def test_a_launch_removes_only_unused_networks_whose_launcher_has_exited(self):
+        gone = self.exited()
+        dead = gone.split(":")[0]
+        live = self.process_identity(os.getpid())
+        pid, start = live.split(":")
+        old_launcher = self.running(sys.executable, "-c", "import time; time.sleep(600)", "agent-sandbox")
+        other = self.running("sleep", "600")
+        fixed = self.root / "run/agent-sandbox-display/agent-sandbox-game-2"
+        fixed.mkdir(parents=True)
+        (fixed / "launcher.pid").write_text(f"{old_launcher}\n")
+        networks = {
+            "killed": f"agent-sandbox-a-h1-2-steam {gone}",
+            "killed-with-a-fixed-name": f"agent-sandbox-main-steam {gone}",
+            "reused-pid": f"agent-sandbox-b-h1-2-steam {pid}:{int(start) + 1}",
+            "still-starting": f"agent-sandbox-c-h{dead}-{dead}-steam {live}",
+            "used-by-name": f"agent-sandbox-used-h1-2-steam {gone}",
+            "used-by-id": f"agent-sandbox-d-h1-2-steam {gone}",
+            "old": f"agent-sandbox-e-{dead}-steam ",
+            "old-from-exec": f"agent-sandbox-f-h{dead}-{dead}-steam ",
+            "old-reused-pid": f"agent-sandbox-g-{other}-steam ",
+            "old-still-starting": f"agent-sandbox-h-{old_launcher}-steam ",
+            "old-still-starting-from-exec": f"agent-sandbox-i-h{old_launcher}-{dead}-steam ",
+            "old-still-starting-with-a-fixed-name": "agent-sandbox-game-2-steam ",
+            "old-with-a-fixed-name": "agent-sandbox-main-old-steam ",
+        }
+        (self.log / "networks").write_text("".join(f"{key} {value}\n" for key, value in networks.items()))
+        (self.log / "used-networks").write_text("bridge\nbridge,agent-sandbox-used-h1-2-steam\n\nused-by-id\n")
+        isolated = self.root / "orca-participation-networks"
+        isolated.mkdir()
+        for args, cwd in (((), None), (("--participation", "--codex", "exec"), isolated)):
+            with self.subTest(args=args):
+                (self.log / "network-rm").unlink(missing_ok=True)
+                self.launched(*args, cwd=cwd, env={"NETWORKS_REMOVED": "1"})
+                self.assertEqual(
+                    self.removed_networks(),
+                    ["killed", "killed-with-a-fixed-name", "reused-pid", "old", "old-from-exec", "old-reused-pid"],
+                )
+
+    @only_new
+    def test_a_launchs_own_network_names_its_launcher(self):
+        self.launched()
+        words = (self.log / "network").read_text().splitlines()
+        labels = [value for flag, value in zip(words, words[1:]) if flag == "--label"]
+        self.assertRegex(labels[0], r"^agent-sandbox\.steam=agent-sandbox-")
+        self.assertRegex(labels[1], r"^agent-sandbox\.launcher=[0-9]+:[0-9]+$")
+        created = (self.log / "create").read_text().splitlines()
+        self.assertEqual(labels[1], created[created.index("--label") + 1])
+
+    @only_new
+    def test_removing_hundreds_of_networks_neither_delays_nor_fails_a_launch(self):
+        gone = self.exited()
+        names = [f"network-{number}" for number in range(270)]
+        (self.log / "networks").write_text(
+            "".join(f"{name} agent-sandbox-{name}-h1-2-steam {gone}\n" for name in names)
+        )
+        for env in ({"NETWORK_RM_STATUS": "1"}, {"NETWORK_RM_BLOCKS": "1"}):
+            with self.subTest(env=env):
+                (self.log / "network-rm").unlink(missing_ok=True)
+                # The launch's own network goes at the end, so only the sweep may block here.
+                result = self.launch(
+                    "--participation",
+                    "--codex",
+                    "exec",
+                    cwd=self.empty,
+                    env={**env, "NETWORKS_REMOVED": "1", "DOCKER_START_STATUS": "7"},
+                )
+                self.assertEqual(result.returncode, 7, result.stderr)
+                self.assertEqual((self.log / "network-rm").read_text().splitlines(), [f"network rm {' '.join(names)}"])
+                self.assertIn("removing 270 networks", result.stderr)
+                self.assertFalse(Path("/proc", (self.log / "network-rm-pid").read_text().strip()).exists())
+
+    @only_new
+    def test_a_fixed_name_is_free_again_before_its_network_is_made(self):
+        name = "agent-sandbox-main"
+        (self.log / "networks").write_text(f"left-behind {name}-steam {self.exited()}\n")
+        self.launched(env={"AGENT_SANDBOX_NAME": name})
+        words = (self.log / "network").read_text().split()
+        self.assertLess(words.index("left-behind"), words.index("create"))
+
+    LOGINS = {
+        "ANTHROPIC_API_KEY": "anthropic-key",
+        "ANTHROPIC_AUTH_TOKEN": "anthropic-token",
+        "ANTHROPIC_BASE_URL": "https://anthropic-address.example/key=a b",
+        "ANTHROPIC_CUSTOM_HEADERS": "X-One: header-one\nX-Two: header-two",
+        "CLAUDE_CODE_OAUTH_TOKEN": "oauth-token",
+        "AWS_BEARER_TOKEN_BEDROCK": "bedrock-token",
+    }
+    ORCA_TOKENS = {
+        "ORCA_AGENT_HOOK_TOKEN": "hook-token",
+        "ORCA_AGENT_LAUNCH_TOKEN": "launch-token",
+        "ORCA_AGENT_SESSION_SPAWN_TOKEN": "spawn-token",
+    }
+
+    def container_environment(self):
+        """What the container gets, with names looked up in Docker's own environment as Docker does."""
+        docker = dict(
+            entry.split("=", 1) for entry in (self.log / "create-environment").read_text().split("\0") if entry
+        )
+        argv = (self.log / "create").read_text().splitlines()
+        given = [value for flag, value in zip(argv, argv[1:]) if flag == "--env"]
+        pairs = [value.split("=", 1) if "=" in value else (value, docker.get(value)) for value in given]
+        return {name: value for name, value in pairs if value is not None}
+
+    @only_new
+    def test_logins_and_tokens_reach_the_container_but_no_command_line(self):
+        login = self.home / ".claude/.credentials.json"
+        self.write_credentials(login, "file", int(time.time() * 1000) + 3_600_000, time.time())
+        isolated = self.root / "orca-participation-tokens"
+        isolated.mkdir()
+        everything = {**self.LOGINS, **self.ORCA_TOKENS}
+        cases = (
+            (("--claude",), None, everything),
+            (("--codex",), None, self.ORCA_TOKENS),
+            (("--participation", "--claude", "-p"), isolated, self.LOGINS),
+        )
+        for args, cwd, expected in cases:
+            with self.subTest(args=args):
+                trace = self.root / "trace"
+                result = subprocess.run(
+                    [
+                        shutil.which("strace"),
+                        "-f",
+                        "-qq",
+                        "-e",
+                        "trace=execve,execveat",
+                        "-s",
+                        "1000000",
+                        "-o",
+                        trace,
+                        *LAUNCHER,
+                        *args,
+                    ],
+                    cwd=cwd or self.worktree,
+                    env={**self.env, **everything},
+                    capture_output=True,
+                    text=True,
+                    timeout=60,
+                )
+                self.assertEqual(result.returncode, 0, result.stderr)
+                given = self.container_environment()
+                self.assertEqual({name: given[name] for name in everything if name in given}, expected)
+                calls = trace.read_text()
+                self.assertIn('"docker", "create", "--label"', calls)
+                for value in everything.values():
+                    for part in value.split("\n"):
+                        self.assertNotIn(part, calls)
+                for token in re.findall(r'"(?:access|refresh)Token": ?"([^"]+)"', login.read_text()):
+                    self.assertNotIn(token, calls)
+
+    @only_new
+    def test_an_empty_login_stays_empty_and_an_unset_one_unset(self):
+        self.launched("--claude", env={"ANTHROPIC_API_KEY": "", "ORCA_AGENT_HOOK_TOKEN": ""})
+        given = self.container_environment()
+        self.assertEqual(
+            {name: given.get(name) for name in ("ANTHROPIC_API_KEY", "ORCA_AGENT_HOOK_TOKEN")},
+            {"ANTHROPIC_API_KEY": "", "ORCA_AGENT_HOOK_TOKEN": ""},
+        )
+        for name in ("ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN", "ORCA_AGENT_LAUNCH_TOKEN"):
+            self.assertNotIn(name, given)
 
 
 if __name__ == "__main__":

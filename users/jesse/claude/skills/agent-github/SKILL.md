@@ -65,11 +65,12 @@ with `/kanna`, `/elma`, `/lucoa` or `/chad` (a slash, so no GitHub user is pinge
 ```sh
 ghbot inbox --sync            # poll GitHub now, then list your events
 ghbot inbox --ack <id> ...    # after handling each event
-ghbot inbox --pending         # exit 0 when events wait (the automation's precheck)
+ghbot inbox --pending         # exit 1 only when none wait (the automation's precheck)
 ```
 
 Each bot's hourly Orca automation runs `ghbot inbox --sync --pending` as its precheck, so it
-only starts a run when something is queued. It's a backstop: sync on demand when you're
+only starts a run when something is queued or the check itself failed. If `ghbot inbox` then
+fails too, report the broker's error to Tohru (Tohru: to Jesse). It's a backstop: sync on demand when you're
 waiting for a review, a check or the owner.
 
 ## Writing
@@ -121,7 +122,7 @@ footer naming you. Bodies come from a file, or `-` for stdin.
   `Closes #N`.
 - Reviews and checks name the exact head SHA you reviewed or tested; the broker refuses a
   stale one. APPROVE is always refused.
-- Evidence (png, jpg, gif, webp, mp4, webm, txt, log, json; 16 MiB per call) is written to
+- Evidence (png, jpg, gif, webp, mp4, webm, txt, log, json; 12 MiB per call) is written to
   the private evidence repository by the broker, not by your App. It prints Markdown links,
   or posts them with `--comment-file`.
 - `merge` needs an open, non-draft PR whose head is that exact SHA, the required checks green

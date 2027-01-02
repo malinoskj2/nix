@@ -1,0 +1,106 @@
+namespace launcher
+
+const RELAY_TRIES: u64 = 100
+
+/// Starts the runner, this sandbox's only way to the host engine: disposable sibling sandboxes and
+/// review Compose stacks, which it labels with this instance and removes when the sandbox goes.
+fn Launch.start_runner(launch: Launch, mut live: Live, instance: str, address: str)
+    needs { std.sys.Env, std.sys.Process }
+    fails { kit.Failed }
+{
+    let home = launch.places.home
+    let data = launch.places.data
+    let folder = launch.made.runner
+    let host = sandbox.setting("DOCKER_HOST") ?? ""
+    let seccomp = std.sys.Env.var("AGENT_SANDBOX_SECCOMP") ?? ""
+    let state = sandbox.digest("$instance\n")
+    let command: Vec<str> = [
+        std.sys.Env.var("AGENT_SANDBOX_RUNNER") ?? "", "--owner", instance.clone(), "--socket", "$folder/runner.sock",
+        "--state-dir", "$data/runner/${state[0..16]}", "--image", launch.image.clone(),
+    ]
+    append(mut command, each("--root", ["$home/projects", "$home/projects-archive", "$home/orca/workspaces", "$home/.orca/bots"]))
+    append(mut command, each("--deny", launch.denied_folders()))
+    append(mut command, [
+        "--passwd", "$data/passwd", "--group", "$data/group",
+        "--ports-lock", "${launch.places.runtime}/agent-sandbox-ports.lock", "--no-steam",
+    ])
+    if launch.work { command.push("--no-gpu") }
+    append(mut command, ["--seccomp-profile", seccomp, "--preview-address", address.clone()])
+    if launch.egress is .Some(egress) {
+        let environment = std.sys.Env.var("AGENT_SANDBOX_EGRESS_ENV") ?? ""
+        append(mut command, ["--egress-config", egress.config.clone(), "--egress-env", environment])
+    }
+    command.push("--docker-socket")
+    command.push(std.text.strip_prefix(host, "unix://") ?? "/run/docker.sock")
+    live.runner.push(sandbox.background(command, "$folder/runner.log")?)
+}
+
+fn Launch.start_dev_bin(launch: Launch, mut live: Live, instance: str)
+    needs { std.sys.Env, std.sys.Process }
+    fails { kit.Failed }
+{
+    let folder = launch.made.dev_bin
+    if folder.is_empty() { return }
+    let log = launch.dev_bin_log()
+    let command: Vec<str> = [
+        std.sys.Env.var("AGENT_SANDBOX_DEV_BIN") ?? "", "serve", "--socket", "$folder/dev-bin.sock",
+        "--dir", launch.dev_bin(), "--sandbox", instance.clone(), "--worktree", launch.folder.clone(),
+    ]
+    append(mut command, each("--visible", launch.visible_folders()))
+    append(mut command, each("--deny", launch.denied_folders()))
+    let path = std.sys.Env.var("AGENT_SANDBOX_ORCA_PATH") ?? ""
+    append(mut command, ["--shadow-path", path, "--log", log.clone()])
+    live.dev_bin.push(sandbox.background_to(command, .Null, .File { path: "$log.stderr", append: false })?)
+}
+
+/// Starts the relay, the only way sandboxes reach Orca. It holds the desktop's token on the host
+/// and forwards the runtime methods agents need. The container sees a profile of its own at Orca's
+/// path, naming the relay's socket and no token. The relay names this sandbox to Orca from the
+/// launch's own ORCA_* variables in its environment.
+fn Launch.start_relay(launch: Launch, mut live: Live)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let relay = launch.made.relay
+    let bots = "${launch.places.home}/.orca/bots"
+    let command: Vec<str> = [
+        std.sys.Env.var("AGENT_SANDBOX_ORCA_RELAY") ?? "", "--host-data", launch.orca.clone(), "--data", "$relay/data",
+        "--container-data", launch.orca.clone(), "--preview-file", "$relay/preview-origins",
+        "--agent", launch.agent.clone(), "--stage-dir", launch.made.relay_staged.clone(),
+    ]
+    // Files attached with --file come only from directories the container shares with the host at
+    // the same path.
+    append(mut command, each("--file-root", launch.visible_folders()))
+    // Browser downloads land in the sandbox's own directory, never one it can only read.
+    if !is_within(launch.folder, launch.nix) && launch.folder != bots && !launch.exposes(launch.folder) {
+        append(mut command, ["--download-root", launch.folder.clone()])
+    }
+    if launch.folder.starts_with("$bots/") { command.push("--bot") }
+    live.relay.push(sandbox.background(command, "$relay/relay.log")?)
+    for _ in 0..RELAY_TRIES {
+        if is_socket("$relay/data/relay.sock") { return }
+        let ended = live.relay[0].wait_within(20_000_000) catch { std.sys.IoError { .. } => .Some(.Unknown) }
+        if ended.is_some() {
+            let log = (read("$relay/relay.log") ?? "").trim()
+            fail kit.failed("Orca relay failed${if log.is_empty() { "" } else { "\n$log" }}")
+        }
+        live.look()?
+    }
+}
+
+fn is_socket(path: str) -> bool needs { std.sys.Fs } {
+    target(path) is .Some(found) && found.mode & 0o170000 == 0o140000
+}
+
+/// Keys for serving SSH sessions from the container. Only the host key and the client's public key
+/// go into the container.
+fn Launch.prepare_ssh(launch: Launch) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let folder = "${launch.places.data}/ssh"
+    own_dir(folder)?
+    for name in ["host", "client"] {
+        let key = "$folder/${name}_ed25519"
+        if !is_file(key) { run(["ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "agent-sandbox-$name", "-f", key])? }
+    }
+    write("$folder/authorized_keys", read("$folder/client_ed25519.pub")?)?
+    write("$folder/known_hosts", "agent-sandbox ${read("$folder/host_ed25519.pub")?.trim()}\n")?
+}

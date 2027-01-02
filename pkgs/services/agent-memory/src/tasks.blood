@@ -1,0 +1,92 @@
+namespace memory
+
+const AGENT_PROGRAMS: [str; 5] = ["claude", "codex", "opencode", "agy", "gemini"]
+
+/// A running process in one of the agents' groups. Numbers are the host's.
+struct Task { pid: u64, ppid: u64, session: u64, started: u64, name: str, group: str }
+
+@derive(Copy)
+struct Usage { memory: u64 = 0, shared: u64 = 0, swap: u64 = 0 }
+
+/// Every live process in `group` and the groups inside it.
+fn tasks_in(group: str) -> Vec<Task> needs { std.sys.Fs } {
+    let found: Vec<Task> = []
+    let groups: Vec<str> = [group.clone()]
+    let next: u64 = 0
+    while next < groups.len() {
+        let at = groups[next].clone()
+        next += 1
+        for line in text_of("$CGROUPS/$at/cgroup.procs").lines() {
+            if number(line) is .Some(pid) && task(pid, at) is .Some(t) { found.push(t.clone()) }
+        }
+        for name in groups_in(at) { groups.push("$at/$name") }
+    }
+    found
+}
+
+fn groups_in(group: str) -> Vec<str> needs { std.sys.Fs } {
+    [entry.name.clone() for entry in std.sys.Fs.list("$CGROUPS/$group") ?? [] if entry.kind == .Dir]
+}
+
+/// The process as it is now, or `.None` once it has ended.
+fn task(pid: u64, group: str) -> Option<Task> needs { std.sys.Fs } {
+    let stat = text_of("/proc/$pid/stat")
+    let named = (try std.text.split_once(stat, " (")).ok()?
+    let parts = named.after.split(") ")
+    let fields = std.text.split_whitespace(parts[parts.len() - 1])
+    if fields.len() < 20 || fields[0] == "Z" || fields[0] == "X" { return .None }
+    let name = named.after[0..named.after.len() - parts[parts.len() - 1].len() - 2]
+    .Some(Task {
+        pid
+        ppid: number(fields[1])?
+        session: number(fields[3])?
+        started: number(fields[19])?
+        name: name.clone()
+        group: group.clone()
+    })
+}
+
+/// What a process holds. Shared memory comes apart, since every process that maps it counts all of it.
+fn usage(pid: u64) -> Usage needs { std.sys.Fs } {
+    let status = text_of("/proc/$pid/status")
+    let swap = (field(status, "VmSwap:") ?? 0) * 1024
+    Usage { memory: (field(status, "RssAnon:") ?? 0) * 1024 + swap, shared: (field(status, "RssShmem:") ?? 0) * 1024, swap }
+}
+
+fn usage_of(tasks: [Task]) -> Usage needs { std.sys.Fs } {
+    let sum = Usage {}
+    for t in tasks {
+        let one = usage(t.pid)
+        sum.memory += one.memory
+        sum.swap += one.swap
+        sum.shared = std.num.max(sum.shared, one.shared)
+    }
+    sum.memory += sum.shared
+    sum
+}
+
+fn is_agent(t: Task) -> bool {
+    let name = std.text.strip_prefix(t.name, ".") ?? t.name
+    for program in AGENT_PROGRAMS { if name == program || name.starts_with("$program-wra") { return true } }
+    false
+}
+
+/// A process's command line, its words joined by spaces.
+fn command_line(pid: u64) -> str needs { std.sys.Fs } {
+    text_of("/proc/$pid/cmdline").replace("\0", " ").trim().clone()
+}
+
+fn variables(pid: u64) -> Vec<str> needs { std.sys.Fs } {
+    [entry.clone() for entry in text_of("/proc/$pid/environ").split("\0")]
+}
+
+fn variable(entries: [str], name: str) -> str {
+    for entry in entries { if entry.starts_with("$name=") { return entry[name.len() + 1..entry.len()].clone() } }
+    ""
+}
+
+/// The uptime in the clock ticks that processes' start times use.
+fn ticks_now() -> u64 needs { std.sys.Fs } {
+    let up = std.text.split_whitespace(text_of("/proc/uptime").replace(".", ""))
+    if up.is_empty() { 0 } else { number(up[0]) ?? 0 }
+}

@@ -17,6 +17,7 @@ let
     path: !lib.elem path (mountedPaths ++ [ scratchCacheStore ])
   ) extraStores;
   executable = lib.getExe pkgs.local-models;
+  storeEngine = lib.getExe pkgs.local-models-engine;
   kleinPython = pkgs.pkgsWithCuda.python3.withPackages (ps: [
     ps.accelerate
     ps.diffusers
@@ -24,15 +25,17 @@ let
     ps.transformers
   ]);
   kleinGenerate = ./flux-klein.py;
+  kleinLease = pkgs.writeShellScript "flux-klein-lease" ''
+    unset FLUX_KLEIN_LEASE
+    export HF_HUB_OFFLINE=1
+    exec ${executable} run --root ${lib.escapeShellArg root} flux.2-klein-4b -- \
+      ${kleinPython}/bin/python ${kleinGenerate} "$@"
+  '';
   fluxKlein = pkgs.writeShellApplication {
     name = "flux-klein";
     text = ''
-      if [[ ${"$"}# == 0 || ${"$"}1 == --help || ${"$"}1 == -h ]]; then
-        exec ${kleinPython}/bin/python ${kleinGenerate} "$@"
-      fi
-      export HF_HUB_OFFLINE=1
-      exec ${executable} run --root ${lib.escapeShellArg root} flux.2-klein-4b -- \
-        ${kleinPython}/bin/python ${kleinGenerate} "$@"
+      export FLUX_KLEIN_LEASE=${kleinLease}
+      exec ${kleinPython}/bin/python ${kleinGenerate} "$@"
     '';
   };
   comfyConfig = ''
@@ -58,9 +61,22 @@ let
   comfyLaunch = pkgs.writeShellApplication {
     name = "comfyui-local";
     text = ''
-      if [[ $# == 0 ]]; then
-        echo "Usage: comfyui-local COMMAND [ARGS...]" >&2
-        exit 2
+      case ''${1:-} in
+        -h | --help)
+          echo 'Usage: comfyui-local COMMAND [ARGS...]'
+          echo
+          echo 'Runs ComfyUI with the local models it needs leased and passes it their paths.'
+          echo 'Example: comfyui-local python main.py --listen 127.0.0.1'
+          exit
+          ;;
+        "" | -*)
+          echo "comfyui-local: give the command that starts ComfyUI; see comfyui-local --help" >&2
+          exit 2
+          ;;
+      esac
+      if ! type -P "$1" >/dev/null; then
+        echo "comfyui-local: no such command: $1" >&2
+        exit 1
       fi
       exec ${executable} run --root ${lib.escapeShellArg root} h3 ltx-pixel-upscaler voice-nefer-adapter -- ${lib.getExe comfyLoad} "$@"
     '';
@@ -91,9 +107,22 @@ let
   voiceComposeLaunch = pkgs.writeShellApplication {
     name = "voice-compose-local";
     text = ''
-      if [[ $# == 0 ]]; then
-        echo "Usage: voice-compose-local COMPOSE_FILE [UP_ARGS...]" >&2
-        exit 2
+      case ''${1:-} in
+        -h | --help)
+          echo 'Usage: voice-compose-local COMPOSE_FILE [UP_ARGS...]'
+          echo
+          echo "Runs the Compose file's voice service with the local voices leased and mounted at /models."
+          echo 'Example: voice-compose-local compose.yaml --build'
+          exit
+          ;;
+        "" | -?*)
+          echo "voice-compose-local: give a COMPOSE_FILE first; see voice-compose-local --help" >&2
+          exit 2
+          ;;
+      esac
+      if [[ $1 != - && ! -f $1 ]]; then
+        echo "voice-compose-local: no such file: $1" >&2
+        exit 1
       fi
       compose=$1
       shift
@@ -144,7 +173,7 @@ let
   );
   # Disabled entries leave the consumer catalog; their files are only retained.
   catalog = pkgs.runCommand "local-models-catalog" { } ''
-    ${executable} split ${sourceCatalog} "$out" \
+    ${storeEngine} split ${sourceCatalog} "$out" \
       --usage-dir ${../../../pkgs/services/local-models/usage} --root ${lib.escapeShellArg root}
   '';
 in
@@ -292,7 +321,7 @@ in
       };
       Service = {
         Type = "oneshot";
-        ExecStart = "${executable} sync --root ${root}";
+        ExecStart = "${storeEngine} sync --root ${root}";
         LoadCredential = "hf-token:%h/.config/local-models/hf-token";
         # A non-secret fallback makes an absent source nonfatal (systemd.exec).
         SetCredential = "hf-token:unconfigured";
@@ -333,7 +362,7 @@ in
       Service = {
         ExecStart = lib.escapeShellArgs (
           [
-            executable
+            storeEngine
             "stage-service"
             "--root"
             root
@@ -356,7 +385,7 @@ in
         Type = "oneshot";
         ExecStart = lib.escapeShellArgs (
           [
-            executable
+            storeEngine
             "rebalance"
             "--root"
             root

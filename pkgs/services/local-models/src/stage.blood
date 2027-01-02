@@ -1,0 +1,48 @@
+namespace models
+
+const REPLY_SECONDS: u64 = 5
+const MOST_ALIASES: u64 = 16
+
+@derive(std.Json)
+priv struct Request { version: u64, kind: str, aliases: Vec<str> }
+
+/// What the host agreed to copy, and why not for the rest.
+@derive(std.Json)
+pub struct Reply { pub accepted: Vec<str>, pub refused: std.OrderedMap<str, str> }
+
+priv fn socket() -> str needs { std.sys.Env } {
+    if broker.setting("LOCAL_MODELS_STAGE_SOCKET") is .Some(path) { return path }
+    let uid = (std.os.current_euid() ?? 0u32).to_u64()
+    "${broker.setting("XDG_RUNTIME_DIR") ?? "/run/user/$uid"}/local-models/stage.sock"
+}
+
+/// Asks the host to copy models to the scratch SSD. `kind` is `queued` for a job that will load them
+/// later and `load` for one that is loading them now. The failure is the reason alone.
+fn request_stage(kind: str, aliases: Vec<str>) -> Reply
+    needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    if aliases.len() > MOST_ALIASES { fail kit.failed("at most $MOST_ALIASES aliases fit in one request") }
+    let request = Request { version: 1, kind: kind.clone(), aliases: aliases.clone() }
+    let asking = broker.Asking { seconds: REPLY_SECONDS, half_close: false, most: 16_384 }
+    let answer = broker.ask(socket(), std.json.encode(request), asking) catch { lost => fail kit.failed("it ${lost.reason()}") }
+    if broker.text_at(answer, "error") is .Some(reason) { fail kit.failed(reason) }
+    std.json.decode<Reply>(answer.encode()) catch { _ => fail kit.failed("it sent an answer this command doesn't understand") }
+}
+
+fn Reply.report_refusals(reply: Reply) needs { std.sys.Stdio } {
+    for (alias, reason) in reply.refused.entries() { std.sys.Stdio.eprintln("$TOOL: not staging $alias: $reason") }
+}
+
+fn stage(names: Vec<str>) needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } fails { kit.Failed } {
+    let aliases = distinct_aliases(names)?
+    if aliases.is_empty() { fail kit.usage("stage needs at least one ALIAS; run '$TOOL --help'") }
+    let reply = request_stage("queued", aliases) catch {
+        e => fail kit.failed("the host stage service didn't take the request: ${e.message}"),
+    }
+    if !reply.accepted.is_empty() {
+        std.sys.Stdio.eprintln("$TOOL: the host will copy ${std.text.join(reply.accepted, ", ")} to the scratch SSD if it isn't there")
+    }
+    reply.report_refusals()
+    if reply.accepted.is_empty() { fail kit.failed("the host accepted none of them") }
+}

@@ -1,0 +1,159 @@
+namespace gate
+
+const GIT_SECONDS: u64 = 1800
+
+@derive(Eq, Show)
+pub struct Update { pub local_ref: str, pub local_oid: str, pub remote_ref: str, pub remote_oid: str }
+
+fn Update.line(update: Update) -> str { "${update.local_ref} ${update.local_oid} ${update.remote_ref} ${update.remote_oid}" }
+
+/// The refs that gain commits; deletions have nothing to scan. The first field is the revision as
+/// it was typed, such as `:/fix the bug`, so it can hold spaces.
+fn parse_updates(text: str) -> Vec<Update> fails { kit.Failed } {
+    let updates: Vec<Update> = []
+    for line in text.split("\n") {
+        if line.trim().is_empty() { continue }
+        let words = line.split(" ")
+        let count = words.len()
+        if count < 4 || !is_oid(words[count - 3]) || !is_oid(words[count - 1]) {
+            fail refusal("Git sent a ref line this gate can't read: $line")
+        }
+        if is_zero(words[count - 3]) { continue }
+        updates.push(Update {
+            local_ref: std.text.join(words[0..count - 3].to_vec(), " "),
+            local_oid: words[count - 3].clone(),
+            remote_ref: words[count - 2].clone(),
+            remote_oid: words[count - 1].clone(),
+        })
+    }
+    updates
+}
+
+priv fn is_oid(word: str) -> bool {
+    if word.len() != 40 && word.len() != 64 { return false }
+    for byte in std.bytes.of_str(word) { if !((byte >= '0' && byte <= '9') || (byte >= 'a' && byte <= 'f')) { return false } }
+    true
+}
+
+priv fn is_zero(oid: str) -> bool { oid.replace("0", "").is_empty() }
+
+fn scan(remote: str, updates: [Update]) needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let known = remote_tracking(remote)?
+    let scanned: u64 = 0
+    for update in updates {
+        let range: Vec<str> = [update.local_oid.clone()]
+        if !is_zero(update.remote_oid) && has_commit(update.remote_oid)? {
+            range = ["${update.remote_oid}..${update.local_oid}"]
+        } else {
+            for word in known { range.push(word.clone()) }
+        }
+        let count = count_commits(range, update.local_ref)?
+        if count == 0 { continue }
+        say("scanning $count commit(s) for ${update.local_ref} -> ${update.remote_ref}")
+        run_betterleaks(range, update)?
+        scanned += count
+    }
+    if scanned > 0 { say("$scanned commit(s) clean") }
+}
+
+/// Remote-tracking refs mark what the remote already has; a URL or an odd name excludes nothing.
+priv fn remote_tracking(remote: str) -> Vec<str> needs { std.sys.Process } fails { kit.Failed } {
+    for byte in std.bytes.of_str(remote) {
+        let plain = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9')
+        if !plain && byte != '.' && byte != '_' && byte != '-' { return [] }
+    }
+    if remote.is_empty() || !git_says_yes(["config", "--get", "remote.$remote.url"])? { return [] }
+    ["--not", "--remotes=$remote"]
+}
+
+priv fn has_commit(oid: str) -> bool needs { std.sys.Process } fails { kit.Failed } {
+    git_says_yes(["cat-file", "-e", "$oid^{commit}"])?
+}
+
+priv fn count_commits(range: [str], local_ref: str) -> u64 needs { std.sys.Process } fails { kit.Failed } {
+    let words: Vec<str> = ["rev-list", "--count"]
+    for word in range { words.push(word.clone()) }
+    let listed = git(words)?
+    let count: Option<u64> = try std.text.parse_u64(listed.stdout.trim())
+    if listed.status is .Code(0) && count is .Some(commits) { return commits }
+    fail refusal("cannot list the commits for $local_ref: ${listed.stderr.trim()}")
+}
+
+const CONFIG: str = "@config@"
+
+/// Betterleaks reports on standard output, which a hook shares with `git push --porcelain`.
+priv fn run_betterleaks(range: [str], update: Update) needs { std.sys.Process } fails { kit.Failed } {
+    let command = std.sys.argv_command([
+        "sh", "-c", "exec \"$$@\" >&2", "sh", "betterleaks", "git", "--no-banner", "--config", CONFIG, "--redact",
+        "--verbose", "--log-level", "warn", "--log-opts=${std.text.join(range.to_vec(), " ")}", ".",
+    ])
+    let ended = run_through(command, .Null, [])?
+    if !(ended is .Code(0)) {
+        fail refusal("betterleaks found secrets or failed in ${update.local_ref} -> ${update.remote_ref} (${ending(ended)})")
+    }
+}
+
+/// Runs `command` on this program's own output streams, with `input` on its standard input.
+fn run_through(command: std.sys.Command, stdin: std.sys.StdinMode, input: [u8]) -> std.sys.Exit
+    needs { std.sys.Process } fails { kit.Failed }
+{
+    let child = std.sys.spawn_io(command, .{
+        stdin, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    }) catch { std.sys.IoError { kind, .. } => fail refusal("cannot run ${command.program}: ${kind.message()}") }
+    // A program may stop reading early and still succeed, so then its exit status decides.
+    if (try child.write_all(input)) is .Err(problem) && problem.kind != .BrokenPipe {
+        child.abort()
+        fail refusal("cannot write to ${command.program}: ${problem.kind.message()}")
+    }
+    child.close_exit() catch {
+        std.sys.IoError { kind, .. } => fail refusal("lost track of ${command.program}: ${kind.message()}"),
+    }
+}
+
+fn ending(ended: std.sys.Exit) -> str {
+    match ended {
+        .Code(code) => "status $code",
+        .Signal(number) => "signal $number",
+        .Unknown => "unknown status",
+    }
+}
+
+fn git(words: [str]) -> std.sys.Output needs { std.sys.Process } fails { kit.Failed } {
+    let argv: Vec<str> = ["git"]
+    for word in words { argv.push(word.clone()) }
+    kit.outcome(argv, GIT_SECONDS) catch { kit.Failed { message, .. } => fail refusal(message) }
+}
+
+fn git_says_yes(words: [str]) -> bool needs { std.sys.Process } fails { kit.Failed } {
+    git(words)?.status is .Code(0)
+}
+
+/// What Git printed without its newline, or nothing when it refused.
+fn git_line(words: [str]) -> Option<str> needs { std.sys.Process } fails { kit.Failed } {
+    let output = git(words)?
+    if output.status is .Code(0) { .Some(std.text.strip_suffix(output.stdout, "\n") ?? output.stdout.clone()) } else { .None }
+}
+
+fn log_bypass(reason: str, remote: str, url: str, updates: [Update])
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed }
+{
+    let git_dir = git_line(["rev-parse", "--git-common-dir"])? ?? fail refusal("cannot find the repository to log the bypass")
+    let log = "$git_dir/betterleaks-push-bypass.log"
+    let at = std.time.format_civil(std.time.utc(std.sys.Clock.wall()), "%Y-%m-%dT%H:%M:%SZ")
+    let user = kit.capture(["id", "-un"], 30)?.trim()
+    let host = std.sys.Env.hostname() ?? ""
+    let cwd = std.sys.Env.var("PWD") ?? ""
+    let entry = "$at\tuser=$user\thost=$host\tcwd=$cwd\tremote=$remote\turl=$url\treason=$reason\n"
+    for update in updates { entry.push("\t${update.line()}\n") }
+    append(log, entry) catch {
+        std.sys.IoError { kind, .. } => fail refusal("cannot write the bypass log $log: ${kind.message()}"),
+    }
+    say("scan BYPASSED ($reason), logged to $log")
+}
+
+priv fn append(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open(path, .Append)?
+    let written = try std.sys.Fs.write_all(file, std.text.into_bytes(text.clone()).view_of())
+    std.sys.Fs.close(move file)?
+    written?
+}

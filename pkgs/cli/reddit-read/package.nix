@@ -10,21 +10,20 @@ let
   sources =
     files:
     lib.fileset.toSource {
-      root = ../.;
+      root = ./.;
       fileset = lib.fileset.unions files;
     };
   appFiles = [
-    ../reddit-answers/pace.ts
-    ../reddit-answers/redact.ts
-    ../reddit-answers/render.ts
-    ../reddit-answers/session.ts
-    ../reddit-answers/stream.ts
     ./cli.ts
     ./errors.ts
     ./firecrawl.ts
     ./html.ts
+    ./pace.ts
     ./parse.ts
     ./reader.ts
+    ./record.ts
+    ./redact.ts
+    ./session.ts
   ];
   app = sources appFiles;
   setpriv = lib.getExe' util-linux "setpriv";
@@ -37,7 +36,7 @@ let
       export NODE_USE_ENV_PROXY=1
       export REDDIT_READ_FIRECRAWL=${lib.getExe firecrawl-local}
       export REDDIT_READ_SETPRIV=${setpriv}
-      exec ${lib.getExe nodejs_24} ${app}/reddit-read/cli.ts "$@"
+      exec ${lib.getExe nodejs_24} ${app}/cli.ts "$@"
     '';
     meta = {
       description = "Read subreddit listings and Reddit posts with comments, signed out";
@@ -56,10 +55,11 @@ let
           ./firecrawl.test.ts
           ./pages.fixture.ts
           ./parse.test.ts
+          ./session.test.ts
         ]
       )
-    }/reddit-read
-    ${lib.getExe nodejs_24} --test cli.test.ts firecrawl.test.ts parse.test.ts
+    }
+    ${lib.getExe nodejs_24} --test cli.test.ts firecrawl.test.ts parse.test.ts session.test.ts
     touch "$out"
   '';
 in

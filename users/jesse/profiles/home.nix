@@ -19,6 +19,7 @@
     ../features/rust/mold.nix
 
     ./home/local-models.nix
+    ../agent-memory.nix
     ../agent-sandbox.nix
     ../datagrip
     ../git.nix

@@ -1,0 +1,25 @@
+namespace sandbox
+
+/// Splits a command line into a tool's own part, up to and including the first word that isn't an
+/// option, and the rest, which belongs to another program.
+pub fn split_command_line(args: Vec<str>) -> (Vec<str>, Vec<str>) {
+    let own: Vec<str> = []
+    let rest: Vec<str> = []
+    let handed_over = false
+    for arg in args {
+        if handed_over { rest.push(arg.clone()) } else {
+            own.push(arg.clone())
+            handed_over = !arg.starts_with("-")
+        }
+    }
+    (own, rest)
+}
+
+/// Blood hands arguments on as text, which would change one that isn't valid UTF-8.
+pub fn refuse_malformed_arguments() needs { std.sys.Env } fails { kit.Failed } {
+    for word in std.os.args_bytes() {
+        if (try std.text.from_utf8_slice(word.view_of())) is .Err(_) {
+            fail kit.usage("the argument '${std.text.from_utf8_lossy(word.view_of())}' is not valid UTF-8")
+        }
+    }
+}

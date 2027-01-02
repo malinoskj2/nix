@@ -1,0 +1,91 @@
+namespace vault
+
+const HOST_ROOT: str = "/run/agent-broker/vault"
+const MAX_ANSWER: u64 = 8_388_608
+
+/// A vault to ask, and what to say when it can't be reached.
+struct Vault { path: str, seconds: u64, missing: str, unclear: str }
+
+fn vault_for(args: Args) -> Vault needs { std.sys.Env } fails { kit.Failed } {
+    if args.owner {
+        if std.os.current_euid() != .Some(0) { fail kit.failed("the owner's commands need root; use: secret agent-vault COMMAND") }
+        return Vault {
+            path: "$HOST_ROOT/owner.sock",
+            seconds: 75,
+            missing: "Check 'systemctl status agent-broker-vault'",
+            unclear: "Check 'secret agent-vault list' and 'grant-list' before repeating a change",
+        }
+    }
+    let unclear = "It may still have done it: check with list, text or tree before repeating it"
+    if args.host_bot is .Some(bot) {
+        if !is_bot(bot) { fail kit.usage("'$bot' isn't a bot name") }
+        return Vault {
+            path: "$HOST_ROOT/agent/$bot/vault.sock",
+            seconds: 155,
+            missing: "Check that the broker runs and that $bot is in agentBroker.vault.agents",
+            unclear,
+        }
+    }
+    Vault {
+        path: broker.setting("AGENT_VAULT_SOCKET") ?? "/run/agent-vault/vault.sock",
+        seconds: 155,
+        missing: "Only bots have a vault, and sandboxed workers have none: ask your coordinator if you need a website account. Bots on the host use --host-bot BOT",
+        unclear,
+    }
+}
+
+fn is_bot(name: str) -> bool {
+    if name.is_empty() || name.len() > 64 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let is_letter = c >= 'a' && c <= 'z'
+        if !is_letter && (i == 0 || !broker.is_digit(c) && c != '_' && c != '-') { return false }
+    }
+    true
+}
+
+fn Vault.ask(vault: Vault, request: std.json.Value) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let asking = broker.Asking { seconds: vault.seconds, half_close: false, most: MAX_ANSWER }
+    let reply = broker.ask(vault.path, request.encode(), asking) catch {
+        lost => fail kit.failed("the vault broker ${lost.reason()}. ${if lost.may_have_acted() { vault.unclear } else { vault.missing }}"),
+    }
+    if broker.refusal(reply) is .Some(reason) { fail kit.failed(reason) }
+    broker.value_at(reply, "result")
+}
+
+/// What the broker's answer is written as: the picture it encodes, or JSON.
+@derive(Copy)
+enum Form { Picture, Json }
+
+/// Asks and writes the answer to a new file that only this user can read. The file is created
+/// first, so that one that can't be written stops the command before the vault hands anything out.
+fn save(vault: Vault, request: std.json.Value, path: str, form: Form)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), .CreateNew, 0o600) catch {
+        std.sys.IoError { kind: .Exists, .. } => fail kit.failed("$path already exists; name a new file"),
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot create $path: ${kind.message()}"),
+    }
+    defer std.sys.Fs.close_quiet(move file)
+    errdefer std.sys.Fs.remove(path) ?? ()
+    let result = vault.ask(request)?
+    try {
+        match form {
+            .Picture => std.sys.Fs.write_all(file, picture(result)?)?,
+            .Json => std.sys.Fs.write_all(file, "${std.json.encode_pretty(result)}\n")?,
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot write $path: ${kind.message()}"),
+        kit.Failed { kind, message, code } => fail kit.Failed { kind, message, code },
+    }
+}
+
+priv fn picture(result: std.json.Value) -> Vec<u8> fails { kit.Failed } {
+    let decoded: Option<Vec<u8>> = try std.enc.base64_decode_vec(result.as_str() ?? "!", .Standard)
+    let .Some(bytes) = decoded else { fail kit.failed("the vault broker sent no picture") }
+    bytes.clone()
+}

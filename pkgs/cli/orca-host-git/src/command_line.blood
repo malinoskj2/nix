@@ -1,0 +1,73 @@
+namespace hostgit
+
+const PROGRAM_OPTIONS: [str; 5] = ["-c", "--git-dir", "--work-tree", "--namespace", "--config-env"]
+const KEPT_OPTIONS: [str; 9] = [
+    "--bare", "--no-replace-objects", "--no-lazy-fetch", "--no-advice", "--no-optional-locks", "--literal-pathspecs",
+    "--glob-pathspecs", "--noglob-pathspecs", "--icase-pathspecs",
+]
+const KEPT_JOINED: [str; 5] = ["--git-dir", "--work-tree", "--namespace", "--config-env", "--attr-source"]
+const PAGER_OPTIONS: [str; 4] = ["-p", "-P", "--paginate", "--no-pager"]
+const PRINTING_OPTIONS: [str; 4] = ["--version", "-v", "--help", "-h"]
+
+/// Git's own options, the directories `-C` named in order, and the command with its arguments.
+pub struct CommandLine { globals: Vec<std.bytes.Bytes>, directories: Vec<str>, args: Vec<std.bytes.Bytes> }
+
+fn read_command_line(given: [std.bytes.Bytes]) -> CommandLine fails { Stop } {
+    let line = CommandLine { globals: [], directories: [], args: [] }
+    let at: u64 = 0
+    while at < given.len() {
+        let option = text(given[at])
+        if option == "-C" {
+            let directory = path_of(value_after(given, at)?)?
+            if !directory.is_empty() { line.directories.push(directory) }
+            at = at + 2
+        } else if one_of(option, PROGRAM_OPTIONS) {
+            line.globals.push(given[at].clone())
+            line.globals.push(value_after(given, at)?)
+            at = at + 2
+        } else if one_of(option, KEPT_OPTIONS) || joined(option, KEPT_JOINED) {
+            line.globals.push(given[at].clone())
+            at = at + 1
+        } else if one_of(option, PAGER_OPTIONS) {
+            at = at + 1
+        } else if !option.starts_with("-") || one_of(option, PRINTING_OPTIONS) {
+            break
+        } else {
+            fail refusal("unsupported option $option")
+        }
+    }
+    add(mut line.args, given[at..given.len()])
+    line
+}
+
+/// The `-c` settings among Git's own options, which hold in any repository.
+fn settings_only(globals: [std.bytes.Bytes]) -> Vec<std.bytes.Bytes> {
+    let kept: Vec<std.bytes.Bytes> = []
+    let at: u64 = 0
+    while at < globals.len() {
+        let pair = one_of(text(globals[at]), PROGRAM_OPTIONS)
+        if text(globals[at]) == "-c" { add(mut kept, globals[at..at + 2]) }
+        at = at + if pair { 2 } else { 1 }
+    }
+    kept
+}
+
+/// Help runs man.<tool>.cmd, browser.<tool>.cmd and the like from repository config.
+fn asks_for_help(args: [std.bytes.Bytes]) -> bool {
+    for arg in args[std.num.min(1, args.len())..args.len()] {
+        let option = text(arg)
+        if option == "--" { return false }
+        if option.starts_with("--hel") || one_of(option, ["--man", "--web", "--info"]) { return true }
+    }
+    false
+}
+
+/// Whether a push turns its hooks off, in any abbreviation Git takes.
+fn skips_hooks(args: [std.bytes.Bytes]) -> bool {
+    for arg in args[1..args.len()] {
+        let option = text(arg)
+        if option == "--" { return false }
+        if option.starts_with("--no-veri") && "--no-verify".starts_with(option) { return true }
+    }
+    false
+}

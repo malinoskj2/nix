@@ -1,0 +1,44 @@
+namespace qwen
+
+/// The commands are one program under several names. The installed `qwen-prompt` also runs the
+/// helpers that this program puts in front of what it starts.
+pub fn main() -> u8
+    needs {
+        std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.FsSys, std.sys.Net, std.sys.ProcSys, std.sys.Process, std.sys.Random,
+        std.sys.Signals, std.sys.Stdio,
+    }
+{
+    provide { Linux } {
+        keep_inherited_files_private()
+        stop_ignoring_signals()
+        let args = std.os.args()
+        let env = std.sys.Env.snapshot()
+        let rest = if args.is_empty() { [] } else { args[1..args.len()].to_vec() }
+        match called_as() {
+            "qwen-opencode" => kit.run_args_for_code<ChatArgs>("qwen-opencode", with_divider(args)) { given => quietly(try { run_interactive(given, settings(env)?)? }) },
+            "opencode" => finish("opencode", try { run_local(args, settings(env)?)? }),
+            "qwen-supervise" => finish(SUPERVISOR, try { supervise(args, env)? }),
+            _ => match if args.is_empty() { "" } else { args[0].clone() } {
+                "guard" => finish("qwen-guard", try { guard(rest, env)? }),
+                "model-server" => finish("qwen-prompt model-server", try { model_server(settings(env)?, rest)? }),
+                _ => kit.run_for_code<PromptArgs>("qwen-prompt") { given => quietly(try { run_prompt(given, settings(env)?)? }) },
+            },
+        }
+    }
+}
+
+priv fn called_as() -> str needs { std.sys.Env } {
+    name_of(if std.os.argv0_bytes() is .Some(path) { std.text.from_utf8_lossy(path.view_of()) } else { "" })
+}
+
+/// An interruption as its exit code, without a message.
+priv fn quietly(result: Result<u8, kit.Failed>) -> Result<u8, kit.Failed> {
+    if result is .Err(reason) && reason.kind == INTERRUPTED { .Ok(reason.code) } else { result.clone() }
+}
+
+priv fn finish(name: str, result: Result<u8, kit.Failed>) -> u8 needs { std.sys.Stdio } {
+    match quietly(result) {
+        .Ok(code) => code,
+        .Err(reason) => { std.sys.Stdio.eprintln("$name: ${reason.message}"); reason.code },
+    }
+}

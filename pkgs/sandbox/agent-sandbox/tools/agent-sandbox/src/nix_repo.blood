@@ -1,0 +1,114 @@
+namespace launcher
+
+/// Mounts ~/nix read-only. A sandbox still commits, branches, rebases and fetches in its own
+/// worktree, whose admin directory, objects, reflogs, remote-tracking refs and prefixed branches,
+/// such as malinoskj2/<worktree>, live in ~/nix/.git. The main checkout, .git/config, hooks, info,
+/// HEAD, packed-refs and every top-level branch, main among them, stay read-only. A sandbox can
+/// move another worker's prefixed branch, so nix-land lands only the reviewed commit it is given.
+/// Git replaces a file by renaming its lock over it, and a host-side rename detaches a file bind in
+/// every other mount namespace, so each writable part is a directory.
+fn Launch.mount_nix_repository(mut launch: Launch)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let nix = launch.nix.clone()
+    let git = "$nix/.git"
+    let heads = "$git/refs/heads"
+    launch.read_only_volume(nix, nix)
+    if !sandbox.is_real_folder(heads) { return }
+    let empty = sandbox.setting("AGENT_SANDBOX_EMPTY_DIR") ?? ""
+    if !sandbox.is_real_folder(empty) || !is_empty_dir(empty) {
+        fail kit.usage("refusing to start: $empty is not an empty plain directory")
+    }
+    // Branches under a prefix that only packed-refs holds have no directory to mount yet.
+    for prefix in packed_prefixes(git) {
+        if !is_present("$heads/$prefix") { make_dir("$heads/$prefix")? }
+    }
+    for name in ["objects", "logs", "worktrees", "refs/remotes", "refs/tags"] {
+        if sandbox.is_real_folder("$git/$name") { launch.volume("$git/$name", "$git/$name") }
+    }
+    let own = own_prefix(git, launch.folder, launch.places.home)
+    for name in names_in(heads) {
+        if sandbox.is_real_folder("$heads/$name") { launch.mount_branches("$heads/$name", (own ?? "") == name, empty)? }
+    }
+}
+
+priv fn packed_prefixes(git: str) -> Vec<str> needs { std.sys.Fs } {
+    let packed = std.sys.Fs.read("$git/packed-refs") catch { std.sys.IoError { .. } => return [] }
+    let found: Vec<str> = []
+    for line in std.text.from_utf8_lossy(packed.view_of()).lines() {
+        let branch = std.text.split_once(line, " refs/heads/") catch { std.NotFound => continue }
+        let parts = std.text.split_once(branch.after, "/") catch { std.NotFound => continue }
+        if branch.before.len() == 40 && sandbox.is_alias(parts.before) && !found.contains(parts.before) {
+            found.push(parts.before.clone())
+        }
+    }
+    found.sort()
+    found
+}
+
+/// The prefix of the branch that the nix worktree holding `folder` has checked out, read as data
+/// from its .git file and HEAD. None when that isn't known.
+fn own_prefix(git: str, folder: str, home: str) -> Option<str> needs { std.sys.Fs } {
+    let at = folder.clone()
+    while at.len() > home.len() + 1 && at.starts_with("$home/") {
+        if is_taken("$at/.git") {
+            let .Some(pointer) = first_line("$at/.git") else { return .None }
+            if !pointer.starts_with("gitdir: $git/worktrees/") { return .None }
+            let .Some(head) = first_line("${pointer["gitdir: ".len()..pointer.len()]}/HEAD") else { return .None }
+            let branch = std.text.strip_prefix(head, "ref: refs/heads/") catch { std.NotFound => return .None }
+            let parts = std.text.split_once(branch, "/") catch { std.NotFound => return .None }
+            return if parts.before.is_empty() { .None } else { .Some(parts.before.clone()) }
+        }
+        at = std.path.parent(at) catch { std.NotFound => return .None }
+    }
+    .None
+}
+
+/// The first line of a regular file that isn't a link.
+priv fn first_line(path: str) -> Option<str> needs { std.sys.Fs } {
+    if is_link(path) || !is_file(path) { return .None }
+    let text = read(path) catch { kit.Failed { .. } => return .None }
+    if text.contains("\n") { .Some(text.split("\n")[0].clone()) } else { .None }
+}
+
+/// Mounts one prefix's branches writable. Host git reads through a symlinked ref and writes
+/// through a symbolic one, so a sandbox could plant either to aim a host-side update elsewhere.
+/// Such a prefix stays read-only rather than stopping every sandbox's launch.
+priv fn Launch.mount_branches(mut launch: Launch, folder: str, own: bool, empty: str)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    // pack-refs removes a prefix directory once it packs its last loose ref, leaving running
+    // sandboxes on a deleted inode. Git never names or removes a dot directory, and the read-only
+    // mount keeps sandboxes from removing it. A sandbox that started without that mount can still
+    // swap the anchor for a symlink after this check, and a bind follows a symlinked source, so the
+    // source is a fixed empty store directory and the anchor is only the mount point.
+    let anchor = "$folder/.sandbox-mount"
+    if !is_taken(anchor) { make_dir(anchor)? }
+    if !sandbox.is_real_folder(anchor) {
+        let why = "$anchor is not a plain directory; remove it on the host"
+        if own { fail kit.usage("refusing to start: $why") }
+        warn("not mounting $folder writable: $why")
+        return
+    }
+    if odd_ref(folder) is .Some(odd) {
+        warn("not mounting $folder writable: $odd is not a plain ref; remove it on the host")
+        return
+    }
+    launch.volume(folder, folder)
+    launch.read_only_volume(empty, anchor)
+}
+
+/// A ref below `folder` that is a link, a special file or a symbolic ref.
+priv fn odd_ref(folder: str) -> Option<str> needs { std.sys.Process } {
+    let checks: Vec<Vec<str>> = [
+        ["find", folder.clone(), "-mindepth", "1", "!", "-type", "f", "!", "-type", "d", "-print", "-quit"],
+        ["grep", "-rlm1", "--", "^ref:", folder.clone()],
+    ]
+    for check in checks {
+        let output = kit.outcome(check, 60) catch { failure => return .Some("a name in it (${failure.message})") }
+        if !output.stdout.is_empty() { return .Some(output.stdout.lines()[0].clone()) }
+    }
+    .None
+}

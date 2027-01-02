@@ -1,0 +1,35 @@
+namespace answers
+
+priv const DOCUMENT: str = r#"[
+    {"e":"ra:reasoning","c":[{"e":"ra:thinking_step","title":"Thinking..."}]},
+    {"e":"par","c":[{"e":"text","t":"Short  answer first ."}]},
+    {"e":"h","l":3,"c":[{"e":"raw","t":"Options"}]},
+    {"e":"list","o":true,"c":[
+        {"e":"li","c":[{"e":"par","c":[{"e":"text","t":"Pick A: it is cheap. "},
+            {"e":"link","t":"\"A is great value.\"","u":"https://www.reddit.com/r/widgets/comments/abc123/comment/def456/"},
+            {"e":"ra:source","id":"t1_def456","subreddit_name":"widgets"}]},
+            {"e":"list","c":[{"e":"li","c":[{"e":"text","t":"nested"}]}]}]},
+        {"e":"li","c":[{"e":"par","c":[{"e":"text","t":"Or B. "},
+            {"e":"link","t":"","u":"https://www.reddit.com/r/gadgets/comments/xyz789/b_review/"}]}]}]},
+    {"e":"blockquote","c":[{"e":"par","c":[{"e":"text","t":"one"}]},{"e":"par","c":[{"e":"text","t":"two"}]}]},
+    {"e":"ra:carousel","c":[{"e":"ra:product_card","id":"p1"}]}]"#
+
+test "rich text becomes Markdown with a citation after each quote" {
+    let rendered = render_document(std.json.Value.parse(DOCUMENT)?)
+    assert rendered.text == "Short answer first.\n\n### Options\n\n1. Pick A: it is cheap. \"A is great value.\" [r/widgets https://www.reddit.com/r/widgets/comments/abc123/comment/def456/]\n   - nested\n2. Or B. [r/gadgets https://www.reddit.com/r/gadgets/comments/xyz789/b_review/]\n\n> one\n> \n> two"
+    assert std.json.encode(rendered.citations) == r#"[{"quote":"\"A is great value.\"","url":"https://www.reddit.com/r/widgets/comments/abc123/comment/def456/","subreddit":"r/widgets","id":"t1_def456"},{"quote":"","url":"https://www.reddit.com/r/gadgets/comments/xyz789/b_review/","subreddit":"r/gadgets","id":null}]"#
+}
+
+test "threads come from the cards, or from the ID and the citations" {
+    let page = r#"<ac data-faceplate-tracking-context="{&quot;post&quot;:{&quot;id&quot;:&quot;t3_abc123&quot;,&quot;title&quot;:&quot;A &amp; B&#x21;&quot;,&quot;url&quot;:&quot;/r/widgets/comments/abc123/which/&quot;,&quot;score&quot;:12,&quot;number_comments&quot;:7},&quot;subreddit&quot;:{&quot;name&quot;:&quot;widgets&quot;}}"></ac><ac data-faceplate-tracking-context="{broken"></ac>"#
+    let citations = render_document(std.json.Value.parse(DOCUMENT)?).citations
+    let threads = threads_for(["t3_abc123", "t3_xyz789"], threads_in(page), citations)
+    assert std.json.encode(threads[0]) == r#"{"id":"t3_abc123","title":"A & B!","subreddit":"r/widgets","url":"https://www.reddit.com/r/widgets/comments/abc123/which/","score":12,"comments":7}"#
+    assert std.json.encode(threads[1]) == r#"{"id":"t3_xyz789","title":null,"subreddit":"r/gadgets","url":"https://www.reddit.com/comments/xyz789/","score":null,"comments":null}"#
+}
+
+test "only well-formed IDs and questions are kept" {
+    let ids = std.json.Value.parse(r#"[{"ID":"t3_a1"},null,{"ID":"t3_a1"},{"ID":"t1_b2"},{"ID":"t3_<x>"}]"#)?
+    assert ids_in(ids, "t3_") == ["t3_a1"]
+    assert follow_ups(std.json.Value.parse(r#"[{"query":"next?"},{"query":" "},{}]"#)?) == ["next?"]
+}

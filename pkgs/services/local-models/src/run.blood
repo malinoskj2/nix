@@ -1,0 +1,215 @@
+namespace models
+
+/// Smaller loads finish before a progress line would say anything.
+const PROGRESS_FLOOR: u64 = 1_073_741_824
+/// Sampling more often than reporting catches pages before memory drops them.
+const SAMPLE_MS: u64 = 5000
+const TICK_NS: u64 = 20_000_000
+/// LOCK_SH | LOCK_NB
+const SHARED_NOW: i32 = 5
+
+@derive(std.Json)
+pub struct Placed { pub alias: str, pub path: str, pub tier: Option<str> }
+
+/// What the engine chose to load each model from, and the files that keep those copies in place
+/// while somebody holds a shared lock on them.
+@derive(std.Json)
+pub struct Selected { pub busy: bool = false, pub models: Vec<Placed> = [], pub leases: Vec<str> = [] }
+
+/// A job's models, chosen and locked. Programs this one starts inherit the locks.
+pub struct Load { pub models: Vec<Placed>, leases: Vec<i32> }
+
+fn run(options: Where, generated: Option<str>, words: Vec<cli.RawOperand>) -> u8
+    needs {
+        std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process,
+        std.sys.Random, std.sys.Signals, std.sys.Stdio, std.sys.Unix,
+    }
+    fails { kit.Failed }
+{
+    let names: Vec<str> = []
+    let command: Vec<str> = []
+    for word in words {
+        if word.after_double_dash { command.push(word.path.to_str_lossy()) } else { names.push(word.path.to_str_lossy()) }
+    }
+    let aliases = distinct_aliases(names)?
+    if command.is_empty() || aliases.is_empty() && generated.is_none() {
+        fail kit.usage("run needs at least one ALIAS, then -- and a COMMAND; run '$TOOL --help'")
+    }
+    let .Some(load) = choose(options, aliases, generated)? else { return 1 }
+    let root = options.root_path()?
+    let signals = std.sys.Signals.open([.Int, .Term]) catch { e => fail kit.failed("cannot watch for signals: $e") }
+    defer std.sys.Signals.close(move signals) ?? ()
+    let folder = link_folder(load.models)?
+    defer std.sys.Fs.remove_tree(folder) ?? ()
+    let started = std.sys.argv_command(command)
+    started.env = .Some(load.environment(root, folder, !aliases.is_empty(), generated.is_some()))
+    follow(started, load.progress(), signals)?
+}
+
+/// Has the engine choose where each model loads from. None means the engine already said what is wrong.
+priv fn choose(options: Where, aliases: Vec<str>, generated: Option<str>) -> Option<Load>
+    needs { std.os.Libc, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let args: Vec<str> = ["select"]
+    args.append_cloned(aliases)
+    if generated is .Some(path) { args.push("--generated=$path") }
+    let in_sandbox = broker.setting("LOCAL_MODELS_READ_ONLY") == .Some("1")
+    let first = args.clone()
+    if in_sandbox {
+        for alias in ask_for_copies(aliases) { first.push("--accepted=$alias") }
+    }
+    let .Some(answer) = select(options, first)? else { return .None }
+    if answer is .Chosen(load) { return .Some(load) }
+    std.sys.Stdio.eprintln("$TOOL: the model cache is busy, usually with a long copy; using copies already on the SSDs")
+    let _ = ask_for_copies(aliases)
+    args.push("--copies")
+    let .Some(second) = select(options, args)? else { return .None }
+    if second is .Chosen(load) { .Some(load) } else { fail kit.failed("the model cache is busy; try again when the copy has finished") }
+}
+
+/// Asks the host to count this load and copy the models to an SSD. A refusal only costs the copy.
+priv fn ask_for_copies(aliases: Vec<str>) -> Vec<str> needs { std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } {
+    if aliases.is_empty() { return [] }
+    match try request_stage("load", aliases) {
+        .Ok(reply) => {
+            reply.report_refusals()
+            reply.accepted
+        },
+        .Err(failure) => {
+            std.sys.Stdio.eprintln("$TOOL: the host stage service didn't take the request (${failure.message}); loading without an SSD copy")
+            []
+        },
+    }
+}
+
+priv enum Choice { Chosen(Load), Busy }
+
+/// Runs the engine until it has chosen, and takes its locks over before it lets go of them.
+priv fn select(options: Where, args: Vec<str>) -> Option<Choice>
+    needs { std.os.Libc, std.sys.Env, std.sys.Process }
+    fails { kit.Failed }
+{
+    let argv: Vec<str> = [engine()?]
+    argv.append_move(move options.arguments())
+    argv.append_cloned(args)
+    let pipes = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(std.sys.argv_command(argv), pipes) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ${argv[0]}: ${kind.message()}"),
+    }
+    let output = std.bytes.Bytes.new()
+    while (child.read_stdout_some(mut output) ?? 0) > 0 {
+        if output.view_of()[output.len() - 1] == '\n' { break }
+    }
+    let choice = try take_over(std.text.from_utf8_lossy(output))
+    child.close_stdin()
+    let ended = child.close_exit() ?? .Unknown
+    if output.is_empty() && !(ended is .Code(0)) { return .None }
+    .Some(choice?)
+}
+
+priv fn take_over(line: str) -> Choice needs { std.os.Libc } fails { kit.Failed } {
+    let chosen = std.json.decode<Selected>(line) catch { _ => fail kit.failed("the model engine sent an answer this command doesn't understand") }
+    if chosen.busy { return .Busy }
+    let leases: Vec<i32> = []
+    for path in chosen.leases {
+        // Without O_CLOEXEC, so a crash of this process doesn't release a model its command still reads.
+        let fd = std.os.Libc.open(path, 0, 0) catch { e => fail kit.failed("cannot open the lease $path: ${e.message()}") }
+        let _ = std.os.Libc.flock(fd, SHARED_NOW) catch { e => fail kit.failed("cannot take the lease $path: ${e.message()}") }
+        leases.push(fd)
+    }
+    .Chosen(Load { models: chosen.models.clone(), leases })
+}
+
+/// A new folder with each model under its alias.
+priv fn link_folder(models: Vec<Placed>) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Random } fails { kit.Failed } {
+    let random = std.sys.Random.bytes(6) catch { e => fail kit.failed("cannot name a temporary folder: ${e.message()}") }
+    let folder = broker.temporary("model-load-${std.enc.hex_str(random)}")
+    std.sys.Fs.create_dir_mode(folder, 0o700) catch { e => fail kit.failed("cannot create $folder: ${e.kind.message()}") }
+    errdefer std.sys.Fs.remove_tree(folder) ?? ()
+    for model in models {
+        std.sys.Fs.symlink(model.path, "$folder/${model.alias}") catch {
+            e => fail kit.failed("cannot link ${model.alias} into $folder: ${e.kind.message()}"),
+        }
+    }
+    folder
+}
+
+priv fn Load.environment(load: Load, root: str, folder: str, by_alias: bool, generated: bool) -> Vec<str> needs { std.sys.Env } {
+    let set: Vec<(str, str)> = [("MODEL_ROOT", root.clone())]
+    if by_alias { set.push(("MODEL_LOAD_ROOT", folder.clone())) }
+    if generated { set.push(("MODEL_GENERATED_PATH", load.models[load.models.len() - 1].path.clone())) }
+    for (alias, variable) in [("img2video", "IMG2VIDEO_MODELS"), ("sam3.1", "SAM")] {
+        if load.models.any({ model => model.alias == alias }) { set.push((variable.clone(), "$folder/$alias")) }
+    }
+    let lines: Vec<str> = []
+    for (name, value) in std.sys.Env.vars() {
+        if !set.any({ pair => pair.0 == name }) { lines.push("$name=$value") }
+    }
+    for (name, value) in set { lines.push("$name=$value") }
+    lines
+}
+
+/// What to follow while the models load. It starts out done when they are small or progress is off.
+priv fn Load.progress(load: Load) -> Progress needs { std.sys.Env, std.sys.Fs } {
+    let interval = progress_interval()
+    let labels: Vec<str> = []
+    let files: Vec<LoadFile> = []
+    for model in if interval == 0 { [] } else { load.models.clone() } {
+        let source = if model.tier is .Some(tier) { "the $tier SSD" } else { "media" }
+        labels.push("${model.alias} from $source")
+        let known: Vec<str> = []
+        add_files(model.path, mut known, mut files)
+    }
+    let distinct: Vec<LoadFile> = []
+    for file in files {
+        if !distinct.any({ other => other.path == file.path }) { distinct.push(file.clone()) }
+    }
+    let progress = Progress.new(std.text.join(labels, ", "), distinct, interval)
+    progress.done = progress.total < PROGRESS_FLOOR
+    progress
+}
+
+priv fn now_ms() -> u64 needs { std.sys.Clock } { std.sys.Clock.now() / 1_000_000 }
+
+/// Runs the command, passes it the signals this process gets and answers its exit code.
+priv fn follow(command: std.sys.Command, move progress: Progress, signals: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if !progress.done {
+        let bytes = progress.count(resident(progress.files))
+        std.sys.Stdio.eprintln("$TOOL: ${progress.begin(now_ms(), bytes)}")
+    }
+    let plain = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, plain) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail kit.failed("${command.program} is not installed or not on PATH"),
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ${command.program}: ${kind.message()}"),
+    }
+    let sampled = now_ms()
+    loop {
+        match try child.wait_within(TICK_NS) {
+            .Ok(.Some(_)) => break,
+            .Ok(.None) => {},
+            .Err(e) => {
+                child.abort()
+                fail kit.failed("lost track of ${command.program}: $e")
+            },
+        }
+        if (std.sys.Signals.try_recv(signals) ?? .None) is .Some(signal) {
+            std.sys.Process.kill(child.pid().to_u64(), signal.number()) ?? ()
+        }
+        if !progress.done && now_ms() - sampled >= std.num.min(progress.interval, SAMPLE_MS) {
+            sampled = now_ms()
+            let seen = resident(progress.files)
+            add_positions(child.pid().to_u64(), progress.files, mut seen)
+            let bytes = progress.count(seen)
+            if progress.sample(now_ms(), bytes) is .Some(line) { std.sys.Stdio.eprintln("$TOOL: $line") }
+        }
+    }
+    match child.close_exit() ?? .Unknown {
+        .Code(code) => code,
+        .Signal(number) => 128 + number,
+        .Unknown => 1,
+    }
+}

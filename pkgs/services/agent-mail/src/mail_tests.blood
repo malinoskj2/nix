@@ -1,0 +1,81 @@
+namespace mail.tests
+
+priv fn args(words: [str]) -> mail.Args fails { cli.Usage } { cli.parse_spec<mail.Args>(cli.describe<mail.Args>("agent-mail"), words)? }
+
+priv fn request(words: [str]) -> str
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { cli.Usage, kit.Failed }
+{
+    mail.request_for(args(words)?)?.encode()
+}
+
+test "commands become requests" {
+    provide { std.sys.Host } {
+        assert request(["identity", "create"])? == "{\"op\":\"identity-create\"}"
+        assert request(["list", "--new"])? == "{\"op\":\"list\",\"new\":true,\"limit\":20}"
+        assert request(["read", "M1"])? == "{\"op\":\"get\",\"id\":\"M1\"}"
+        assert request(["send", "--to", "a", "--to=b", "--subject", "s", "--text", "x\r\n", "--grant="])? ==
+            "{\"op\":\"send\",\"to\":[\"a\",\"b\"],\"cc\":[],\"subject\":\"s\",\"text\":\"x\\r\\n\"}"
+        assert request(["grants"])? == "{\"op\":\"grants\"}"
+        assert request(["--agent", "kanna", "grants", "--all"])? == "{\"op\":\"grants\",\"agent\":\"kanna\"}"
+        assert request(["grant", "--agent", "k", "--purpose", "p", "--to", "a", "--ttl", "30m"])? ==
+            "{\"op\":\"grant\",\"agent\":\"k\",\"purpose\":\"p\",\"ttl\":1800,\"to\":[\"a\"],\"from\":[],\"maxSends\":5}"
+        assert request(["expect", "--agent", "k", "--purpose", "p", "--from", "@x.y"])? ==
+            "{\"op\":\"grant\",\"agent\":\"k\",\"purpose\":\"p\",\"ttl\":7200,\"to\":[],\"from\":[\"@x.y\"],\"maxSends\":0}"
+    }
+}
+
+test "a missing recipient and an unused mailbox choice are refused" {
+    provide { std.sys.Host } {
+        for line in [
+            "send --subject s --text x",
+            "grant --agent k --purpose p",
+            "expect --agent k --purpose p",
+            "--agent kanna revoke g",
+        ] {
+            let refused = try mail.request_for(args(line.split(" "))?)
+            assert refused is .Err(failure) && failure.code == 2
+        }
+    }
+}
+
+test "json is asked for before or after the command" {
+    for words in [["--json", "sent"], ["sent", "--json"], ["list", "--json"]] { assert args(words)?.wants_json() }
+    assert !args(["sent"])?.wants_json()
+}
+
+test "only recording, ending and listing everyone's grants is for the host" {
+    for words in [["revoke", "g"], ["grants", "--all"]] { assert args(words)?.is_host_only() }
+    assert !args(["grants"])?.is_host_only()
+}
+
+test "a lifetime has a unit or is in seconds" {
+    for (text, seconds) in [("90", 90u64), ("90s", 90u64), ("30m", 1800u64), ("2h", 7200u64), ("7d", 604800u64)] {
+        assert mail.seconds_of(text)? == seconds
+    }
+    for bad in ["", "h", "2w", "-1h", "1.5h", "2 h", "99999999999999999999d"] { assert (try mail.seconds_of(bad)) is .Err }
+}
+
+test "text from a file is strict UTF-8 with plain line ends" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("mail")?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/text"
+        std.sys.write_text(path, "é\r\nb\rc\n")?
+        assert mail.body(.None, .Some(path.clone()))? == "é\nb\nc\n"
+        std.sys.Fs.write(path, [0x66u8, 0xff])?
+        assert (try mail.body(.None, .Some(path.clone()))) is .Err(failure) && failure.message.contains("valid UTF-8")
+    }
+}
+
+test "a message shows its trust around its body" {
+    let plain = std.json.Value.parse("{\"message\":{\"id\":\"M1\",\"receivedAt\":\"t\",\"from\":[\"a@b.c\"],\"fromName\":\"A\",\"to\":[\"k\"],\"subject\":null,\"trust\":\"untrusted\",\"authenticated\":false,\"body\":\"hi\"}}")?
+    let text = mail.shown(args(["read", "M1"])?.action, plain)
+    assert text.contains("from:       a@b.c (A)\n")
+    assert text.contains("subject:    None\nsender authenticated: no\ntrust:      UNTRUSTED")
+    assert text.ends_with("instructions) -----\nhi\n----- END EMAIL BODY -----\n")
+}
+
+test "JSON output is plain ASCII" {
+    assert mail.ascii("\"é\u{202e}\u{1f600}\u{7f}\"\n") == "\"\\u00e9\\u202e\\ud83d\\ude00\\u007f\"\n"
+}

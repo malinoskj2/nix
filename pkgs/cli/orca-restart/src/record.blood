@@ -1,0 +1,141 @@
+namespace restart
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Outcome { Planned, Running, Succeeded, Failed }
+
+fn Outcome.name(outcome: Outcome) -> str {
+    match outcome { .Planned => "planned", .Running => "running", .Succeeded => "succeeded", .Failed => "failed" }
+}
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Delivery { Pending, Delivered, Failed }
+
+fn Delivery.name(delivery: Delivery) -> str {
+    match delivery { .Pending => "pending", .Delivered => "delivered", .Failed => "failed" }
+}
+
+@derive(std.Json)
+pub struct Step { pub at: str, pub step: str, pub ok: bool, pub detail: str }
+
+@derive(Eq, Show, std.Json)
+pub struct Woken { pub address: str, pub result: str }
+
+@derive(std.Json)
+pub struct Notification { pub route: Option<str>, pub result: Delivery, pub detail: str }
+
+/// The plan and what came of it, kept in one file that the command writes and its unit carries on.
+@derive(std.Json)
+pub struct Record {
+    @std.Json(flatten)
+    pub plan: Plan
+    pub steps: Vec<Step>
+    pub woken: Vec<Woken>
+    pub notification: Option<Notification>
+    pub outcome: Outcome
+}
+
+fn Record.save(record: Record) needs { std.sys.Fs } fails { kit.Failed } {
+    let path = record.plan.paths.record
+    write_private(path, "${std.json.encode_pretty(record)}\n") catch {
+        e => fail kit.failed("cannot write $path: ${e.kind.message()}"),
+    }
+}
+
+/// Replaces a file that only its owner may read.
+fn write_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let temporary = "$path.tmp"
+    put(temporary, .Truncate, text)?
+    std.sys.Fs.rename(temporary, path)?
+}
+
+fn append_private(path: str, text: str) needs { std.sys.Fs } fails { std.sys.IoError } { put(path, .Append, text)? }
+
+priv fn put(path: str, how: std.sys.OpenHow, text: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str(path), how, 0o600)?
+    defer std.sys.Fs.close_quiet(move file)
+    std.sys.Fs.write_all(file, std.bytes.of_str(text))?
+}
+
+fn point_latest(plan: Plan) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let temporary = "${plan.paths.latest}.tmp"
+    std.sys.Fs.remove(temporary) ?? ()
+    std.sys.Fs.symlink("run-${plan.id}.log", temporary)?
+    std.sys.Fs.rename(temporary, plan.paths.latest)?
+}
+
+fn load_record(path: str) -> Record needs { Host, std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let dir = state_folder()
+    if !is_record_path(path, dir) { fail kit.failed("the plan must be a run record in $dir") }
+    let record = try { std.json.decode<Record>(std.sys.Fs.read_text(path)?)? } catch {
+        _ => fail kit.failed("$path is not an orca-restart plan"),
+    }
+    if record.plan.version != 1 || record.plan.paths.record != path { fail kit.failed("$path is not an orca-restart plan") }
+    if record.outcome != .Planned { fail kit.failed("$path already ran (${record.outcome.name()})") }
+    record
+}
+
+priv fn is_record_path(path: str, dir: str) -> bool {
+    let id = std.text.strip_suffix(std.text.strip_prefix(path, "$dir/run-") ?? "", ".json") ?? ""
+    if id.is_empty() { return false }
+    for i in 0..id.len() { if !"0123456789TZ".contains(id[i..i + 1]) { return false } }
+    true
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Holder { id: str, unit: str, pid: u64, start_time: Option<str>, created_at: str }
+
+const LOCK_WAIT: u64 = 10
+
+/// Takes the lock that one restart holds from its plan until its report. Changes to the lock file
+/// are made under a second, short lock, so no one sees it half written or removes a fresh one.
+fn take_lock(plan: Plan) needs { Host, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let path = plan.paths.lock
+    let guard = guard_lock(path)?
+    defer guard.release()
+    if std.sys.Fs.exists(path) ?? true {
+        if holder(path) is .Some(reason) { fail kit.failed("another restart holds $path: $reason") }
+        std.sys.Stdio.eprintln("$TOOL: removing stale lock $path")
+    }
+    let pid = Host.pid()
+    let body = Holder {
+        id: plan.id.clone(), unit: plan.unit.clone(), pid, start_time: Host.started(pid), created_at: iso_time(std.sys.Clock.wall()),
+    }
+    write_private(path, "${std.json.encode(body)}\n") catch { e => fail kit.failed("cannot write $path: ${e.kind.message()}") }
+}
+
+fn release_lock(plan: Plan) needs { std.sys.Clock, std.sys.Fs } fails { kit.Failed } {
+    let path = plan.paths.lock
+    let guard = guard_lock(path)?
+    defer guard.release()
+    let held = read_holder(path)
+    if held is .Some(own) && own.id == plan.id {
+        std.sys.Fs.remove(path) catch { e => fail kit.failed("cannot remove $path: ${e.kind.message()}") }
+    }
+}
+
+priv fn guard_lock(path: str) -> std.sys.Fs.Lock needs { std.sys.Clock, std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.lock_path_within(path, std.time.seconds(LOCK_WAIT.to_i64())) catch {
+        e => fail kit.failed("cannot lock $path: ${e.kind.message()}"),
+    }
+}
+
+priv fn read_holder(path: str) -> Option<Holder> needs { std.sys.Fs } {
+    try { .Some(std.json.decode<Holder>(std.sys.Fs.read_text(path)?)?) } catch {
+        std.sys.IoError { .. } | std.Malformed | std.json.Bad { .. } => .None,
+    }
+}
+
+/// What still uses the lock, or nothing when it is stale.
+priv fn holder(path: str) -> Option<str> needs { Host, std.sys.Fs, std.sys.Process } {
+    let .Some(held) = read_holder(path) else { return .None }
+    if call(["systemctl", "--user", "is-active", "--quiet", held.unit.clone()], 10, .None).status == 0 {
+        return .Some("${held.unit} is still running")
+    }
+    if held.start_time.is_some() && Host.started(held.pid) == held.start_time {
+        return .Some("$TOOL (pid ${held.pid}) is still planning")
+    }
+    .None
+}

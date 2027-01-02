@@ -1,0 +1,137 @@
+namespace refresh
+
+@derive(Copy, Eq)
+pub enum Role {
+    /// An agent, or a wrapper whose children are judged like the agent's own.
+    Runtime
+    Socat
+    Mcp
+    /// The Playwright MCP server or its browser.
+    Browser
+    /// mcp-lazy, which starts its server on first use.
+    Lazy
+    /// A service nothing may run under.
+    Leaf
+}
+
+const CODEX_RELEASE: str = "/{any}/packages/app-server-daemon/releases/{name}"
+
+fn is_agent_runtime(comm: str) -> bool {
+    one_of(comm, ["claude", ".claude-wrapped", "codex", ".codex-wrapped", "opencode", ".opencode-wrapp", "agy", ".agy-wrapped"])
+}
+
+/// Codex's app-server daemon and its update loop, which outlive the session that started them and
+/// run from the copy of the package Codex stages in its home. A later session starts them again and
+/// resumes the turns they were running.
+fn is_codex_daemon(comm: str, args: str) -> bool {
+    comm == "codex" && (runs(args, "$CODEX_RELEASE/bin/codex app-server --listen unix:// --{flag}*")
+        || runs(args, "$CODEX_RELEASE/bin/codex app-server daemon pid-update-loop"))
+}
+
+/// The role of one of the sandbox's own services or MCP servers, which the next session starts
+/// again, from the invocation the entrypoint or the agent's config gives it.
+fn agent_service(comm: str, args: str) -> Option<Role> {
+    if comm == "socat" { return socat_role(args) }
+    if comm == "codex-code-mode" { return when(is_code_mode_host(args), .Mcp) }
+    if comm.ends_with("craft-cli") { return when(is_craft_server(args), .Mcp) }
+    match comm {
+        "pipewire" | "pipewire-pulse" => when(runs_program(args, comm), .Leaf),
+        "wireplumber" => when(runs_program(args, "wireplumber --profile sandbox"), .Leaf),
+        ".arxiv-mcp-serv" => when(
+            runs(args, "{store}python3-{name}/bin/python3.{digits} {store}arxiv-mcp-server-{name}/bin/.arxiv-mcp-server-wrapped {any}*"),
+            .Mcp,
+        ),
+        ".mcp-nixos-wrap" => when(
+            runs(args, "{store}python3-{name}/bin/python3.{digits} {store}mcp-nixos-{name}/bin/.mcp-nixos-wrapped"),
+            .Mcp,
+        ),
+        "r2mcp" => when(runs(args, "{store}r2mcp-{name}/bin/r2mcp"), .Mcp),
+        "mcp-lazy" => when(
+            runs(args, "{store}mcp-lazy-{name}/bin/mcp-lazy --manifest {store}{slug}-lazy/share/mcp-lazy/{slug}.json -- {store}{any} {any}*"),
+            .Lazy,
+        ),
+        "node" | "MainThread" => node_service(args),
+        _ => .None,
+    }
+}
+
+priv fn node_service(args: str) -> Option<Role> {
+    if runs(args, "{store}nodejs-{name}/bin/node {store}playwright-mcp-{name}/{any} {any}*") { return .Some(.Browser) }
+    if runs(args, "{store}nodejs-{name}/bin/node -- {store}agent-sandbox-node-{name}/lib/agent-sandbox/dist/mcp-lazy-http.js {any} {any}*") {
+        return .Some(.Mcp)
+    }
+    // Sandboxes from before mcp-lazy was a binary.
+    when(
+        runs(args, "{store}nodejs-{name}/bin/node {store}mcp-lazy/lib/mcp-lazy.mjs --manifest {store}{slug}-lazy/share/mcp-lazy/{slug}.json -- {store}{any} {any}*"),
+        .Lazy,
+    )
+}
+
+priv fn socat_role(args: str) -> Option<Role> {
+    if runs_program(args, "socat TCP-LISTEN:8744,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/dory2/http.sock") { return .Some(.Leaf) }
+    for forward in [
+        "TCP-LISTEN:3128,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/agent-egress/proxy.sock",
+        "TCP-LISTEN:8742,bind=127.0.0.1,fork,reuseaddr UNIX-CONNECT:/run/basalt-a3b-bridge/http.sock",
+    ] { if runs_program(args, "socat $forward") { return .Some(.Socat) } }
+    for port in 8080..8085 {
+        if runs_program(args, "socat TCP-LISTEN:{digits},bind=127.0.0.1,fork,reuseaddr TCP:127.0.0.1:$port") { return .Some(.Socat) }
+    }
+    if !runs_program(args, "socat UNIX-LISTEN:/run/agent-ingress/{digits}.sock,fork,mode=600 TCP:127.0.0.1:{digits}") { return .None }
+    let port = args[(args.rfind(":") ?? 0) + 1..args.len()]
+    when(args.contains("/run/agent-ingress/$port.sock,"), .Socat)
+}
+
+priv fn is_code_mode_host(args: str) -> bool {
+    let words = args.split(" ")
+    if words.len() % 2 == 0 { return false }
+    for i in 1..words.len() {
+        let fine = if i % 2 == 1 { one_of(words[i], ["--listen", "--otel-trace-listen", "--otel-trace-exporter"]) } else { !words[i].is_empty() }
+        if !fine { return false }
+    }
+    fits(words[0], "{store}codex-{name}/bin/codex-code-mode-host") || fits(words[0], "$CODEX_RELEASE/bin/codex-code-mode-host")
+}
+
+/// One of the editors, each of which has a package and a program of the same name.
+priv fn is_craft_server(args: str) -> bool {
+    let (program, _) = next_word(args)
+    let parts = program.split("/")
+    let craft = parts[parts.len() - 1].replace("-cli", "")
+    fits(craft, "{slug}craft") && runs(args, "{store}$craft-{name}/bin/$craft-cli mcp {any}*")
+}
+
+/// The role of a server that mcp-lazy started on first use, or `.None` for one that holds more than
+/// the next session starts again, such as a sign-up browser, a 3D engine's open models or a goal
+/// plan.
+fn lazy_server(comm: str, args: str) -> Option<Role> {
+    if comm == ".php-wrapped" { return when(runs(args, "{store}php-with-extensions-{name}/bin/php artisan boost:mcp"), .Mcp) }
+    if one_of(comm, ["node", "MainThread"])
+        && runs(args, "{store}nodejs-{name}/bin/node {store}rea-{name}/lib/node_modules/rea-agents/scripts/rea.mjs mcp") {
+        return .Some(.Mcp)
+    }
+    let role = agent_service(comm, args)
+    if role == .Some(.Mcp) || role == .Some(.Browser) { role } else { .None }
+}
+
+/// The sccache server a build leaves behind (SCCACHE_START_SERVER re-runs the binary with no
+/// arguments). Only its cache statistics are lost.
+fn is_sccache_server(comm: str, args: str) -> bool { comm == "sccache" && runs(args, "{store}sccache-{name}/bin/sccache") }
+
+/// Chromium's processes under the Playwright MCP server.
+fn is_browser(comm: str) -> bool {
+    one_of(comm, [
+        "chromium", ".chromium", "chromium-wrapp", ".chromium-wrapp", "chrome", ".chrome-wrapped", "chrome_crashpad",
+        "headless_shell", ".headless_shell",
+    ])
+}
+
+fn is_display_service(comm: str) -> bool {
+    one_of(comm, [
+        "sway", "swaybg", ".swaybg", "swaybg-wrapped", ".swaybg-wrapped", "Xwayland", "wayvnc", "agent-sandbox-n",
+        "Hyprland", ".Hyprland", "Hyprland-wrapp", ".Hyprland-wrapp", "hyprctl", "jq", "sleep",
+    ])
+}
+
+/// Whether the command is `pattern`, with its program by name or by its path in the store.
+priv fn runs_program(args: str, pattern: str) -> bool { runs(args, pattern) || runs(args, "{store}{name}/bin/$pattern") }
+
+priv fn when(holds: bool, role: Role) -> Option<Role> { if holds { .Some(role) } else { .None } }

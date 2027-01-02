@@ -7,30 +7,15 @@ let
       model_auto_compact_token_limit = 400000;
     };
   };
-  overrideArgs =
-    modelSettings:
-    lib.concatLists (
-      lib.mapAttrsToList (name: value: [
-        "-c"
-        "${name}=${builtins.toJSON value}"
-      ]) modelSettings
-    );
 in
 {
   inherit settings;
-  shellFunction = ''
-    codex_model_overrides() {
-      case $1 in
-  ''
-  + lib.concatStrings (
-    lib.mapAttrsToList (
-      model: modelSettings:
-      "    ${lib.escapeShellArg model}) model_overrides=(${lib.escapeShellArgs (overrideArgs modelSettings)}) ;;\n"
-    ) settings
-  )
-  + ''
-        *) model_overrides=() ;;
-      esac
-    }
-  '';
+  # A launch whose overrides can't be worked out still starts, without them.
+  wrapperText =
+    { codex-model-overrides, writeText }:
+    ''
+      mapfile -d "" -t model_overrides < <(${lib.getExe codex-model-overrides} \
+        --settings ${writeText "codex-model-settings.json" (builtins.toJSON settings)} -- "$@")
+      set -- "''${model_overrides[@]}" "$@"
+    '';
 }

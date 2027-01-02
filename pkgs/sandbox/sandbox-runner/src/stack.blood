@@ -1,0 +1,107 @@
+namespace runner
+
+const RENDER_SECONDS: u64 = 120
+const LONGEST_NAME: u64 = 24
+
+fn stack(compose: Compose) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let files: Vec<str> = []
+    for file in compose.file { files.push(std.text.strip_prefix(file, "=") ?? file.clone()) }
+    let folder = project_folder(compose.project_directory, files)?
+    let given = compose.name ?? ""
+    let name = if given.is_empty() { stack_name(physical(folder)?) } else { given }
+    let named = ("name", broker.text(name))
+    match compose.action {
+        .Build { timeout, services } => {
+            let fields = rendered(compose, files, folder, name)?
+            fields.push(("services", texts(services)))
+            fields.push(("timeout", number(timeout)))
+            ended(request("compose.build", fields))?
+        },
+        .Up { timeout, build, wait, runtime, services } => {
+            let fields = rendered(compose, files, folder, name)?
+            fields.push(("services", texts(services)))
+            fields.push(("timeout", number(timeout)))
+            fields.push(("build", flag(build)))
+            fields.push(("wait", flag(wait)))
+            fields.push(("runtime", match runtime {
+                .Some(.Runsc) => broker.text("runsc"),
+                .Some(.Runc) => broker.text("runc"),
+                .None => .Null,
+            }))
+            let result = call(request("compose.up", fields))?
+            show(fields_of([
+                ("project", broker.value_at(result, "project")), ("runtime", broker.value_at(result, "runtime")),
+                ("services", broker.value_at(result, "services")),
+            ]))?
+            exit_code(result)
+        },
+        .Ps => shown(request("compose.ps", [named]))?,
+        .Logs { tail, services } => {
+            ended(request("compose.logs", [named, ("services", texts(services)), ("tail", number(tail))]))?
+        },
+        .Exec { user, workdir, env, timeout, service, command } => {
+            if command.is_empty() { fail kit.usage("give the command after --: $TOOL compose exec SERVICE -- COMMAND") }
+            ended(request("compose.exec", [
+                named, ("service", broker.text(service)), ("argv", texts(command)), ("user", optional(user)),
+                ("cwd", optional(workdir)), ("env", any(env)), ("timeout", number(timeout)),
+            ]))?
+        },
+        .Down => ended(request("compose.down", [named]))?,
+    }
+}
+
+fn project_folder(chosen: Option<str>, files: Vec<str>) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let folder = chosen.clone() ?? ""
+    if !folder.is_empty() { return folder }
+    if files.is_empty() || files[0].is_empty() { return here()? }
+    std.path.parent(std.path.normalize(std.path.join(here()?, files[0]))) ?? "/"
+}
+
+/// The name Compose would give a stack in `folder`, short enough for the runner's own.
+fn stack_name(folder: str) -> str {
+    let name = ""
+    for letter in std.text.chars((std.path.file_name(folder) ?? "").lower()) {
+        if std.text.is_alphanumeric(letter) { std.text.push_char(mut name, letter) } else { name = "$name-" }
+    }
+    let kept = ""
+    let count: u64 = 0
+    for letter in std.text.chars(std.text.trim_matches(name, "-")) {
+        if count == LONGEST_NAME { break }
+        std.text.push_char(mut kept, letter)
+        count += 1
+    }
+    if kept.is_empty() { "stack" } else { kept }
+}
+
+/// What the runner needs to build or start a stack: its model as Compose reads it under the
+/// project name that the runner gives it, and the worktree its files may come from.
+fn rendered(compose: Compose, files: Vec<str>, folder: str, name: str) -> Vec<(str, std.json.Value)>
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let reply = call(request("compose.project", [("name", broker.text(name))]))?
+    let .Some(project) = broker.text_at(reply, "project") else { fail kit.failed("the host runner named no project for $name") }
+    let output = kit.outcome(render_argv(compose, files, project), RENDER_SECONDS)?
+    if !(output.status is .Code(0)) { fail kit.failed("docker compose config failed:\n${output.stderr.trim_end()}") }
+    let model = std.json.Value.parse(output.stdout) catch {
+        _ => fail kit.failed("docker compose config printed something other than JSON"),
+    }
+    let .Some(worktree) = around(["git", "-C", folder.clone(), "rev-parse", "--show-toplevel"])? else {
+        fail kit.failed("$folder is not in a Git worktree")
+    }
+    [("name", broker.text(name)), ("model", model), ("worktree", broker.text(physical(worktree)?))]
+}
+
+fn render_argv(compose: Compose, files: Vec<str>, project: str) -> Vec<str> {
+    let argv: Vec<str> = ["docker-compose", "--project-name", project.clone()]
+    for file in files { argv.append_cloned(["--file", file.clone()]) }
+    let folder = compose.project_directory.clone() ?? ""
+    if !folder.is_empty() { argv.append_cloned(["--project-directory", folder.clone()]) }
+    for profile in compose.profile { argv.append_cloned(["--profile", profile.clone()]) }
+    for file in compose.env_file { argv.append_cloned(["--env-file", file.clone()]) }
+    argv.append_cloned(["config", "--format", "json"])
+    argv
+}

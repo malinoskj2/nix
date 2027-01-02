@@ -1,0 +1,218 @@
+namespace launcher
+
+/// The broker's network for sandboxes. Without its config the launcher keeps Docker's default
+/// bridge and published ports.
+struct Egress {
+    config: str
+    instance: str
+    settings: std.json.Value
+    gate: str
+    network: str
+    options: Vec<str>
+}
+
+fn Egress.setting(egress: Egress, name: str) -> Option<str> { text_at(egress.settings, name) }
+
+priv fn text_at(value: std.json.Value, name: str) -> Option<str> {
+    let member = std.json.Value.get(value, name) catch { std.NotFound => return .None }
+    member.as_str()
+}
+
+/// Joins the broker's network. Steam sandboxes keep a bridge of their own with direct egress, and
+/// still get the proxy and the broker's sockets.
+fn Launch.join_egress(mut launch: Launch, instance: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let config = sandbox.setting("AGENT_SANDBOX_EGRESS_CONFIG") ?? "/etc/agent-broker/egress.json"
+    let bytes = std.sys.Fs.read(config) catch { std.sys.IoError { .. } => return }
+    let parsed = std.json.Value.parse(std.text.from_utf8_lossy(bytes.view_of())) catch {
+        std.json.Bad { .. } => fail kit.failed("$config is not valid JSON"),
+    }
+    let settings = std.json.Value.get(parsed, "sandbox") catch { std.NotFound => fail kit.failed("$config has no sandbox settings") }
+    let network = text_at(settings, "network") ?? ""
+    let egress = Egress {
+        config, instance: instance.clone(), gate: text_at(settings, "gate") ?? "", network, options: [], settings,
+    }
+    if !holds(["docker", "network", "inspect", egress.network.clone()], 60) { egress.make_network()? }
+
+    let group = egress.setting("group") ?? ""
+    let entry = kit.outcome(["getent", "group", group.clone()], 30)?.stdout.trim().split(":")
+    if entry.len() < 3 || entry[2].is_empty() { fail kit.failed("group $group is missing") }
+    let environment = if launch.steam { "AGENT_SANDBOX_EGRESS_DIRECT_ENV" } else { "AGENT_SANDBOX_EGRESS_ENV" }
+    let file = std.sys.Env.var(environment) ?? ""
+    if !launch.steam { append(mut egress.options, ["--network", egress.network.clone()]) }
+    append(mut egress.options, ["--group-add", entry[2].clone(), "--env-file", file])
+    if !launch.participation {
+        if !launch.steam {
+            let ingress = "${launch.places.runtime}/agent-sandbox-ingress/$instance"
+            make_dir(ingress)?
+            launch.made.ingress = ingress.clone()
+            own_dir("${launch.places.runtime}/agent-sandbox-ingress")?
+            own_dir(ingress)?
+            egress.volume("$ingress:/run/agent-ingress")
+        }
+        egress.mount_brokers(mail_bot(launch.folder, launch.places.home))
+    }
+    launch.option(egress.options)
+    launch.egress = .Some(egress)
+}
+
+priv fn Egress.volume(mut egress: Egress, mount: str) {
+    egress.options.push("--volume")
+    egress.options.push(mount.clone())
+}
+
+priv fn Egress.make_network(egress: Egress) needs { std.sys.Process } fails { kit.Failed } {
+    let made = sandbox.problem([
+        "docker", "network", "create", "--internal", "--driver", "bridge",
+        "--opt", "com.docker.network.bridge.name=${egress.setting("bridge") ?? ""}",
+        "--label", "agent-sandbox.egress=1", egress.network.clone(),
+    ])
+    // Another launch may have made it first.
+    if made is .Some(why) && !holds(["docker", "network", "inspect", egress.network.clone()], 60) { fail kit.failed(why) }
+}
+
+/// Mounts the sockets of the brokers every sandbox reaches, and of the current bot's own ones.
+fn Egress.mount_brokers(mut egress: Egress, bot: Option<str>) needs { std.sys.Fs } {
+    let shared: Vec<(str, str)> = [("fal", "/run/agent-fal"), ("colab", "/run/agent-colab-broker")]
+    for (name, at) in shared {
+        if egress.setting(name) is .Some(folder) && is_dir(folder) { egress.volume("$folder:$at:ro") }
+    }
+    if bot is .None { return }
+    let own: Vec<(str, str)> = [("mail", "/run/agent-mail"), ("vault", "/run/agent-vault"), ("github", "/run/agent-github")]
+    for (name, at) in own {
+        if egress.setting(name) is .Some(root) && is_dir("$root/${bot ?? ""}") { egress.volume("$root/${bot ?? ""}:$at:ro") }
+    }
+}
+
+/// The bot whose home is exactly `folder`, with no symlink in the way. Workers, including the
+/// ones bots start in workspaces under their homes, get no mailbox or GitHub identity.
+fn mail_bot(folder: str, home: str) -> Option<str> needs { std.sys.Fs } {
+    let named = "$home/.orca/bots"
+    let bots = std.sys.Fs.resolve(named) catch { std.sys.IoError { .. } => return .None }
+    let at = std.text.strip_suffix(folder, "/") ?? folder
+    let name = std.text.strip_prefix(at, "$named/") ?? std.text.strip_prefix(at, "$bots/") ?? ""
+    if !is_bot_name(name) || !sandbox.is_real_folder("$bots/$name") { return .None }
+    if (std.sys.Fs.resolve(at) ?? "") != "$bots/$name" { return .None }
+    .Some(name)
+}
+
+priv fn is_bot_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 32 { return false }
+    for i in 0..name.len() {
+        let byte = std.text.byte(name, i)
+        let letter = byte >= 97 && byte <= 122
+        if !letter && (i == 0 || !((byte >= 48 && byte <= 57) || byte == 45)) { return false }
+    }
+    true
+}
+
+@derive(std.Json)
+priv struct Preview { address: str, ports: Vec<u64> }
+
+@derive(std.Json)
+priv struct Registration { op: str, name: str, pid: u64, preview: Preview, networks: Vec<str> }
+
+@derive(std.Json)
+priv struct Removal { op: str, name: str }
+
+/// Starts a host-side forwarder into the sandbox's ingress socket for each of `ports`, as
+/// published ports don't reach an internal network. A direct sandbox keeps its published ports.
+/// Binding here also holds the ports until the container starts. False when one was taken.
+fn Launch.open_ingress(launch: Launch, mut live: Live, ports: [Published]) -> bool
+    needs { std.sys.Clock, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    live.stop_forwarders()
+    if launch.made.ingress.is_empty() { return true }
+    for port in ports { live.forwarders.push(forward(port, launch.made.ingress)?) }
+    live.sleep(200)?
+    if live.are_forwarding() { return true }
+    live.stop_forwarders()
+    false
+}
+
+/// Registers the sandbox with the gate, which allows it its own preview URLs, and adds the gate's
+/// folder for it to `words`.
+fn Launch.register(launch: Launch, address: str, previews: Vec<u64>, mut words: Vec<str>)
+    needs { std.sys.Process }
+    fails { kit.Failed }
+{
+    let .Some(egress) = launch.egress else { return }
+    let reply = egress.ask(std.json.encode(Registration {
+        op: "register",
+        name: egress.instance.clone(),
+        pid: std.sys.Process.pid().to_u64(),
+        preview: Preview { address: address.clone(), ports: previews.clone() },
+        networks: subnets(if launch.made.network.is_empty() { egress.network } else { launch.made.network }),
+    }))?
+    words.push("--volume")
+    words.push("${text_at(reply, "dir") ?? ""}:/run/agent-egress:ro")
+}
+
+/// Connecting by name from the ingress directory keeps the socket path under its 108-byte limit,
+/// and argv[0] names the forwarder for agent-sandbox-kill.
+priv fn forward(port: Published, folder: str) -> std.sys.IoChild needs { std.sys.Process } fails { kit.Failed } {
+    let bind = if port.preview { "0.0.0.0" } else { "127.0.0.1" }
+    sandbox.background([
+        "env", "-C", folder.clone(), "-a", "agent-sandbox-ingress $folder", "socat",
+        "TCP-LISTEN:${port.host},bind=$bind,fork,reuseaddr", "UNIX-CONNECT:${port.inside}.sock",
+    ], "/dev/null")?
+}
+
+fn Live.stop_forwarders(mut live: Live) needs { std.sys.Process } {
+    while !live.forwarders.is_empty() {
+        let .Ok(child) = try live.forwarders.pop() else { return }
+        sandbox.end(move child)
+    }
+}
+
+priv fn Live.are_forwarding(mut live: Live) -> bool {
+    for i in 0..live.forwarders.len() {
+        let ended = live.forwarders[i].wait_within(1000) catch { std.sys.IoError { .. } => .Some(.Unknown) }
+        if ended.is_some() { return false }
+    }
+    true
+}
+
+/// The proxy lets the sandbox reach its own network's addresses, as it can directly.
+priv fn subnets(network: str) -> Vec<str> needs { std.sys.Process } {
+    let text = kit.capture(["docker", "network", "inspect", network.clone(), "--format", "{{json .IPAM.Config}}"], 60) catch {
+        kit.Failed { .. } => return [],
+    }
+    let parsed = std.json.Value.parse(text) catch { std.json.Bad { .. } => return [] }
+    if !parsed.is_array() { return [] }
+    let found: Vec<str> = []
+    for i in 0..parsed.len() {
+        let entry = std.json.Value.at(parsed, i) catch { std.NotFound => continue }
+        if text_at(entry, "Subnet") is .Some(subnet) { found.push(subnet) }
+    }
+    found
+}
+
+/// Sends the gate one request and answers its reply.
+priv fn Egress.ask(egress: Egress, request: str) -> std.json.Value needs { std.sys.Process } fails { kit.Failed } {
+    let output = kit.outcome([
+        "sh", "-c", "printf '%s\\n' \"$$1\" | socat -t 10 - \"UNIX-CONNECT:$$2\"", "sh", request.clone(), egress.gate.clone(),
+    ], 30)?
+    if !(output.status is .Code(0)) || output.stdout.trim().is_empty() {
+        fail kit.failed("the egress gate at ${egress.gate} isn't answering; check systemctl status agent-broker-egress-gate")
+    }
+    let reply = std.json.Value.parse(output.stdout) catch { std.json.Bad { .. } => fail kit.failed("the egress gate refused: ${output.stdout.trim()}") }
+    let allowed = (std.json.Value.get(reply, "ok") ?? .Null).as_bool() ?? false
+    if !allowed { fail kit.failed("the egress gate refused: ${text_at(reply, "error") ?? "null"}") }
+    reply
+}
+
+fn Launch.leave_egress(launch: Launch, mut live: Live) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    live.stop_forwarders()
+    if launch.egress is .Some(egress) {
+        let left = try egress.ask(std.json.encode(Removal { op: "unregister", name: egress.instance.clone() }))
+        if left is .Err(failure) { warn(failure.message) }
+    }
+    let ingress = launch.made.ingress
+    if ingress.is_empty() { return }
+    for name in names_in(ingress) { if name.ends_with(".sock") { remove("$ingress/$name") } }
+    std.sys.Fs.remove(ingress) ?? ()
+}

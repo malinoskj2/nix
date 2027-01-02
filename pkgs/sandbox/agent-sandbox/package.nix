@@ -1,10 +1,14 @@
 {
   agent-mail,
+  agent-memory,
   agent-github,
+  agent-job,
+  agent-timings,
   agent-vault,
   agent-colab,
   agent-fal,
   dev-bin,
+  dev-bin-broker,
   media-inspect,
   antigravity-cli,
   at-spi2-core,
@@ -16,6 +20,7 @@
   bc,
   betterleaks-push-gate,
   blood,
+  blood-kit,
   btop,
   buildEnv,
   cacert,
@@ -30,6 +35,7 @@
   claude-code,
   clippy,
   codex,
+  codex-model-overrides,
   coreutils,
   curl,
   dbus,
@@ -107,6 +113,7 @@
   media-gallery,
   media-transcribe,
   qwen-prompt,
+  codex-image,
   council,
   mediainfo,
   mold,
@@ -148,6 +155,8 @@
   rust-lints,
   rustc,
   rustfmt,
+  sandbox-runner,
+  sandbox-video,
   sbox-tools,
   sculta-engines,
   soulseek-rs,
@@ -158,6 +167,7 @@
   sqlite,
   source2viewer-cli,
   stdenv,
+  strace,
   ssh-to-age,
   sway,
   swaybg,
@@ -170,6 +180,7 @@
   ts-lints,
   tzdata,
   unrar,
+  unreal-sandbox,
   unzip,
   usbutils,
   uv,
@@ -192,6 +203,8 @@
   xwayland,
   xz,
   zlib,
+  youtube-captions,
+  youtube-shorts,
   yt-dlp,
   zip,
   zoxide,
@@ -215,7 +228,29 @@ let
   # Where an FHS distribution keeps the loader prebuilt binaries name.
   fhsLoader = if isx86_64 then "lib64/${dynamicLinker}" else "lib/${dynamicLinker}";
   nodeTools = callPackage ./node/package.nix { };
-  unreal = callPackage ./unreal.nix { inherit nodeTools; };
+  sandboxLibrary = blood-kit.buildLibrary {
+    pname = "sandbox";
+    directory = ./tools/sandbox;
+    description = "What the Blood tools of the agent sandbox share";
+  };
+  bloodTool =
+    args:
+    blood-kit.buildTool (
+      {
+        directory = ./tools + "/${args.pname}";
+        libraries = [ sandboxLibrary ];
+      }
+      // args
+    );
+  # A tool without its wrapper, whose PATH would hide the tests' stand-ins and whose environment can
+  # hold the whole image.
+  bareTool =
+    pname:
+    bloodTool {
+      inherit pname;
+      description = "${pname} for its tests";
+    };
+  unwrapped = pname: lib.getExe (bareTool pname);
   unrealMcp = import ./unreal-mcp.nix;
   mcpClients = import ../../mcp/agent-mcp-clients.nix { inherit lib; };
   mcpServers =
@@ -443,7 +478,9 @@ let
     )
   );
 
-  codexModelConfig = import ./codex-model-config.nix { inherit lib; };
+  codexModelText = (import ./codex-model-config.nix { inherit lib; }).wrapperText {
+    inherit codex-model-overrides writeText;
+  };
 
   # Also read by the accounts and participation runs whose config.toml Nix doesn't write.
   codexSystemConfig = (formats.toml { }).generate "codex-config.toml" (
@@ -465,8 +502,7 @@ let
         -c 'sandbox_mode="danger-full-access"' -c 'approval_policy="never"' \
         ${lib.escapeShellArgs codexMcpOverrides} "$@"
     ''
-    + codexModelConfig.shellFunction
-    + builtins.readFile ./codex-model.sh
+    + codexModelText
     + builtins.readFile ./codex-tui-log.sh
     + builtins.readFile ./codex.sh;
   };
@@ -475,19 +511,6 @@ let
   # the sandbox's own Orca profile names. The Electron app itself is never started here.
   orcaCli = writeShellScriptBin "orca-ide" ''
     exec ${lib.getExe orca-ade} "$@"
-  '';
-  jobTools = lib.fileset.toSource {
-    root = ./.;
-    fileset = lib.fileset.unions [
-      ./agent-job.mjs
-      ./job-media.mjs
-    ];
-  };
-  agentJob = writeShellScriptBin "agent-job" ''
-    exec ${lib.getExe nodejs} ${jobTools}/agent-job.mjs "$@"
-  '';
-  agentTimings = writeShellScriptBin "agent-timings" ''
-    exec ${lib.getExe nodejs} ${./agent-timings.mjs} "$@"
   '';
 
   orcaCurl = writeShellApplication {
@@ -568,30 +591,18 @@ let
       --buildx ${docker-buildx}/libexec/docker/cli-plugins/docker-buildx "$@"
   '';
 
-  runnerClient = writeShellScriptBin "sandbox-runner" ''
-    exec ${lib.getExe nodejs} -- ${nodeTools.client}/lib/agent-sandbox/runner-client.js "$@"
-  '';
-
   nvdecCheck = writeShellApplication {
     name = "nvdec-check";
     text = builtins.readFile ./nvdec-check.sh;
   };
-  sandboxVideo = writeShellApplication {
-    name = "sandbox-video";
-    runtimeInputs = [ ffmpeg ];
-    text = ''
-      exec ${lib.getExe nodejs} ${./sandbox-video.mjs} "$@"
-    '';
-  };
-
-  sandboxSmoke = writeShellApplication {
-    name = "sandbox-smoke";
+  sandboxSmoke = bloodTool {
+    pname = "sandbox-smoke";
+    description = "Check an agent sandbox from end to end";
     runtimeEnv = {
       SANDBOX_SMOKE_BROWSERS = "${./smoke/browsers.js}";
       SANDBOX_SMOKE_MCP = "${./smoke/mcp.js}";
       SANDBOX_PLAYWRIGHT_MCP = lib.getExe playwrightMcp;
     };
-    text = builtins.readFile ./smoke/sandbox-smoke.sh;
   };
 
   # util-linux's kill, more and others collide with coreutils and procps.
@@ -625,17 +636,13 @@ let
     ]
     # The Unreal editor's set is general GUI libraries (Mesa, Vulkan, X11, Wayland), so the work
     # variant keeps it without the editor.
-    + ":${unreal.libraryPath}";
+    + ":${unreal-sandbox.libraryPath}";
   sandboxSteamPython = python3.withPackages (ps: [ ps.vdf ]);
   sandboxSteam = pythonScript "sandbox-steam" sandboxSteamPython ./sandbox-steam.py;
   sandboxSteamGame = runCommandCC "sandbox-steam-game" { buildInputs = [ glibc.static ]; } ''
     mkdir -p $out/bin
     $CC -static -O2 -Wall -Wextra -Werror ${./sandbox-steam-game.c} -o $out/bin/sandbox-steam-game
   '';
-  codexImage = writeShellScriptBin "codex-image" ''
-    exec ${lib.getExe nodejs} ${./codex-image.mjs} "$@"
-  '';
-
   codexServerEntrypoint = writeShellApplication {
     name = "agent-sandbox-codex-server-entrypoint";
     runtimeInputs = [
@@ -690,8 +697,8 @@ let
     # Match the host's development and inspection tools so agents can use PATH
     # instead of searching the shared store. Prefer Clang for cc and c++.
     paths = [
-      agentJob
-      agentTimings
+      agent-job
+      agent-timings
       at-spi2-core
       bacon
       bashInteractive
@@ -701,6 +708,7 @@ let
       betterleaks-push-gate.betterleaks
       betterleaks-push-gate.gh
       betterleaks-push-gate.git
+      blood
       btop
       cargo
       cargo-audit
@@ -711,7 +719,7 @@ let
       claude
       clippy
       codex'
-      codexImage
+      codex-image
       coreutils
       curl
       dbus
@@ -800,14 +808,14 @@ let
       agent-colab.client
       dev-bin
       media-inspect
-      runnerClient
       rust-analyzer
       rust-lints
       rustc
       rustfmt
       sandboxDisplay
       nvdecCheck
-      sandboxVideo
+      sandbox-runner
+      sandbox-video
       sandboxSmoke
       sccache
       socat
@@ -838,14 +846,15 @@ let
       wtype
       xwayland
       xz
+      youtube-shorts
       zip
       zoxide
       zsh
     ]
     ++ lib.optionals full [
+      agent-memory
       antigravity-cli
       blender'
-      blood
       frame-interpolation
       game-stream
       gflow-cli
@@ -867,19 +876,20 @@ let
       soulseek-rs
       source2viewer-cli
       tiktok-search
-      unreal.tools
+      unreal-sandbox.tools
+      youtube-captions
       yt-dlp
     ]
     ++ lib.optionals full artcraft.packages;
   };
 
-  sandboxDisplay = writeShellApplication {
-    name = "sandbox-display";
+  sandboxDisplay = bloodTool {
+    pname = "sandbox-display";
+    description = "Start the agent sandbox's headless Wayland displays";
     runtimeInputs = [
+      coreutils
       socat
-      util-linux
     ];
-    text = builtins.readFile ./sandbox-display.sh;
   };
 
   entrypoint = writeShellApplication {
@@ -1123,49 +1133,79 @@ let
     text = builtins.readFile ./agent-sandbox-preview-ports.sh;
   };
 
-  launcher = writeShellApplication {
-    name = "agent-sandbox";
-    runtimeInputs = [
-      coreutils
-      findutils
-      getent
-      gnugrep
-      gnused
-      iproute2
-      jq
-      nodejs
-      openssh
-      procps
-      socat
-      sqlite
-      systemd
-      util-linux
-    ]
-    ++ lib.optional full local-models;
-    runtimeEnv = imageEnv // {
-      AGENT_SANDBOX_CODEX = lib.getExe codex;
-      AGENT_SANDBOX_CODEX_SYSTEM_CONFIG = "${codexSystemConfig}";
-      AGENT_SANDBOX_DEV_BIN = lib.getExe dev-bin;
+  launcherInputs = [
+    bashInteractive
+    coreutils
+    findutils
+    getent
+    gnugrep
+    gnused
+    iproute2
+    nodejs
+    openssh
+    socat
+    sqlite
+    systemd
+    util-linux
+  ];
+  launcherEnv = imageEnv // {
+    AGENT_SANDBOX_CODEX = lib.getExe codex;
+    AGENT_SANDBOX_CODEX_SYSTEM_CONFIG = "${codexSystemConfig}";
+    AGENT_SANDBOX_DEV_BIN = lib.getExe dev-bin-broker;
+    AGENT_SANDBOX_EGRESS_ENV = egressEnv;
+    AGENT_SANDBOX_EGRESS_DIRECT_ENV = egressDirectEnv;
+    AGENT_SANDBOX_EMPTY_DIR = "${emptyDirectory}";
+    # The PATH an agent with an Orca hook bridge runs with: the curl shim leads,
+    # so hook URLs route through the private relay socket.
+    AGENT_SANDBOX_ORCA_PATH = "${orcaCurl}/bin:${env}/bin:/usr/bin";
+    # Claude and OpenCode read these from the image; Codex mounts them, and agy mounts split rule files below its 24 KB per-file cap.
+    AGENT_SANDBOX_INSTRUCTIONS = "${instructions}";
+    AGENT_SANDBOX_AGY_RULES = "${antigravitySandboxRules}";
+    AGENT_SANDBOX_MOUNT_POINT = "${./mount-point.mjs}";
+    AGENT_SANDBOX_ORCA_RELAY = lib.getExe orcaRelay;
+    AGENT_SANDBOX_PREVIEW_PORTS_TOOL = lib.getExe previewPorts;
+    AGENT_SANDBOX_RUNNER = lib.getExe runner;
+    AGENT_SANDBOX_SECCOMP = "${seccompProfile}";
+    AGENT_SANDBOX_SYNC_CREDENTIALS = lib.getExe syncCredentials;
+    AGENT_SANDBOX_VARIANT = variant;
+  };
+  bloodLauncher = bloodTool {
+    pname = "agent-sandbox";
+    description = "Run an agent or a command in a Docker sandbox";
+    runtimeInputs = launcherInputs ++ lib.optional full local-models;
+    runtimeEnv = launcherEnv;
+  };
+  oldLauncher = writeShellApplication {
+    name = "agent-sandbox-old";
+    runtimeInputs =
+      launcherInputs
+      ++ [
+        jq
+        procps
+      ]
+      ++ lib.optional full local-models;
+    runtimeEnv = launcherEnv // {
       AGENT_SANDBOX_EGRESS_LIB = "${./egress.sh}";
-      AGENT_SANDBOX_EGRESS_ENV = egressEnv;
-      AGENT_SANDBOX_EGRESS_DIRECT_ENV = egressDirectEnv;
-      AGENT_SANDBOX_EMPTY_DIR = "${emptyDirectory}";
-      # The PATH an agent with an Orca hook bridge runs with: the curl shim leads,
-      # so hook URLs route through the private relay socket.
-      AGENT_SANDBOX_ORCA_PATH = "${orcaCurl}/bin:${env}/bin:/usr/bin";
-      # Claude and OpenCode read these from the image; Codex mounts them, and agy mounts split rule files below its 24 KB per-file cap.
-      AGENT_SANDBOX_INSTRUCTIONS = "${instructions}";
-      AGENT_SANDBOX_AGY_RULES = "${antigravitySandboxRules}";
-      AGENT_SANDBOX_MOUNT_POINT = "${./mount-point.mjs}";
-      AGENT_SANDBOX_ORCA_RELAY = lib.getExe orcaRelay;
-      AGENT_SANDBOX_PREVIEW_PORTS_TOOL = lib.getExe previewPorts;
-      AGENT_SANDBOX_RUNNER = lib.getExe runner;
-      AGENT_SANDBOX_SECCOMP = "${seccompProfile}";
       AGENT_SANDBOX_STEAM_WORKSPACE_LIB = "${./steam-workspace.sh}";
-      AGENT_SANDBOX_SYNC_CREDENTIALS = lib.getExe syncCredentials;
-      AGENT_SANDBOX_VARIANT = variant;
     };
     text = builtins.readFile ./agent-sandbox.sh;
+  };
+  # Every bot and worker starts through this, so a file can put the old launcher back without a switch.
+  startLauncher =
+    { new, old }:
+    writeShellApplication {
+      name = "agent-sandbox";
+      text = ''
+        if [[ -e $HOME/.config/agent-sandbox/use-old-launcher ]]; then
+          echo "agent-sandbox: starting with agent-sandbox-old, as ~/.config/agent-sandbox/use-old-launcher asks" >&2
+          exec ${old} "$@"
+        fi
+        exec ${new} "$@"
+      '';
+    };
+  launcher = startLauncher {
+    new = lib.getExe bloodLauncher;
+    old = lib.getExe oldLauncher;
   };
 
   codexServer = writeShellApplication {
@@ -1195,15 +1235,14 @@ let
     text = builtins.readFile ./agent-sandbox-ssh.sh;
   };
 
-  clean = writeShellApplication {
-    name = "agent-sandbox-clean";
+  clean = bloodTool {
+    pname = "agent-sandbox-clean";
+    description = "Clear the home that all agent sandboxes share";
     runtimeInputs = [
       coreutils
       findutils
-      gnugrep
       systemd
     ];
-    text = builtins.readFile ./agent-sandbox-clean.sh;
   };
 
   syncCredentials = writeShellApplication {
@@ -1220,15 +1259,16 @@ let
     exec ${lib.getExe nodejs} -- ${nodeTools}/lib/agent-sandbox/dist/claude-login-renew.js "$@"
   '';
 
-  killAll = writeShellApplication {
-    name = "agent-sandbox-kill";
+  killAll = bloodTool {
+    pname = "agent-sandbox-kill";
+    description = "Stop and remove every agent sandbox";
     runtimeInputs = [
       clean
       coreutils
+      findutils
       procps
       systemd
     ];
-    text = builtins.readFile ./agent-sandbox-kill.sh;
   };
 
   botHome = writeShellApplication {
@@ -1237,8 +1277,9 @@ let
     text = builtins.readFile ./agent-sandbox-bot-home.sh;
   };
 
-  execAgent = writeShellApplication {
-    name = "agent-sandbox-exec";
+  execAgent = bloodTool {
+    pname = "agent-sandbox-exec";
+    description = "Run an agent in a sandbox named for its Orca workspace";
     runtimeInputs = [
       botHome
       coreutils
@@ -1250,9 +1291,7 @@ let
       AGENT_SANDBOX_PREPARE_ORCA_HOOKS = lib.getExe prepareOrcaHooks;
       AGENT_SANDBOX_LAUNCHER = lib.getExe launcher;
       AGENT_SANDBOX_MOUNT_POINT = "${./mount-point.mjs}";
-      AGENT_SANDBOX_STEAM_WORKSPACE_LIB = "${./steam-workspace.sh}";
     };
-    text = builtins.readFile ./agent-sandbox-exec.sh;
   };
 
   resumeAgent = writeShellApplication {
@@ -1289,6 +1328,10 @@ symlinkJoin {
         (
           packageManagerEnv
           // {
+            AGENT_SANDBOX = unwrapped "agent-sandbox";
+            AGENT_SANDBOX_CLEAN = unwrapped "agent-sandbox-clean";
+            # Only the launcher's own inputs, so a missing one fails here. The stand-ins need jq.
+            AGENT_SANDBOX_PATH = lib.makeBinPath (launcherInputs ++ [ jq ]);
             nativeBuildInputs = [
               bashInteractive
               git
@@ -1299,26 +1342,19 @@ symlinkJoin {
               procps
               python3
               socat
+              strace
               util-linux
             ];
           }
         )
         ''
-          cp ${./agent-sandbox.sh} agent-sandbox.sh
           cp ${./claude-credentials.sh} claude-credentials.sh
-          cp ${./agent-sandbox-clean.sh} agent-sandbox-clean.sh
           cp ${./agent-sandbox-sync-credentials.sh} agent-sandbox-sync-credentials.sh
           cp ${./mount-point.mjs} mount-point.mjs
           cp ${./steam-workspace.sh} steam-workspace.sh
           cp ${./egress.sh} egress.sh
           cp ${./agent-sandbox-preview-ports.sh} agent-sandbox-preview-ports.sh
           cp ${./test-launcher-mounts.py} test-launcher-mounts.py
-          ln -s ${jobTools}/agent-job.mjs agent-job.mjs
-          cp ${./agent-timings.mjs} agent-timings.mjs
-          cp ${./test-agent-job.mjs} test-agent-job.mjs
-          node --test test-agent-job.mjs
-          PATH="${lib.makeBinPath [ ffmpeg ]}:$PATH" SANDBOX_VIDEO_TEST_CLI=${./sandbox-video.mjs} \
-            node --test ${./test-sandbox-video.mjs}
           python3 -B test-launcher-mounts.py -v
           cp ${./test-mail-mount.py} test-mail-mount.py
           python3 -B test-mail-mount.py -v
@@ -1371,22 +1407,18 @@ symlinkJoin {
           node --test test-claude-login.mjs
           touch $out
         '';
-    unrealTools = unreal.tools;
     nodeTests = nodeTools.tests.unit;
     displayTests =
       runCommand "sandbox-display-tests"
         {
+          SANDBOX_DISPLAY = unwrapped "sandbox-display";
           nativeBuildInputs = [
-            bashInteractive
             python3
             socat
-            util-linux
           ];
         }
         ''
-          cp ${./sandbox-display.sh} sandbox-display.sh
-          cp ${./test-sandbox-display.py} test-sandbox-display.py
-          python3 -B test-sandbox-display.py -v
+          python3 -B ${./test-sandbox-display.py} -v
           touch $out
         '';
     steamTests =
@@ -1407,6 +1439,8 @@ symlinkJoin {
     execTests =
       runCommand "agent-sandbox-exec-tests"
         {
+          AGENT_SANDBOX_CLEAN = unwrapped "agent-sandbox-clean";
+          AGENT_SANDBOX_EXEC = unwrapped "agent-sandbox-exec";
           nativeBuildInputs = [
             bashInteractive
             git
@@ -1417,21 +1451,44 @@ symlinkJoin {
         }
         ''
           cp ${./agent-sandbox-bot-home.sh} agent-sandbox-bot-home.sh
-          cp ${./agent-sandbox-clean.sh} agent-sandbox-clean.sh
-          cp ${./agent-sandbox-exec.sh} agent-sandbox-exec.sh
           cp ${./agent-sandbox-resume.sh} agent-sandbox-resume.sh
           cp ${./mount-point.mjs} mount-point.mjs
           cp ${./steam-workspace.sh} steam-workspace.sh
           cp ${./prepare-orca-hooks.py} prepare-orca-hooks.py
           cp ${./test-agent-sandbox-exec.py} test-agent-sandbox-exec.py
           cp ${./test-prepare-orca-hooks.py} test-prepare-orca-hooks.py
-          SAFE_GIT_SCRIPT=${../../cli/safe-git/safe-git.sh} python3 -B test-agent-sandbox-exec.py -v
+          SAFE_GIT=${lib.getExe safe-git} python3 -B test-agent-sandbox-exec.py -v
           python3 -B test-prepare-orca-hooks.py -v
           touch $out
         '';
+    killTests =
+      runCommand "agent-sandbox-kill-tests"
+        {
+          AGENT_SANDBOX_CLEAN = unwrapped "agent-sandbox-clean";
+          AGENT_SANDBOX_KILL = unwrapped "agent-sandbox-kill";
+          nativeBuildInputs = [
+            procps
+            python3
+          ];
+        }
+        ''
+          python3 -B ${./test-agent-sandbox-kill.py} -v
+          touch $out
+        '';
+    toolTests = linkFarm "agent-sandbox-tool-tests" (
+      lib.genAttrs [
+        "agent-sandbox"
+        "agent-sandbox-clean"
+        "agent-sandbox-exec"
+        "agent-sandbox-kill"
+        "sandbox-display"
+        "sandbox-smoke"
+      ] (pname: (bareTool pname).tests.unit)
+    );
     launcherOpencodeTests =
       runCommand "agent-sandbox-launcher-opencode-tests"
         {
+          AGENT_SANDBOX = unwrapped "agent-sandbox";
           nativeBuildInputs = [
             bashInteractive
             codex
@@ -1444,15 +1501,62 @@ symlinkJoin {
           ];
         }
         ''
-          cp ${./agent-sandbox.sh} agent-sandbox.sh
           cp ${./agent-sandbox-sync-credentials.sh} agent-sandbox-sync-credentials.sh
           cp ${./claude-credentials.sh} claude-credentials.sh
           cp ${./mount-point.mjs} mount-point.mjs
-          cp ${./egress.sh} egress.sh
-          cp ${./steam-workspace.sh} steam-workspace.sh
           cp ${./test-launcher-opencode.py} test-launcher-opencode.py
           cp ${codexSystemConfig} codex-system-config.toml
           cp ${./test-launcher-antigravity-store.py} test-launcher-antigravity-store.py
+          python3 -B test-launcher-opencode.py -v
+          python3 -B test-launcher-antigravity-store.py -v
+          touch $out
+        '';
+    oldLauncherTests =
+      runCommand "agent-sandbox-old-launcher-tests"
+        {
+          AGENT_SANDBOX_CLEAN = unwrapped "agent-sandbox-clean";
+          nativeBuildInputs = [
+            bashInteractive
+            codex
+            git
+            jq
+            nodejs
+            procps
+            python3
+            socat
+            sqlite
+            util-linux
+          ];
+        }
+        ''
+          sed -e 's|^runtime=/run/user/$uid$|runtime=$XDG_RUNTIME_DIR|' \
+            -e 's|^media_library=/mnt/media$|media_library=''${AGENT_SANDBOX_MEDIA_LIBRARY:-/mnt/media}|' \
+            ${./agent-sandbox.sh} >agent-sandbox.sh
+          cp ${./egress.sh} egress.sh
+          cp ${./steam-workspace.sh} steam-workspace.sh
+          cp ${./agent-sandbox-sync-credentials.sh} agent-sandbox-sync-credentials.sh
+          cp ${./agent-sandbox-preview-ports.sh} agent-sandbox-preview-ports.sh
+          cp ${./claude-credentials.sh} claude-credentials.sh
+          cp ${./mount-point.mjs} mount-point.mjs
+          cp ${codexSystemConfig} codex-system-config.toml
+          cp ${./test-launcher-mounts.py} test-launcher-mounts.py
+          cp ${./test-launcher-opencode.py} test-launcher-opencode.py
+          cp ${./test-launcher-antigravity-store.py} test-launcher-antigravity-store.py
+          export AGENT_SANDBOX="bash -o errexit -o nounset -o pipefail $PWD/agent-sandbox.sh"
+          (
+            export HOME="$TMPDIR/host"
+            start=${
+              lib.getExe (startLauncher {
+                new = "printf 'new<%s>'";
+                old = "printf 'old<%s>'";
+              })
+            }
+            mkdir -p "$HOME/.config/agent-sandbox"
+            [[ $("$start" --codex "a b" 2>&1) == "new<--codex>new<a b>" ]]
+            touch "$HOME/.config/agent-sandbox/use-old-launcher"
+            [[ $("$start" --codex "a b" 2>/dev/null) == "old<--codex>old<a b>" ]]
+          )
+          python3 -B test-launcher-mounts.py -v
           python3 -B test-launcher-opencode.py -v
           python3 -B test-launcher-antigravity-store.py -v
           touch $out
@@ -1467,7 +1571,7 @@ symlinkJoin {
         }
         ''
           cp ${./codex.sh} codex.sh
-          cp ${./codex-model.sh} codex-model.sh
+          cp ${writeText "codex-model.sh" codexModelText} codex-model.sh
           cp ${./codex-tui-log.sh} codex-tui-log.sh
           cp ${./test-codex.py} test-codex.py
           python3 -B test-codex.py -v
@@ -1476,6 +1580,7 @@ symlinkJoin {
   };
   paths = [
     launcher
+    oldLauncher
     previewPorts
     codexServer
     execAgent
@@ -1486,7 +1591,7 @@ symlinkJoin {
     syncCredentials
     renewClaudeLogin
   ]
-  ++ lib.optional full unreal.installer;
+  ++ lib.optional full unreal-sandbox.installer;
   meta = {
     description = "Run Claude Code, Codex, Antigravity or OpenCode in a Docker sandbox with the GPU and a headless Wayland session";
     mainProgram = "agent-sandbox";

@@ -1,0 +1,46 @@
+namespace report
+
+const NIX: str = "{\n  other = fetchFromGitHub {\n    owner = \"wrong\";\n  };\n  pname = \"example\";\n  version = \"1.0.0\";\n  src = fetchFromGitHub {\n    owner = \"example\";\n    repo = \"orca\";\n  };\n  cargoPatches = [ ./ignored.patch ];\n  patches = [\n    # why\n    ./one.patch\n\n    ./two-b.patch\n  ];\n}\n"
+
+fn ran(code: u8, stdout: str) -> std.sys.Output {
+    std.sys.Output { status: .Code(code), stdout: stdout.clone(), stderr: "" }
+}
+
+test "reads the package after its pname" {
+    assert parse_package(NIX, "/p")? == PackageFile {
+        version: "1.0.0", owner: "example", repo: "orca", patches: ["/p/one.patch", "/p/two-b.patch"],
+    }
+}
+
+test "names what a package.nix lacks" {
+    for (from, to, reason) in [
+        ("pname = ", "name = ", "no pname = \"...\""),
+        ("  version", "  release", "no version = \"...\""),
+        ("  patches = [\n", "  patches = [ ", "no multi-line patches = [ ... ]; list"),
+        ("./one.patch", "(fetchpatch { })", "unsupported patches entry: (fetchpatch { })"),
+    ] {
+        let .Err(refused) = try parse_package(NIX.replace(from, to), "/p") else {
+            assert false
+            return
+        }
+        assert refused.reason == reason
+    }
+}
+
+test "reads where hunks moved to" {
+    let applied = read_patch_output("a.patch", ran(0, "patching file 'src/a b.ts'\nHunk #1 succeeded at 7 (offset 1 line).\nHunk #2 succeeded at 20 with fuzz 2 (offset -3 lines).\nHunk #3 succeeded at 30 with fuzz 1.\npatching file b.ts\n"))
+    assert applied.status == .Moved
+    assert applied.detail() == "src/a b.ts: #1 offset +1, #2 offset -3 fuzz 2, #3 fuzz 1"
+    assert applied.moved[1] == Hunk { file: "src/a b.ts", hunk: 2, line: 20, offset: -3, fuzz: 2 }
+}
+
+test "reads failed hunks and files" {
+    let applied = read_patch_output("a.patch", ran(1, "patching file a.ts\nHunk #1 FAILED at 7.\nHunk #2 ignored at 9 (different line endings).\n1 out of 2 hunks FAILED\ncan't find file to patch at input line 3\n"))
+    assert applied.status == .Failed
+    assert applied.detail() == "a.ts: #1 at 7, #2 at 9, can't find file to patch at input line 3"
+}
+
+test "an unexplained exit is a failure" {
+    let applied = read_patch_output("a.patch", ran(2, "first\nlast\n"))
+    assert applied.failures == [Failure { file: "", message: "patch exited 2: last" }]
+}

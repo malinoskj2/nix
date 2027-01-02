@@ -1,0 +1,271 @@
+namespace broker
+
+const CHUNK: u64 = 262_144
+
+/// Why a broker gave no usable answer.
+@derive(Copy, Eq, Show)
+pub enum Trouble {
+    /// There is no socket at the path.
+    Missing
+    /// The socket's mode or folder keeps this user out.
+    Denied
+    /// The socket is there and nothing listens on it.
+    Stopped
+    /// The broker said nothing for the connection's time limit.
+    Silent
+    /// The broker closed the connection before the whole answer arrived.
+    Closed
+    /// The answer isn't what this client understands.
+    Garbled
+    Broken { kind: std.sys.IoKind }
+}
+
+@derive(Eq, Show)
+pub struct Lost { pub trouble: Trouble, pub path: str, pub seconds: u64 }
+
+/// What went wrong, for an error that starts with the broker's name: "the mail broker ...".
+pub fn Lost.reason(lost: Lost) -> str {
+    match lost.trouble {
+        .Missing => "isn't reachable here: there is no socket at ${lost.path}",
+        .Denied => "can't be used by this user: permission denied on ${lost.path}",
+        .Stopped => "isn't running: nothing answers on ${lost.path}",
+        .Silent => "didn't answer within ${lost.seconds} s",
+        .Closed => "closed the connection early",
+        .Garbled => "sent an answer this command doesn't understand",
+        .Broken { kind } => "connection failed: ${kind.message()}",
+    }
+}
+
+/// Whether the broker may have acted on the request even though no answer came back.
+pub fn Lost.may_have_acted(lost: Lost) -> bool {
+    !(lost.trouble is .Missing | .Denied | .Stopped)
+}
+
+/// An open connection to a broker's Unix socket. Every wait ends after `seconds` of silence.
+pub linear struct Connection {
+    priv fd: std.os.Fd
+    priv poller: std.sys.Poller
+    priv path: str
+    priv seconds: u64
+    priv received: std.bytes.Bytes
+    priv answered: bool
+}
+
+pub fn Connection.open(path: str, seconds: u64) -> Connection
+    needs { std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { Lost }
+{
+    let fd = std.sys.Unix.connect(path) catch {
+        std.sys.IoError { kind, .. } => fail Lost { trouble: connect_trouble(kind), path: path.clone(), seconds },
+    }
+    match try watch(fd) {
+        .Ok(poller) => Connection {
+            fd: move fd,
+            poller,
+            path: path.clone(),
+            seconds,
+            received: std.bytes.Bytes.new(),
+            answered: false,
+        },
+        .Err(std.sys.IoError { kind, .. }) => {
+            std.sys.Net.close_quiet(move fd)
+            fail Lost { trouble: .Broken { kind }, path: path.clone(), seconds }
+        },
+    }
+}
+
+priv fn watch(fd: std.os.Fd) -> std.sys.Poller needs { std.sys.Net, std.sys.Poll } fails { std.sys.IoError } {
+    std.sys.Net.set_nonblocking(fd, true)?
+    let poller = std.sys.Poll.open()?
+    try { std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: 0 }, std.sys.Interest.of(.Readable))? } catch {
+        e => {
+            std.sys.Poll.close(mut poller) ?? ()
+            fail e
+        },
+    }
+    poller
+}
+
+priv fn connect_trouble(kind: std.sys.IoKind) -> Trouble {
+    match kind {
+        .NotFound => .Missing,
+        .Denied | .NotPermitted => .Denied,
+        .Other { code } if code == std.os.ECONNREFUSED => .Stopped,
+        _ => .Broken { kind },
+    }
+}
+
+pub fn Connection.close(move connection: Connection) needs { std.sys.Net, std.sys.Poll } {
+    let Connection { fd, poller, .. } = move connection
+    std.sys.Poll.close(mut poller) ?? ()
+    std.sys.Net.close_quiet(move fd)
+}
+
+fn Connection.lost(connection: Connection, trouble: Trouble) -> Lost {
+    Lost { trouble, path: connection.path.clone(), seconds: connection.seconds }
+}
+
+/// Sends `bytes`, and answers whether the broker took them all. It stops early once the broker
+/// answers or hangs up, which a broker does to refuse a request it has seen enough of: the
+/// refusal is then what `line` reads next.
+pub fn Connection.send(mut connection: Connection, bytes: std.bytes.Bytes) -> bool
+    needs { std.sys.Net, std.sys.Poll }
+    fails { Lost }
+{
+    let sent: u64 = 0
+    while sent < bytes.len() {
+        if connection.answered { return false }
+        match try std.sys.Net.send_from(connection.fd, bytes, sent) {
+            .Ok(count) => sent += count,
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => connection.wait_to_send()?,
+            .Err(std.sys.IoError { kind, .. }) => {
+                if !is_hangup(kind) { fail connection.lost(.Broken { kind }) }
+                connection.answered = true
+            },
+        }
+    }
+    true
+}
+
+pub fn Connection.send_text(mut connection: Connection, text: str) -> bool
+    needs { std.sys.Net, std.sys.Poll }
+    fails { Lost }
+{
+    let bytes = std.bytes.Bytes.with_capacity(text.len())
+    bytes.push_str(text)
+    connection.send(bytes)?
+}
+
+/// Sends the next `size` bytes of `file`. Answers `false` as `send` does, and fails when the file
+/// is shorter than `size`, since the broker was already told its size.
+pub fn Connection.send_file(mut connection: Connection, file: std.os.Fd, size: u64) -> bool
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { Lost, std.sys.IoError }
+{
+    let left = size
+    let chunk = std.bytes.Bytes.with_capacity(CHUNK)
+    while left > 0 {
+        chunk.clear()
+        let count = std.sys.Fs.read_some_max(file, mut chunk, std.num.min(left, CHUNK))?
+        if count == 0 { fail std.sys.io(.UnexpectedEof, "") }
+        if !connection.send(chunk)? { return false }
+        left -= count
+    }
+    true
+}
+
+/// Tells the broker that nothing more is coming.
+pub fn Connection.finish_sending(connection: Connection) needs { std.sys.Net } {
+    std.sys.Net.shutdown_write(connection.fd) ?? ()
+}
+
+/// The next line, without its end, or `.None` when the broker closed without starting one.
+/// A line longer than `most` bytes is refused.
+pub fn Connection.line(mut connection: Connection, most: u64) -> Option<str>
+    needs { std.sys.Net, std.sys.Poll }
+    fails { Lost }
+{
+    let searched: u64 = 0
+    loop {
+        let end = std.bytes.find_byte(connection.received, searched, connection.received.len(), '\n')
+        if end < connection.received.len() {
+            let line = std.text.from_utf8_lossy(connection.received.view_range(0, end))
+            connection.received.consume(end + 1)
+            return .Some(line)
+        }
+        searched = end
+        if searched > most { fail connection.lost(.Garbled) }
+        if !connection.receive_more()? {
+            if connection.received.is_empty() { return .None }
+            fail connection.lost(.Closed)
+        }
+    }
+}
+
+/// Writes the next `size` bytes from the broker to `file`.
+pub fn Connection.receive_file(mut connection: Connection, file: std.os.Fd, size: u64)
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { Lost, std.sys.IoError }
+{
+    let left = size
+    while left > 0 { left -= connection.save_part(file, left)? }
+}
+
+/// Like `receive_file`, and answers the SHA-256 of those bytes in hex.
+pub fn Connection.receive_hashed(mut connection: Connection, file: std.os.Fd, size: u64) -> str
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { Lost, std.sys.IoError }
+{
+    let digest = std.crypto.Sha256.new()
+    let left = size
+    while left > 0 {
+        if connection.received.is_empty() && !connection.receive_more()? { fail connection.lost(.Closed) }
+        digest.update(connection.received.view_range(0, std.num.min(left, connection.received.len())))
+        left -= connection.save_part(file, left)?
+    }
+    hex(digest.finish())
+}
+
+/// Writes what has arrived to `file`, at most `most` bytes of it, and answers how much that was.
+fn Connection.save_part(mut connection: Connection, file: std.os.Fd, most: u64) -> u64
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { Lost, std.sys.IoError }
+{
+    if connection.received.is_empty() && !connection.receive_more()? { fail connection.lost(.Closed) }
+    let count = std.num.min(most, connection.received.len())
+    std.sys.Fs.write_all(file, connection.received.view_range(0, count))?
+    connection.received.consume(count)
+    count
+}
+
+/// Waits for more bytes, and answers `false` once the broker has closed its side.
+fn Connection.receive_more(mut connection: Connection) -> bool
+    needs { std.sys.Net, std.sys.Poll }
+    fails { Lost }
+{
+    loop {
+        match try std.sys.Net.recv_upto(connection.fd, mut connection.received, CHUNK) {
+            .Ok(count) => return count > 0,
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => {
+                let _ = connection.wait(std.sys.Interest.of(.Readable))?
+            },
+            .Err(std.sys.IoError { kind, .. }) => {
+                if is_hangup(kind) { return false }
+                fail connection.lost(.Broken { kind })
+            },
+        }
+    }
+}
+
+/// Waits until the socket takes more or the broker speaks.
+fn Connection.wait_to_send(mut connection: Connection) needs { std.sys.Poll } fails { Lost } {
+    let ready = connection.wait(std.sys.Interest.of(.Readable).with(.Writable))?
+    if ready.readable || ready.hangup { connection.answered = true }
+}
+
+fn Connection.wait(mut connection: Connection, interest: std.sys.Interest) -> std.sys.PollEvent
+    needs { std.sys.Poll }
+    fails { Lost }
+{
+    let token = std.sys.Token { raw: 0 }
+    let events: Vec<std.sys.PollEvent> = []
+    try {
+        std.sys.Poll.modify_fd(mut connection.poller, connection.fd.borrow(), token, interest)?
+        loop {
+            let _ = std.sys.Poll.wait(mut connection.poller, mut events, .Some(connection.seconds * 1_000_000_000))?
+            if !events.is_empty() { return events[0] }
+            if !connection.poller.was_interrupted() { break }
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail connection.lost(.Broken { kind }),
+    }
+    fail connection.lost(.Silent)
+}
+
+priv fn is_hangup(kind: std.sys.IoKind) -> bool {
+    match kind {
+        .BrokenPipe => true,
+        .Other { code } => code == std.os.ECONNRESET,
+        _ => false,
+    }
+}

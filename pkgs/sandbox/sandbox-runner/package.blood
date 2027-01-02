@@ -1,0 +1,10 @@
+Package {
+    name: "sandbox-runner"
+    entry: "runner.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    test_caps: [.Env, .Fs]
+    deps: [
+        Dep { name: "kit", caps: [.Env, .Process, .Stdio] }
+        Dep { name: "broker", caps: [.Env, .Fs, .Net] }
+    ]
+}

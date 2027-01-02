@@ -1,0 +1,125 @@
+namespace push
+
+const TOOL: str = "ghbot-push"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Push a branch of the checkout you're in to GitHub, through the host's GitHub broker.\n\nThe broker scans the new commits and Git LFS objects for secrets, never force-pushes and refuses protected branches. Only Tohru has a push socket. 'ghbot push' finds it and runs this.",
+    after_help: "Exit codes:\n  0 pushed or already there, 1 failure, 2 refused command line\n\nExamples:\n  ghbot push --repo owner/name --branch fix --from ~/work/name\n  ghbot-push\n  ghbot-push --repo owner/name fix",
+)
+pub struct Args {
+    @cli.Command(positional: true, help: "The local branch to push [default: the one checked out]")
+    branch: Option<str>
+    @cli.Command(default: "origin", help: "The remote whose GitHub repository to push to")
+    remote: str
+    @cli.Command(value_name: "OWNER/NAME", help: "The repository, instead of reading it from the remote")
+    repo: Option<str>
+}
+
+pub fn main() -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+{
+    kit.run<Args>(TOOL) { args => try work(args) }
+}
+
+fn work(args: Args)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let here = broker.here() catch { std.sys.IoError { kind, .. } => fail kit.failed("cannot find the current folder: ${kind.message()}") }
+    let checkout = Checkout { path: here }
+    let named = args.branch ?? ""
+    let branch = if named.is_empty() { checkout.current_branch()? } else { named }
+    let given = args.repo ?? ""
+    let repo = if given.is_empty() { checkout.repo_of(args.remote)? } else { given }
+    let tip = checkout.git_text(["rev-parse", "--verify", "refs/heads/$branch^{commit}"])?
+    push(checkout, repo, branch, tip)?
+}
+
+priv fn push(checkout: Checkout, repo: str, branch: str, tip: str)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let socket = broker.setting("AGENT_PUSH_SOCKET") ?? "/run/agent-github/push.sock"
+    if !broker.exists(socket) { fail kit.failed("no push socket at $socket; only Tohru pushes branches") }
+    let heads = broker.value_at(call(socket, request("prepare", repo, branch).finish(), [], 300)?, "heads")
+    if !heads.is_object() { fail kit.failed("the GitHub broker returned invalid heads") }
+    if broker.text_at(heads, branch) == .Some(tip.clone()) {
+        kit.print("$TOOL: $branch is already at ${tip[0..12]} on $repo\n")?
+        return
+    }
+    let excludes = checkout.known_commits(heads)?
+    let folder = broker.private_folder(broker.temporary("agent-push")) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot create a folder for the commits: ${kind.message()}"),
+    }
+    defer std.sys.Fs.remove_tree(folder) ?? ()
+    let bundle = std.path.join(folder, "push.bundle")
+    let create: Vec<str> = ["bundle", "create", "--quiet", bundle.clone(), "refs/heads/$branch"]
+    for commit in excludes { create.push(commit.clone()) }
+    let _ = checkout.git_text(create)?
+    let size = std.sys.Fs.stat(bundle) catch { std.sys.IoError { kind, .. } => fail kit.failed("cannot read $bundle: ${kind.message()}") }
+    let uploads: Vec<Upload> = [Upload { path: bundle, size: size.len }]
+    let asked = request("push", repo, branch)
+    asked.push("tip", broker.text(tip))
+    asked.push("size", std.json.Value.from_u64(size.len))
+    let listed: Vec<std.json.Value> = []
+    for upload in checkout.lfs_uploads(branch, excludes)? {
+        let object = std.json.object()
+        object.push("oid", broker.text(std.path.file_name(upload.path) ?? ""))
+        object.push("size", std.json.Value.from_u64(upload.size))
+        listed.push(object.finish())
+        uploads.push(upload.clone())
+    }
+    if !listed.is_empty() { asked.push("lfs", broker.list(listed)) }
+    let reply = call(socket, asked.finish(), uploads, 7200)?
+    kit.print("$TOOL: ${broker.text_at(reply, "message") ?? "pushed $branch to $repo"}\n")?
+}
+
+priv fn request(op: str, repo: str, branch: str) -> std.json.ObjectBuilder {
+    let asked = std.json.object()
+    asked.push("op", broker.text(op))
+    asked.push("repo", broker.text(repo))
+    asked.push("branch", broker.text(branch))
+    asked
+}
+
+/// A file whose bytes follow the request.
+@derive(Eq, Show)
+struct Upload { path: str, size: u64 }
+
+/// Sends the request and then the files, and answers what the broker says. It may refuse before
+/// it has taken everything.
+priv fn call(path: str, asked: std.json.Value, uploads: [Upload], seconds: u64) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let reply = exchange(path, asked, uploads, seconds) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read the files to send: ${kind.message()}"),
+        lost => {
+            let next = if uploads.len > 0 && lost.may_have_acted() {
+                "The branch may have been pushed. Run this again to find out: a branch that is already there isn't pushed twice"
+            } else {
+                "Tell Jesse if it stays that way"
+            }
+            fail kit.failed("the GitHub broker ${lost.reason()}. $next")
+        },
+    }
+    if broker.refusal(reply) is .Some(reason) { fail kit.failed(reason) }
+    reply
+}
+
+priv fn exchange(path: str, asked: std.json.Value, uploads: [Upload], seconds: u64) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { broker.Lost, std.sys.IoError }
+{
+    let connection = broker.Connection.open(path, seconds)?
+    defer connection.close()
+    if connection.send_text("${asked.encode()}\n")? {
+        for upload in uploads {
+            let file = std.sys.Fs.open(upload.path, .ReadNonBlockNoFollow)?
+            defer std.sys.Fs.close_quiet(move file)
+            if !connection.send_file(file, upload.size)? { break }
+        }
+    }
+    connection.answer(1_048_576)?
+}

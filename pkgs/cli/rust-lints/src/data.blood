@@ -1,0 +1,56 @@
+namespace lints
+
+const WRAPPER: str = "rust-lints-rustc-wrapper"
+
+fn read(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.read_text(path) catch {
+        std.sys.IoError { kind, .. } => fail stopped("cannot read $path: ${kind.message()}"),
+        std.Malformed => fail stopped("cannot read $path: it isn't UTF-8"),
+    }
+}
+
+/// Whether a path leads to a file. One in a symlink loop or below a file doesn't.
+fn is_file(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.stat(path)) is .Ok(found) && found.kind == .File
+}
+
+/// The Dylint library, whose name carries the toolchain it was built with.
+fn library(data: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let dir = "$data/lib"
+    for entry in std.sys.Fs.list(dir) catch { e => fail stopped("cannot read $dir: ${e.kind.message()}") } {
+        if entry.name.ends_with(".so") && entry.name != ".so" { return "$dir/${entry.name}" }
+    }
+    fail stopped("no Dylint library in $dir")
+}
+
+fn dylint_lints(data: str) -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {
+    std.text.split_whitespace(read("$data/dylint-lints.txt")?)
+}
+
+pub struct Group { pub name: str, pub lints: Vec<str> }
+
+/// Clippy's lint groups, without the `clippy::` of their lints.
+fn clippy_groups(data: str) -> Vec<Group> needs { std.sys.Fs } fails { kit.Failed } {
+    let path = "$data/clippy-groups.json"
+    let groups: Vec<Group> = []
+    if !is_file(path) { return groups }
+    let text = read(path)?
+    let listed = std.json.decode<std.OrderedMap<str, Vec<str>>>(text) catch { e => fail stopped("$path: $e") }
+    for (name, lints) in listed.entries() { groups.push(Group { name: "clippy::$name", lints: lints.clone() }) }
+    groups
+}
+
+/// A pass's environment, with its own folder of Clippy settings. Our wrapper hands the compilers
+/// that aren't a lint driver to the project's own RUSTC_WRAPPER.
+fn pass_environment(data: str, config_dir: Option<str>) -> Vec<str> needs { std.sys.Env } {
+    let variables: std.OrderedMap<str, str> = std.OrderedMap.new()
+    for (name, value) in std.sys.Env.vars() { variables.insert(name.clone(), value.clone()) }
+    let wrapper = variables.get_cloned("RUSTC_WRAPPER") ?? ""
+    if !wrapper.is_empty() && !wrapper.ends_with("/$WRAPPER") { variables.insert("RUST_LINTS_RUSTC_WRAPPER", wrapper) }
+    variables.insert("RUSTC_WRAPPER", "$data/$WRAPPER")
+    let _ = variables.remove("RUSTUP_TOOLCHAIN")
+    if config_dir is .Some(directory) { variables.insert("CLIPPY_CONF_DIR", directory.clone()) }
+    let environment: Vec<str> = []
+    for (name, value) in variables.entries() { environment.push("$name=$value") }
+    environment
+}

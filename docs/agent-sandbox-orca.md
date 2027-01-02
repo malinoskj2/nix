@@ -134,11 +134,34 @@ caches (Cargo's `registry/cache` and `git/db`, npm's `_cacache` and pnpm's
 metadata without `dlx`), and empties the sandboxes' `/tmp` root. Each download
 cache then loses entries older than 30 days and, past 10 GiB, its oldest
 entries; a Cargo Git database goes whole. Listed Steam worktrees keep their own
-caches, and pnpm store, in their private homes. It refuses while a sandbox is running, apart from the shared Codex
-server, which it stops. The `agent-sandbox-clean` user timer runs it hourly
-once a week has passed since the last clean, so it lands at the first idle
-hour. `agent-sandbox-kill --clean` stops every sandbox and cleans straight
-away.
+caches, and pnpm store, in their private homes. It refuses while a sandbox is running or
+starting, apart from the shared Codex server, which it stops. A sandbox launched during a
+clean waits for it to finish. The `agent-sandbox-clean` user timer runs
+`agent-sandbox-clean --if-older-than 7` hourly, so it lands at the first idle hour once a
+week has passed since the last clean. By hand, `agent-sandbox-clean --dry-run` lists what
+would go and `agent-sandbox-clean --now` deletes it.
+
+`agent-sandbox-kill` stops and removes every sandbox, including the stacks they started:
+
+| Command | What happens to the shared home |
+| --- | --- |
+| `agent-sandbox-kill --all` | It stays as it is |
+| `agent-sandbox-kill --clean` | It is cleaned straight away, as above |
+| `agent-sandbox-kill --purge --yes` | It is deleted, with every login, Steam save, SSH key and Steam workspace |
+
+Add `--dry-run` to any of them to see what would be stopped and deleted. Without an
+option, `agent-sandbox-kill` and `agent-sandbox-clean` change nothing and exit 2.
+
+If sandboxes stop starting after a change to the launcher, go back to the earlier Bash one
+with a file on the host. It applies to the next launch, without a rebuild:
+
+```sh
+touch ~/.config/agent-sandbox/use-old-launcher
+```
+
+Each launch then says that it uses `agent-sandbox-old`. Remove the file to return to the
+current launcher. Running sandboxes keep the launcher they started with. The old one doesn't
+hold off `agent-sandbox-clean` while it starts.
 
 Orca's pane, worktree, terminal, launch-token, and hook
 environment travels with the agent process. Further arguments go to the
@@ -166,8 +189,10 @@ since clients that ignore the proxy variables can't reach the LAN address. For t
 entrypoint forwards each host port to its sandbox port on the container's
 loopback with `socat`. These links work only
 while the preview server and its container are running. After rebuilding the
-config, start a new sandbox to pick up the mappings. When
-`bot-sandbox-refresh` restarts a bot's sandbox, it sends the bot an Orca note
+config, start a new sandbox to pick up the mappings.
+`bot-sandbox-refresh --dry-run` shows which bots' sandboxes run an older image
+and what a restart would cost each, and `--yes` restarts the idle ones. When it
+restarts a bot's sandbox, it sends the bot an Orca note
 (`--type note`, which asks for no reply) saying its running servers and `/tmp`
 are gone, but only when the restart cost it something: a server on a preview
 port, any process under the agent other than the sandbox's own services and MCP
@@ -481,7 +506,7 @@ shows: status and diff polling, commits, worktree creation and removal, pull,
 clone, fetch and push. Sandboxes can write those repositories' `.git/config`,
 `.git/info/attributes`, worktree config and `.gitattributes`, and plain Git
 runs programs they name. Orca's `git`, `gh` and `glab` calls therefore go
-through a wrapper (`pkgs/vendor/orca-ade/host-git.sh`, selected by
+through a wrapper (`pkgs/cli/orca-host-git`, selected by
 `ORCA_HOST_GIT_PATH`). `gh` and `glab` find it as `git` on their PATH, so the
 Git they run is covered too.
 
@@ -742,8 +767,11 @@ mapping in the checkout. Closeout skips unreadable entries for processes
 whose effective and filesystem UIDs differ from the caller's UID. It
 reports how many of those processes it skipped. For the caller's UID,
 permission errors block closeout unless the process clearly started before
-the checkout's `.git` file was created. Closeout lists the same-UID processes
-it skipped. `--allow-uninspectable` also skips unreadable entries for newer
+the checkout's `.git` file was created, is an isolated passt or pasta network
+helper, or is one of the three processes a login starts: the caller's systemd
+user manager, its `(sd-pam)` helper and the `ssh-agent` of `ssh-agent.service`.
+Those three must match by name, cgroup, parent process and command line.
+Closeout lists the same-UID processes it skipped. `--allow-uninspectable` also skips unreadable entries for newer
 processes even if they still hold files in the checkout. Never use this override
 for managed closeout. Unreadable same-user `zword-mcp` processes always block,
 including older servers and those in nested PID namespaces. Their parent
@@ -1023,6 +1051,10 @@ Each container's `agent-sandbox.launcher` label names its launcher process, and
 every launch first removes containers whose launcher has exited: a Codex left
 running would keep its conversation locked, and the chat's next turn would fail
 with "Another Codex window, terminal or chat has this conversation open".
+Steam networks carry the same label, and a launch also removes, in the
+background, the unused ones whose launcher has exited. For a network older than
+the label it goes by the PIDs in the network's name and in the sandbox's
+`launcher.pid`, and leaves a name without a PID alone.
 Container badges remain a terminal integration; Chat does not receive terminal
 escape sequences.
 

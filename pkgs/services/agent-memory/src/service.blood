@@ -1,0 +1,192 @@
+namespace memory
+
+const LIST_LASTS: u64 = 3_000
+const WARM_LASTS: u64 = 30_000
+const QUIET: u64 = 600_000
+const SECOND_NS: i64 = 1_000_000_000
+
+pub struct Settings {
+    pub closing: bool
+    pub automation: str
+    pub folder: str
+    pub full: u64
+    pub limits: Limits
+}
+
+/// Why the service woke, counted since it started.
+@derive(Copy, std.Json)
+pub struct Wakes { pub pressure: u64 = 0, pub timer: u64 = 0, pub asked: u64 = 0 }
+
+/// The service between two wakes. Times are milliseconds of the monotonic clock.
+pub struct Service {
+    settings: Settings
+    governor: Governor
+    kept: Kept
+    roster: Roster = Roster {}
+    jobs: Vec<Job> = []
+    listed_at: Option<u64> = .None
+    look_at: Option<u64> = .None
+    closing: Option<Closing> = .None
+    stuck: Vec<Job> = []
+    complained_at: Option<u64> = .None
+    news: bool = false
+    wakes: Wakes = Wakes {}
+    began: u64
+}
+
+fn Service.new(move settings: Settings, now: u64) -> Service needs { std.sys.Fs } {
+    let kept = read_kept(settings.folder)
+    let governor = Governor.new(settings.limits, settings.full, kept.allowed)
+    // A watch-only service can't rescue the PC from a job that grows, so it lets fewer start.
+    if !settings.closing { governor.start_above = settings.limits.roomy }
+    Service { governor, settings, kept, look_at: .Some(now), began: now }
+}
+
+/// Does what is due: moves a closing along and looks at memory.
+fn Service.turn(mut s: Service, now: u64, pressed: bool)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    s.continue_closing(now)
+    let due = s.look_at is .Some(at) && at <= now
+    if pressed || due { s.look(now, pressed) }
+}
+
+/// How long the service may sleep, or `.None` until something wakes it.
+fn Service.rest(s: Service, now: u64) -> Option<u64> {
+    let look = s.look_at.map { move at => at - std.num.min(at, now) }
+    if s.closing.is_none() { return look }
+    .Some(std.num.min(look ?? LOOK_CLOSING, LOOK_CLOSING))
+}
+
+fn Service.look(mut s: Service, now: u64, pressed: bool)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    if s.governor.just_looked(now) {
+        let due = s.look_at is .Some(at) && at <= now
+        if pressed || due { s.look_at = .Some(now + LOOK_TIGHT) }
+        return
+    }
+    s.measure_phantoms()
+    match try read_memory(now) {
+        .Ok(seen) => {
+            let was = s.governor.level
+            match s.governor.look(move seen, pressed) {
+                .Rest => if s.governor.level != .Fine && was == .Fine { s.list(now, WARM_LASTS) },
+                .Raised => s.raised(),
+                .Close(short) => if s.closing.is_none() { s.close_one(short, now) },
+            }
+        },
+        .Err(failure) => std.sys.Stdio.eprintln("$TOOL: ${failure.message}"),
+    }
+    s.plan_look(now)
+}
+
+fn Service.plan_look(mut s: Service, now: u64) { s.look_at = s.governor.next_look().map { move wait => now + wait } }
+
+/// Lists the jobs again unless the last list is younger than `lasts`.
+fn Service.list(mut s: Service, now: u64, lasts: u64) needs { std.sys.Fs } {
+    if s.listed_at is .Some(at) && now - at < lasts { return }
+    let jobs = s.roster.list(s.settings.limits.heavy)
+    s.stuck.retain { old => jobs.any { j => j.same(old) } }
+    for j in mut jobs {
+        if j.spared.is_empty() && s.stuck.any({ old => old.same(j) }) { j.spared = "it could not be closed" }
+    }
+    s.jobs = jobs
+    s.listed_at = .Some(now)
+}
+
+priv fn Service.close_one(mut s: Service, short: Shortage, now: u64)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    s.list(now, 0)
+    let .Some(job) = s.governor.pick(s.jobs, short.place.name, now) else {
+        if s.complained_at is .Some(at) && now - at < QUIET { return }
+        s.complained_at = .Some(now)
+        s.record("nothing-to-close", "${short.words()}, and no job there may be closed", .Some(short.clone()), .None)
+        return
+    }
+    if s.settings.closing {
+        std.sys.Stdio.eprintln("closing ${job.title()}: ${short.words()}")
+        let c = Closing { job, short: short.clone(), since: now }
+        c.step(now)
+        s.closing = .Some(c)
+        return
+    }
+    s.kept.lowered = true
+    s.governor.phantoms.push(job.clone())
+    let message = "would close ${job.title()}: ${short.words()}; ${s.governor.allowance()}"
+    s.record("would-close", message, .Some(short.clone()), .Some(job))
+}
+
+priv fn Service.continue_closing(mut s: Service, now: u64)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    let .Some(c) = s.closing.clone() else { return }
+    let progress = c.step(now)
+    if progress is .Waiting {
+        s.closing = .Some(c)
+        return
+    }
+    s.closing = .None
+    s.listed_at = .None
+    s.kept.lowered = true
+    s.governor.settle(now)
+    if progress is .Stuck {
+        s.stuck.push(c.job.clone())
+        s.record("not-closed", "could not close ${c.job.title()}: ${c.short.words()}", .Some(c.short.clone()), .Some(c.job.clone()))
+        return
+    }
+    let how = if c.forced { " by force" } else { "" }
+    let message = "closed ${c.job.title()}$how: ${c.short.words()}; ${s.governor.allowance()}"
+    s.record("closed", message, .Some(c.short.clone()), .Some(c.job.clone()))
+}
+
+priv fn Service.raised(mut s: Service) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let again = s.kept.lowered
+    s.kept.lowered = false
+    let message = "memory has been free for ${ROOM_FOR / 60_000} minutes; ${s.governor.allowance()}"
+    s.record(if again { "room" } else { "more-room" }, message, .None, .None)
+}
+
+/// Measures the jobs a watch-only service counts as closed again, and forgets those that ended.
+priv fn Service.measure_phantoms(mut s: Service) needs { std.sys.Fs } {
+    let still: Vec<Job> = []
+    for p in s.governor.phantoms {
+        let tasks = members(p)
+        if tasks.is_empty() { continue }
+        still.push(Job { memory: usage_of(tasks).memory + p.builds, ..p.clone() })
+    }
+    s.governor.phantoms = still
+}
+
+/// Writes an event down, and marks it for Orca if it is news. A watch-only service wakes nobody.
+fn Service.record(mut s: Service, kind: str, message: str, move short: Option<Shortage>, move job: Option<Job>)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio }
+{
+    std.sys.Stdio.eprintln(message)
+    let event = Event {
+        id: s.kept.next
+        at: std.time.format_rfc3339(std.time.Timestamp { ns: std.sys.Clock.wall().ns / SECOND_NS * SECOND_NS })
+        kind: kind.clone()
+        message: message.clone()
+        allowed: s.governor.allowed
+        job
+    }
+    if short is .Some(at) {
+        event.place = at.place.name.clone()
+        event.free = at.place.free
+        event.stalled_percent = at.stalled
+    }
+    append_event(s.settings.folder, event)
+    s.kept.next = event.id + 1
+    if s.settings.closing && !s.settings.automation.is_empty() {
+        if is_news(event) { s.kept.untold.push(Untold { id: event.id }) }
+        s.news = !s.kept.untold.is_empty()
+    }
+    s.save()
+}
+
+fn Service.save(mut s: Service) needs { std.sys.Fs, std.sys.Stdio } {
+    s.kept.allowed = s.governor.allowed
+    s.kept.save(s.settings.folder)
+}

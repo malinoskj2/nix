@@ -1,0 +1,67 @@
+namespace timings
+
+const TOOL: str = "agent-timings"
+const WEEK_MS: i64 = 604_800_000
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Report tool, job and worker latency from Codex, Claude, agent-job or compact worker-show JSONL.\n\nPrints one JSON summary in milliseconds, or one line per interval with --events. IDs and project names are hashed. Lines above 2 MiB are skipped, and a run accepts up to 250,000 intervals.",
+    after_help: "Examples:\n  agent-timings --week 2026-12-20 ~/.codex/sessions/2026/12/2*/*.jsonl\n  agent-timings --first-tool DISPATCH >.tmp/first-tool.json\n  orca-ide orchestration worker-show --dispatch DISPATCH --full --json | jq -c . |\n    agent-timings .tmp/first-tool.json -",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "FILE", help: "JSONL files to read, or - for standard input")
+    files: Vec<str>
+    @cli.Command(help: "Print each interval as a JSON line instead of the summary")
+    events: bool
+    @cli.Command(value_name: "YYYY-MM-DD", help: "Keep only the seven UTC days from this date")
+    week: Option<str>
+    @cli.Command(value_name: "DISPATCH", help: "Print a marker for a worker's first tool call instead of reading files")
+    first_tool: Option<str>
+    @cli.Command(help: "Report failures as JSON too; results always are")
+    json: bool
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    kit.run<Args>(TOOL) { args => try report(args) }
+}
+
+fn report(args: Args) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    if args.first_tool is .Some(dispatch) {
+        if !args.files.is_empty() || args.events || args.week.is_some() {
+            fail kit.usage("--first-tool takes no files or other options")
+        }
+        if !is_token(dispatch) { fail kit.usage("--first-tool needs a dispatch ID of at most 512 characters") }
+        let marker = FirstTool { event: "worker_first_tool", worker: key(["orca", "worker", dispatch.clone()]), at: std.time.wall_ns() / 1_000_000 }
+        kit.print("${std.json.encode(marker)}\n")?
+        return
+    }
+    if args.files.is_empty() { fail kit.usage("name at least one file, or - for standard input; run '$TOOL --help'") }
+    let window = Window {}
+    if args.week is .Some(day) {
+        let .Some(since) = day_start(day) else { fail kit.usage("--week needs a UTC date as YYYY-MM-DD, not '$day'") }
+        window = Window { since, until: .Some(since + WEEK_MS) }
+    }
+    let log = Intervals {}
+    for file in args.files { ingest(mut log, file)? }
+    log.find_windows()
+    let rows = log.within(window)
+    if args.events { print_events(rows)? } else { kit.print("${log.summary(rows)}\n")? }
+}
+
+@derive(std.Json)
+priv struct FirstTool { event: str, worker: str, at: i64 }
+
+@derive(Copy)
+pub struct Window { pub since: i64 = 0, pub until: Option<i64> = .None }
+
+priv fn print_events(rows: Vec<Row>) needs { std.sys.Stdio } fails { kit.Failed } {
+    let text: str = ""
+    for row in rows {
+        text.push("${row.as_json()}\n")
+        if text.len() > 65536 {
+            kit.print(text)?
+            text = ""
+        }
+    }
+    kit.print(text)?
+}

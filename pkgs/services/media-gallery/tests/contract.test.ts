@@ -48,9 +48,9 @@ void test('help and error usage follow terminal width with stable CLI diagnostic
     await run(f, ['add'], '', { code: 2, stderr: String(expected['error']) });
   }
   f.env['COLUMNS'] = '80';
-  const rootUsage = 'usage: media-gallery [-h] [--dir DIR]\n                     {init,batch,inline,add,mark,edit,remove,section,list,serve,url,stop,hub,review-submit,review-result,review-access,_run,review-ticket,review-notify,link,feedback-result,feedback-notify,audit,_orca} ...\n';
+  const rootUsage = 'usage: media-gallery [-h] [--dir DIR]\n                     {init,batch,inline,add,mark,edit,remove,section,list,serve,url,stop,hub,review-submit,review-result,review-access,review-ticket,review-notify,link,feedback-result,feedback-notify,audit} ...\n';
   await run(f, ['not-a-command'], '', { code: 2,
-    stderr: `${rootUsage}media-gallery: error: argument command: invalid choice: 'not-a-command' (choose from 'init', 'batch', 'inline', 'add', 'mark', 'edit', 'remove', 'section', 'list', 'serve', 'url', 'stop', 'hub', 'review-submit', 'review-result', 'review-access', '_run', 'review-ticket', 'review-notify', 'link', 'feedback-result', 'feedback-notify', 'audit', '_orca')\n` });
+    stderr: `${rootUsage}media-gallery: error: argument command: invalid choice: 'not-a-command' (choose from 'init', 'batch', 'inline', 'add', 'mark', 'edit', 'remove', 'section', 'list', 'serve', 'url', 'stop', 'hub', 'review-submit', 'review-result', 'review-access', 'review-ticket', 'review-notify', 'link', 'feedback-result', 'feedback-notify', 'audit')\n` });
   await run(f, ['list', '--bad'], '', { code: 2, stderr: `${rootUsage}media-gallery: error: unrecognized arguments: --bad\n` });
   await run(f, ['list', '--', '--foo'], '', { code: 2, stderr: `${rootUsage}media-gallery: error: unrecognized arguments: -- --foo\n` });
   await run(f, ['mark', '--done'], '', { code: 2, stderr: `${rootUsage}media-gallery: error: mark needs item ids or --all\n` });
@@ -217,7 +217,7 @@ void test('raw HTTP keeps the legacy connection envelope over a reused socket', 
   ]);
   const [defaultClose] = await rawResponses(base, ['GET /favicon.ico HTTP/1.0\r\n\r\n']);
   for (const reply of [first, second, defaultClose]) {
-    assert.match(reply ?? '', /^HTTP\/1\.1 200 OK\r\nServer: media-gallery Python\/3\.13\.17\r\nDate: .* GMT\r\nContent-Type: image\/x-icon\r\nContent-Length: 0\r\n\r\n$/u);
+    assert.match(reply ?? '', /^HTTP\/1\.1 200 OK\r\nServer: media-gallery\r\nDate: .* GMT\r\nContent-Type: image\/x-icon\r\nContent-Length: 0\r\n\r\n$/u);
   }
   for (const method of ['POST', 'GALLERY-UNKNOWN']) {
     const [reply] = await rawResponses(base, [`${method} / HTTP/1.1\r\nHost: localhost\r\n\r\n`]);

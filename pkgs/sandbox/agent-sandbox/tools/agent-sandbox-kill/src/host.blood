@@ -1,0 +1,71 @@
+namespace stop
+
+/// Command lines of the host processes a launcher or sandbox-runner that died hard leaves. The
+/// UNIX-CONNECT ones predate the agent-sandbox-ingress name.
+fn patterns(places: sandbox.Places) -> Vec<str> {
+    let runner = "${places.data}/runner/"
+    let ingress = "${places.runtime}/agent-sandbox-ingress/"
+    [
+        "--state-dir $runner",
+        "^agent-sandbox-ingress $runner",
+        "^agent-sandbox-ingress $ingress",
+        "UNIX-CONNECT:$runner",
+        "UNIX-CONNECT:$ingress",
+        "--socket ${places.runtime}/agent-sandbox-dev-bin/",
+        "--data ${places.runtime}/agent-sandbox-orca-relay/",
+    ]
+}
+
+fn helpers(places: sandbox.Places) -> Vec<str> needs { std.sys.Process } fails { kit.Failed } {
+    let found: Vec<str> = []
+    for pattern in patterns(places) {
+        let output = kit.outcome(["pgrep", "-af", "--", pattern.clone()], 30)?
+        for line in output.stdout.lines() { if !found.contains(line) { found.push(line.clone()) } }
+    }
+    found
+}
+
+fn end_helpers(places: sandbox.Places) needs { std.sys.Process } fails { kit.Failed } {
+    for pattern in patterns(places) {
+        let output = kit.outcome(["pkill", "-f", "--", pattern.clone()], 30)?
+        if sandbox.status(output.status) > 1 { fail kit.failed("pkill failed: ${output.stderr.trim()}") }
+    }
+}
+
+/// Sockets, logs and runner state of sandboxes that no longer exist.
+fn session_files(places: sandbox.Places) -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {
+    let runtime = places.runtime
+    let found: Vec<str> = []
+    for folder in [
+        "${places.data}/runner", "$runtime/agent-sandbox-ingress", "$runtime/agent-sandbox-display",
+        "$runtime/agent-sandbox-dev-bin", "$runtime/agent-sandbox-dev-bin-logs",
+    ] { if std.sys.Fs.exists(folder) ?? false { found.push(folder.clone()) } }
+    let sessions = [
+        ("$runtime/agent-sandbox-runner", ""),
+        ("$runtime/agent-sandbox-orca", "session."),
+        ("$runtime/agent-sandbox-orca-relay", "relay."),
+    ]
+    for (folder, prefix) in sessions {
+        if !(std.sys.Fs.exists(folder) ?? false) { continue }
+        for entry in entries(folder)? {
+            if entry.starts_with("$folder/$prefix") { found.push(entry.clone()) }
+        }
+    }
+    found
+}
+
+fn delete_session_files(places: sandbox.Places) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let found = session_files(places)?
+    match sandbox.remove([sandbox.path(folder) for folder in found]) {
+        .Gone => (),
+        .RootOwned => std.sys.Stdio.eprintln("$TOOL: root-owned leftovers remain in ${places.runtime} or ${places.data}/runner"),
+        .Failed(why) => fail kit.failed("the sandboxes are gone, but not all their session files: $why"),
+    }
+}
+
+fn entries(folder: str) -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {
+    let listed = std.sys.Fs.list(folder) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $folder: ${kind.message()}"),
+    }
+    ["$folder/${entry.name}" for entry in listed]
+}

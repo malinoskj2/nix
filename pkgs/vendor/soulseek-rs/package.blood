@@ -1,0 +1,6 @@
+Package {
+    name: "soulseek-rs"
+    entry: "soulseek.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    ffi: .Some { value: Ffi { symbols: [] } }
+}

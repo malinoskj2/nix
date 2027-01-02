@@ -1,0 +1,82 @@
+namespace launcher
+
+const INTERRUPTED: str = "interrupted"
+const LOOK_MS: i64 = 100
+
+/// The programs and locks a launch holds while it lives.
+struct Live {
+    signals: std.sys.SignalWatcher
+    locks: Vec<std.sys.Fs.Lock>
+    runner: Vec<std.sys.IoChild>
+    dev_bin: Vec<std.sys.IoChild>
+    relay: Vec<std.sys.IoChild>
+    forwarders: Vec<std.sys.IoChild>
+    sweep: Vec<std.sys.IoChild>
+}
+
+fn Live.open() -> Live needs { std.sys.Fs, std.sys.Signals } fails { kit.Failed } {
+    Live { signals: sandbox.watch_signals()?, locks: [], runner: [], dev_bin: [], relay: [], forwarders: [], sweep: [] }
+}
+
+/// Stops the launch if a signal asked for that.
+fn Live.look(live: Live) needs { std.sys.Signals } fails { kit.Failed } {
+    if (std.sys.Signals.try_recv(live.signals) ?? .None) is .Some(signal) {
+        fail kit.Failed { kind: INTERRUPTED, message: "interrupted", code: sandbox.signal_status(signal) }
+    }
+}
+
+fn Live.sleep(live: Live, ms: i64) needs { std.sys.Clock, std.sys.Signals } fails { kit.Failed } {
+    std.sys.Clock.sleep(std.time.Duration { ns: ms * 1_000_000 })
+    live.look()?
+}
+
+/// Keeps agent-sandbox-clean from deleting what this launch uses, and waits for one that runs.
+fn Live.hold_off_cleaning(mut live: Live, places: sandbox.Places)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    make_dir(places.runtime)?
+    let told = false
+    loop {
+        if sandbox.try_launches(places, .Shared)? is .Some(lock) {
+            live.locks.push(move lock)
+            return
+        }
+        if !told {
+            warn("waiting for agent-sandbox-clean to finish")
+            told = true
+        }
+        live.sleep(LOOK_MS)?
+    }
+}
+
+/// Takes the lock on the file `path`, which the host's shell tools also take with flock. Closing
+/// the file gives it back.
+fn Live.lock_file(live: Live, path: str, how: std.sys.OpenHow) -> std.os.Fd from {}
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let file = std.sys.Fs.open(path, how) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot open $path: ${kind.message()}"),
+    }
+    match try live.take_lock(file, path) {
+        .Ok(_) => move file,
+        .Err(stopped) => {
+            std.sys.Fs.close(move file) ?? ()
+            fail stopped
+        },
+    }
+}
+
+priv fn Live.take_lock(live: Live, file: std.os.Fd, path: str)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Signals }
+    fails { kit.Failed }
+{
+    loop {
+        match try std.sys.Fs.lock(file, .ExclusiveNonBlocking) {
+            .Ok(_) => return,
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => live.sleep(LOOK_MS)?,
+            .Err(std.sys.IoError { kind, .. }) => fail kit.failed("cannot lock $path: ${kind.message()}"),
+        }
+    }
+}

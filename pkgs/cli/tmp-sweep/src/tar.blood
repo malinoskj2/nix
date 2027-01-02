@@ -1,0 +1,185 @@
+namespace tmpsweep
+
+const BLOCK: u64 = 512
+
+@derive(Copy, Eq, Show)
+pub enum MemberKind { File, Link, Dir, Other }
+
+fn MemberKind.word(kind: MemberKind) -> str {
+    match kind {
+        .File => "file",
+        .Link => "link",
+        .Dir => "dir",
+        .Other => "other",
+    }
+}
+
+/// One archive member. `sha256` and `link` are `-` where they don't apply.
+@derive(Eq, Show)
+pub struct Member { name: str, kind: MemberKind, size: u64 = 0, sha256: str = "-", link: str = "-" }
+
+/// Reads every member of the archive back through zstd.
+fn read_archive(archive: str) -> Vec<Member> needs { std.sys.Process } fails { Refused } {
+    let options = std.sys.SpawnOptions.piped()
+    options.stdin = .Null
+    options.stderr = .Inherit
+    let child = std.sys.spawn_io(std.sys.argv_command(["zstd", "-dcq", "--", archive.clone()]), options) catch {
+        e => fail Refused { reason: "cannot run zstd: ${e.kind.message()}" },
+    }
+    let reader = TarReader {}
+    if (try pump(mut child, mut reader)) is .Err(failure) {
+        child.abort()
+        fail Refused { reason: failure.reason.clone() }
+    }
+    let exit = child.close_exit() catch { e => fail Refused { reason: "waiting for zstd: ${e.kind.message()}" } }
+    if exit != .Code(0) { fail Refused { reason: "zstd could not read the archive back" } }
+    reader.finish()?
+}
+
+priv fn pump(mut child: std.sys.IoChild, mut reader: TarReader) fails { Refused } {
+    let chunk = std.bytes.Bytes.with_capacity(CHUNK)
+    loop {
+        chunk.clear()
+        let count = child.read_stdout_some(mut chunk) catch { e => fail Refused { reason: "reading from zstd: ${e.kind.message()}" } }
+        if count == 0 { return }
+        reader.feed(chunk.view_of())?
+    }
+}
+
+@derive(Copy)
+priv enum Body { Content, LongName, LongLink, Skipped }
+
+/// Reads a GNU tar stream as it arrives, hashing the files without holding them.
+pub struct TarReader {
+    members: Vec<Member> = []
+    header: Vec<u8> = []
+    /// Bytes still to come of the current body, and of the padding after it.
+    left: u64 = 0
+    padding: u64 = 0
+    body: Body = .Skipped
+    digest: std.crypto.Sha256 = std.crypto.Sha256.new()
+    text: Vec<u8> = []
+    long_name: Option<str> = .None
+    long_link: Option<str> = .None
+    ended: bool = false
+}
+
+fn TarReader.feed(mut reader: TarReader, data: [u8]) fails { Refused } {
+    let at: u64 = 0
+    while at < data.len() && !reader.ended {
+        let rest = data.len() - at
+        if reader.left > 0 {
+            let count = std.num.min(reader.left, rest)
+            match reader.body {
+                .Content => reader.digest.update(data[at..at + count]),
+                .LongName | .LongLink => reader.text.push_bytes(data[at..at + count]),
+                .Skipped => (),
+            }
+            reader.left -= count
+            at += count
+            if reader.left == 0 { reader.end_body()? }
+        } else if reader.padding > 0 {
+            let count = std.num.min(reader.padding, rest)
+            reader.padding -= count
+            at += count
+        } else {
+            let count = std.num.min(BLOCK - reader.header.len(), rest)
+            reader.header.push_bytes(data[at..at + count])
+            at += count
+            if reader.header.len() == BLOCK {
+                reader.read_header()?
+                reader.header.clear()
+            }
+        }
+    }
+}
+
+fn TarReader.finish(reader: TarReader) -> Vec<Member> fails { Refused } {
+    if !reader.ended { fail Refused { reason: "the archive is cut short" } }
+    reader.members.clone()
+}
+
+priv fn TarReader.read_header(mut reader: TarReader) fails { Refused } {
+    let header = reader.header.clone()
+    let sum: u64 = 0
+    for i in 0..BLOCK { sum += if i >= 148 && i < 156 { 32 } else { header[i].to_u64() } }
+    if sum == 8 * 32 {
+        reader.ended = true
+        return
+    }
+    if sum != number(header[148..156])? { fail Refused { reason: "the archive has a damaged header" } }
+    if header[257..265] != std.bytes.of_str("ustar  \0") { fail Refused { reason: "the archive is not in GNU format" } }
+    let size = number(header[124..136])?
+    reader.left = size
+    reader.padding = (BLOCK - size % BLOCK) % BLOCK
+    let flag = header[156]
+    if flag == 'L' || flag == 'K' {
+        reader.body = if flag == 'L' { .LongName } else { .LongLink }
+        reader.text.clear()
+        return
+    }
+    let name = match reader.long_name.take() {
+        .Some(long) => long,
+        .None => text_of(header[0..100])?,
+    }
+    let link = match reader.long_link.take() {
+        .Some(long) => long,
+        .None => text_of(header[157..257])?,
+    }
+    if name.contains("\t") || name.contains("\n") || link.contains("\t") || link.contains("\n") {
+        fail Refused { reason: "unsupported member name $name" }
+    }
+    reader.body = .Skipped
+    let member = if flag == '0' || flag == 0 {
+        reader.body = .Content
+        reader.digest = std.crypto.Sha256.new()
+        Member { name, kind: .File, size }
+    } else if flag == '2' {
+        Member { name, kind: .Link, link }
+    } else if flag == '5' {
+        Member { name: if name.ends_with("/") { name[0..name.len() - 1].clone() } else { name }, kind: .Dir }
+    } else if flag == '1' || flag == '3' || flag == '4' || flag == '6' {
+        Member { name, kind: .Other }
+    } else {
+        fail Refused { reason: "unsupported member type $flag for $name" }
+    }
+    reader.members.push(member)
+    if size == 0 { reader.end_body()? }
+}
+
+priv fn TarReader.end_body(mut reader: TarReader) fails { Refused } {
+    match reader.body {
+        .Content => {
+            let last = reader.members.len() - 1
+            reader.members[last].sha256 = std.enc.hex_32(reader.digest.finish())
+        },
+        .LongName => reader.long_name = .Some(text_of(reader.text)?),
+        .LongLink => reader.long_link = .Some(text_of(reader.text)?),
+        .Skipped => (),
+    }
+}
+
+/// A NUL-terminated field.
+priv fn text_of(field: [u8]) -> str fails { Refused } {
+    let end: u64 = 0
+    while end < field.len() && field[end] != 0 { end += 1 }
+    std.bytes.to_str(field[0..end]) catch { _ => fail Refused { reason: "a member name is not UTF-8" } }
+}
+
+/// An octal field, or GNU's base-256 form for sizes octal can't hold.
+priv fn number(field: [u8]) -> u64 fails { Refused } {
+    let value: u64 = 0
+    if field[0] == 128 {
+        for i in 1..field.len() {
+            if value >= 1 << 55 { fail Refused { reason: "a size in the archive is too large" } }
+            value = value * 256 + field[i].to_u64()
+        }
+        return value
+    }
+    for byte in field {
+        if byte == 0 || byte == ' ' { continue }
+        if byte < '0' || byte > '7' { fail Refused { reason: "the archive has a damaged number" } }
+        value = value * 8 + (byte - '0').to_u64()
+    }
+    value
+}

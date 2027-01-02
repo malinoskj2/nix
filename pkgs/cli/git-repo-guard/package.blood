@@ -1,0 +1,7 @@
+Package {
+    name: "git-repo-guard"
+    entry: "guard.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    ffi: Ffi {}
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+}

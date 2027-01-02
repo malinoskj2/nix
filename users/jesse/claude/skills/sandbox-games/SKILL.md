@@ -70,7 +70,7 @@ Issue Unreal tool calls serially; the editor executes them on the game thread.
 Run one editor per sandbox. MCP stays on container loopback and is not published
 to the host. Host harnesses use their own loopback and need a local editor.
 
-Epic recommends 32G for one editor, nearly half the 64G limit all sandboxes share.
+Epic recommends 32G for one editor, over a third of the 88G limit all sandboxes share.
 Avoid simultaneous editors and heavy builds; a full source-engine build needs a separately sized
 environment. Preserve the installed engine and reusable shader cache when cleaning
 up a task, and report their size. See `docs/unreal-sandbox.md` in the Nix repo.

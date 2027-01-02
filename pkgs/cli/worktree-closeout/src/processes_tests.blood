@@ -1,0 +1,312 @@
+namespace closeout
+
+priv const CHECKOUT: str = "/w/checkout"
+
+/// A made-up process. An entry in `denied` can't be read by its own user, like `cwd` of a
+/// nondumpable process.
+priv struct Fake {
+    pid: u64
+    name: str = "private process"
+    parent: str = "1"
+    uids: str = "1000\t1000\t1000\t1000"
+    state: str = "S (sleeping)"
+    threads: str = "1"
+    namespaces: str = ""
+    confined: bool = false
+    started: u64 = 10
+    cwd: str = "/"
+    fds: Vec<(str, str)> = []
+    maps: str = ""
+    exe: str = ""
+    mountinfo: str = ""
+    cgroup: str = ""
+    cmdline: str = ""
+    denied: Vec<str> = ["cwd"]
+    kind: std.sys.IoKind = .Denied
+    /// How a second look at a process without a `cwd` goes.
+    race: str = ""
+}
+
+priv layer Made(move fakes: Vec<Fake>): Proc {
+    let looks: std.sync.Atomic<u64> = std.sync.Atomic.new(0u64)
+    fn inode(path: str) -> u64 fails { std.sys.IoError } {
+        let fake = find(fakes, path)?
+        let seen = looks.load(.Relaxed)
+        if fake.race == "exit" && seen > 1 { fail std.sys.io(.NotFound, path) }
+        if fake.race == "reuse" && seen > 0 { 2 } else { 1 }
+    }
+    fn list(path: str) -> Vec<str> fails { std.sys.IoError } {
+        if path == "/proc" {
+            let names: Vec<str> = ["self", "stat"]
+            for fake in fakes { names.push("${fake.pid}") }
+            return names
+        }
+        let fake = find(fakes, path)?
+        if fake.denied.contains("fd") { fail std.sys.io(fake.kind, path) }
+        [entry.0.clone() for entry in fake.fds]
+    }
+    fn read(path: str) -> str fails { std.sys.IoError } {
+        if path == "/proc/stat" { return "cpu 1\nbtime 1700000000\n" }
+        if path == "/proc/self/status" { return "Name:\tx\nUid:\t1000\t1000\t1000\t1000\n" }
+        let fake = find(fakes, path)?
+        let seen = looks.load(.Relaxed)
+        match base_name(path) {
+            "status" => {
+                if (fake.race == "unknown" && seen > 0) || (fake.race == "exit" && seen > 1) { fail std.sys.io(.NotFound, path) }
+                fake.status(seen)
+            },
+            "stat" => "${fake.pid} (private ) process) S ${std.text.join(["0" for _ in 0..18], " ")} ${fake.started * 100} 0\n",
+            "maps" => fake.maps.clone(),
+            "mountinfo" => fake.mountinfo.clone(),
+            "cgroup" => fake.cgroup.clone(),
+            "cmdline" => fake.cmdline.clone(),
+            _ => fail std.sys.io(.NotFound, path),
+        }
+    }
+    fn link(path: str) -> str fails { std.sys.IoError } {
+        let fake = find(fakes, path)?
+        let name = base_name(path)
+        if name == "cwd" && !fake.race.is_empty() {
+            let seen = looks.fetch_add(1, .Relaxed)
+            if seen > 0 && fake.race == "reference" { return CHECKOUT }
+            if seen > 0 && (fake.race == "clear" || fake.race == "reuse") { return "/" }
+            fail std.sys.io(.NotFound, path)
+        }
+        if fake.denied.contains(name) { fail std.sys.io(fake.kind, path) }
+        if name == "cwd" { return fake.cwd.clone() }
+        if name == "exe" { return if fake.exe.is_empty() { fail std.sys.io(.Denied, path) } else { fake.exe.clone() } }
+        for (descriptor, target) in fake.fds { if descriptor == name { return target.clone() } }
+        fail std.sys.io(.NotFound, path)
+    }
+    fn pause() {}
+}
+
+priv fn find(fakes: [Fake], path: str) -> Fake fails { std.sys.IoError } {
+    for fake in fakes { if path == "/proc/${fake.pid}" || path.starts_with("/proc/${fake.pid}/") { return fake.clone() } }
+    fail std.sys.io(.NotFound, path)
+}
+
+priv fn Fake.status(fake: Fake, seen: u64) -> str {
+    let state = if seen > 1 && (fake.race == "zombie" || fake.race == "threads") { "Z (zombie)" } else { fake.state.clone() }
+    let threads = if fake.race == "threads" { "2" } else { fake.threads.clone() }
+    let confined = if fake.confined { "NoNewPrivs:\t1\nSeccomp:\t2\n" } else { "" }
+    "Name:\t${fake.name}\nState:\t$state\nPPid:\t${fake.parent}\nUid:\t${fake.uids}\nNSpid:\t${fake.pid}${fake.namespaces}\nThreads:\t$threads\n$confined"
+}
+
+/// Scans `fakes` for a checkout made 100 s after boot.
+priv fn look_at(fakes: Vec<Fake>, allow: bool, created: u64) -> Findings fails { kit.Failed } {
+    let scan = Scan { checkout: CHECKOUT, original: "/w/work", created, tick_rate: 100, allow_uninspectable: allow }
+    provide { Made(move fakes.clone()) } { scan_processes(scan)? }
+}
+
+priv fn look(fakes: Vec<Fake>) -> Findings fails { kit.Failed } { look_at(fakes, false, 1700000100)? }
+
+priv fn reasons(findings: Findings) -> Vec<str> { [entry.reason.clone() ?? "other ${entry.pid}" for entry in findings.skipped] }
+
+test "other users' processes are counted even if the checkout predates boot" {
+    for uids in ["0\t0\t0\t0", "1000\t0\t0\t0"] {
+        let found = look_at([Fake { pid: 7, uids: uids.clone() }, Fake { pid: 8, uids: uids.clone() }], false, 1699999999)?
+        assert found.problems.is_empty()
+        assert reasons(found) == ["other 7", "other 8"]
+    }
+}
+
+test "an unreadable process older than the checkout is reported and allowed" {
+    let found = look([Fake { pid: 7 }, Fake { pid: 8, exe: "/bin/tool" }])?
+    assert found.problems.is_empty()
+    assert reasons(found) == ["7 (\"private process\", older than the worktree)", "8 (\"tool\", older than the worktree)"]
+}
+
+test "a newer unreadable process, an unknown age and any other error block" {
+    let newer = Fake { pid: 7, started: 120 }
+    for (fake, created) in [
+        (newer, 1700000100u64), (Fake { pid: 7 }, 1699999999), (Fake { pid: 7 }, 0), (Fake { pid: 7, started: 99 }, 1700000100),
+        (Fake { pid: 7, started: 120, namespaces: "\t1" }, 1700000100), (Fake { pid: 7, kind: .Other { code: 5 } }, 1700000100),
+    ] {
+        let found = look_at([fake.clone()], false, created)?
+        assert found.problems.len() == 1
+        assert found.problems[0].starts_with("cannot inspect PID 7 (private process): ")
+        assert found.skipped.is_empty()
+    }
+}
+
+test "an exit or a second readable look clears a process without a cwd" {
+    for race in ["exit", "zombie", "clear"] {
+        let found = look([Fake { pid: 7, race: race.clone() }])?
+        assert found.problems.is_empty()
+        assert found.skipped.is_empty()
+    }
+}
+
+test "a process that stays without a cwd, or becomes another, blocks" {
+    for race in ["live", "threads", "unknown", "reuse", "reference"] {
+        let found = look([Fake { pid: 7, race: race.clone() }])?
+        assert found.problems.len() == 1
+        let problem = found.problems[0]
+        assert problem.starts_with(if race == "reference" { "PID 7 (private process) holds cwd \"/w/checkout\"" } else { "cannot inspect PID 7 " })
+        assert race != "reuse" || problem.ends_with("PID changed during inspection")
+    }
+}
+
+test "a readable descriptor blocks whatever excuses the cwd" {
+    let fds: Vec<(str, str)> = [("3", "/dev/null"), ("9", "$CHECKOUT/notes.txt")]
+    for fake in [
+        Fake { pid: 7, fds: fds.clone() }, Fake { pid: 7, fds: fds.clone(), uids: "1000\t0\t0\t0" }, Fake { pid: 7, fds: fds.clone(), started: 120 },
+    ] {
+        let found = look_at([fake.clone()], fake.started == 120, 1700000100)?
+        assert found.problems == ["PID 7 (private process) holds fd 9 \"/w/checkout/notes.txt\""]
+    }
+}
+
+test "a cwd, a mapping and a deleted checkout are references" {
+    let open: Vec<str> = []
+    for (fake, held) in [
+        (Fake { pid: 7, denied: open.clone(), cwd: CHECKOUT }, "cwd \"/w/checkout\""),
+        (Fake { pid: 7, denied: open.clone(), cwd: "/w/work (deleted)" }, "cwd \"/w/work (deleted)\""),
+        (Fake { pid: 7, denied: open.clone(), maps: "7f00-7f01 r-xp 00000000 00:2e 12                         /w/checkout/a b\n" }, "mapping \"/w/checkout/a b\""),
+    ] { assert look([fake.clone()])?.problems == ["PID 7 (private process) holds $held"] }
+    for fake in [
+        Fake { pid: 7, denied: open.clone(), cwd: "/w/checkout-2" },
+        Fake { pid: 7, denied: open.clone(), maps: "7f00-7f01 r-xp 00000000 00:2e 12 /w\n7f02-7f03 rw-p 00000000 00:00 0 \n" },
+    ] {
+        let found = look([fake.clone()])?
+        assert found.problems.is_empty() && found.skipped.is_empty()
+    }
+}
+
+test "--allow-uninspectable lists what it skips" {
+    let found = look_at([Fake { pid: 7, started: 120 }, Fake { pid: 8, started: 120, kind: .Other { code: 5 } }], true, 1700000100)?
+    assert found.problems.is_empty()
+    assert reasons(found) == ["7 (\"private process\", --allow-uninspectable)", "8 (\"private process\", --allow-uninspectable)"]
+}
+
+test "an unreadable Zword server blocks at any age, even with --allow-uninspectable" {
+    for allow in [false, true] {
+        for started in [10u64, 120] {
+            let found = look_at([
+                Fake { pid: 7, name: "zword-mcp", started }, Fake { pid: 8, name: "zword-mcp", started, namespaces: "\t1" },
+            ], allow, 1700000100)?
+            assert found.skipped.is_empty()
+            assert found.problems.len() == 2
+            assert found.problems[0].starts_with("cannot inspect PID 7 (zword-mcp)") && found.problems[0].contains("local PID namespace")
+            assert found.problems[1].contains("nested PID namespace")
+        }
+    }
+}
+
+test "a sandbox helper may keep its cwd in the checkout but nothing else" {
+    let helper = Fake { pid: 7, name: "socat", exe: "/nix/store/x/bin/socat", cwd: CHECKOUT, denied: [] }
+    let found = look([helper.clone()])?
+    assert found.problems.is_empty()
+    assert reasons(found) == ["7 (\"socat\", sandbox helper with only its working directory in the checkout)"]
+    helper.fds = [("9", "$CHECKOUT/notes.txt")]
+    assert look([helper.clone()])?.problems == ["PID 7 (socat) holds fd 9 \"/w/checkout/notes.txt\""]
+    assert look([Fake { pid: 7, name: "socat", exe: "/bin/bash", cwd: CHECKOUT, denied: [] }])?.problems.len() == 1
+}
+
+priv fn passt(words: str) -> Fake {
+    Fake {
+        pid: 7, name: "passt.avx2", started: 120, confined: true, cmdline: "${words.replace(" ", "\0")}\0",
+        mountinfo: "2584 2387 0:171 / / ro,nosuid,nodev,noexec,relatime - tmpfs  ro,size=0k,nr_inodes=2,uid=1000,gid=100\n",
+    }
+}
+
+test "an isolated passt helper is excused unless it may hold checkout files" {
+    let denied_fd = passt("pasta --config-net -- sleep 2")
+    denied_fd.denied = ["fd"]
+    for fake in [
+        denied_fd, passt("pasta --config-net -- sleep 2"), passt("pasta --config-net --pcap /tmp/out.pcap -- sleep 2"),
+        passt("/bin/passt.avx2 -P /run/a.pid --log-file=/tmp/log"), passt("pasta -- --pcap $CHECKOUT/out"),
+    ] {
+        let found = look([fake.clone()])?
+        assert found.problems.is_empty()
+        assert reasons(found) == ["7 (\"passt.avx2\", isolated passt helper)"]
+    }
+    let host_mount = passt("pasta --config-net -- sleep 2")
+    host_mount.mountinfo = "25 1 0:20 / / rw,relatime - ext4 /dev/sda1 rw\n"
+    let unconfined = passt("pasta --config-net -- sleep 2")
+    unconfined.confined = false
+    for fake in [
+        host_mount, unconfined, passt("pasta --pcap out.pcap -- sleep 2"), passt("pasta --pcap $CHECKOUT/out.pcap -- sleep 2"),
+        passt("pasta --pcap=/tmp/../w -- sleep 2"), passt("pasta -fP/w/work/pid"), passt("pasta -s"), passt("node --config-net"),
+    ] { assert look([fake.clone()])?.problems.len() == 1 }
+    let holding = passt("pasta --config-net -- sleep 2")
+    holding.fds = [("9", "$CHECKOUT/notes.txt")]
+    assert look([holding])?.problems == ["PID 7 (passt.avx2) holds fd 9 \"/w/checkout/notes.txt\""]
+}
+
+priv const STORE: str = "/nix/store/00000000000000000000000000000000-"
+
+priv fn unit(uid: u64, name: str) -> str { "0::/user.slice/user-$uid.slice/user@$uid.service/$name\n" }
+
+/// The user manager, its PAM helper and ssh-agent, as PIDs 1, 2 and 3.
+priv fn login() -> Vec<Fake> {
+    [
+        Fake { pid: 1, name: "systemd", started: 120, parent: "1", cgroup: unit(1000, "init.scope"), cmdline: "${STORE}systemd/lib/systemd/systemd\0--user\0" },
+        Fake { pid: 2, name: "(sd-pam)", started: 120, parent: "1", cgroup: unit(1000, "init.scope"), cmdline: "(sd-pam)\0\0\0" },
+        Fake {
+            pid: 3, name: "ssh-agent", started: 120, parent: "1", cgroup: unit(1000, "app.slice/ssh-agent.service"),
+            cmdline: "${STORE}openssh/bin/ssh-agent\0-t\x0024h\0-a\0/run/user/1000/ssh-agent\0",
+        },
+    ]
+}
+
+test "the three processes a login starts are skipped and listed though they are newer" {
+    for extra in ["", "--deserialize=42\0", "--deserialize\x0042\0"] {
+        let fakes = login()
+        fakes[0].cmdline.push(extra)
+        let found = look(fakes)?
+        assert found.problems.is_empty()
+        assert reasons(found) == [
+            "1 (\"systemd\", systemd user manager)", "2 (\"(sd-pam)\", login helper of the systemd user manager)",
+            "3 (\"ssh-agent\", ssh-agent of the login session)",
+        ]
+    }
+}
+
+priv fn blocked(change: |mut Vec<Fake>|) -> Vec<str> fails { kit.Failed } {
+    let fakes = login()
+    change(mut fakes)
+    let found = look(fakes)?
+    [problem[0..problem.find(" (") ?? problem.len()].clone() for problem in found.problems]
+}
+
+test "a process that only resembles the user manager blocks, and so do its children" {
+    let all = ["cannot inspect PID 1", "cannot inspect PID 2", "cannot inspect PID 3"]
+    assert blocked() { mut f => f[0].cgroup = unit(1000, "app.slice/other.service") }? == all
+    assert blocked() { mut f => f[0].cgroup = unit(1001, "init.scope") }? == all
+    assert blocked() { mut f => f[0].parent = "4242" }? == all
+    assert blocked() { mut f => f[0].cmdline = "${STORE}systemd/lib/systemd/systemd\0--system\0" }? == all
+    assert blocked() { mut f => f[0].cmdline.push("$CHECKOUT\0") }? == all
+    assert blocked() { mut f => f[0].cmdline = "$CHECKOUT/systemd\0--user\0" }? == all
+    assert blocked() { mut f => f[0].name = "bash" }? == all
+    assert blocked() { mut f => f[0].name = "zword-mcp" }? == all
+}
+
+test "a process that only resembles the PAM helper blocks" {
+    let helper = ["cannot inspect PID 2"]
+    assert blocked() { mut f => f[1].cgroup = unit(1000, "app.slice/ssh-agent.service") }? == helper
+    assert blocked() { mut f => f[1].cgroup = unit(1001, "init.scope") }? == helper
+    assert blocked() { mut f => f[1].parent = "3" }? == helper
+    assert blocked() { mut f => f[1].cmdline = "(sd-pam)\0x\0" }? == helper
+    assert blocked() { mut f => f[1].name = "sd-pam" }? == helper
+}
+
+test "a process that only resembles the login's ssh-agent blocks" {
+    let agent = ["cannot inspect PID 3"]
+    for group in [
+        unit(1000, "app.slice/other.service"), unit(1000, "init.scope"), unit(1000, "app.slice/ssh-agent.service/child"),
+        "0::/user.slice/user-1000.slice/session-2.scope\n", unit(1001, "app.slice/ssh-agent.service"),
+    ] { assert blocked() { mut f => f[2].cgroup = group.clone() }? == agent }
+    for words in [
+        "$CHECKOUT/ssh-agent", "/usr/bin/node", "/bin/ssh-agent -a $CHECKOUT/agent.sock", "/bin/ssh-agent -a$CHECKOUT/agent.sock",
+        "/bin/ssh-agent -a agent.sock", "/bin/ssh-agent -a /run/../w/checkout", "/bin/ssh-agent -P $CHECKOUT/provider.so",
+        "/bin/ssh-agent $CHECKOUT/run.sh", "/bin/ssh-agent -D", "/bin/ssh-agent -t 24h -D",
+    ] { assert blocked() { mut f => f[2].cmdline = "${words.replace(" ", "\0")}\0" }? == agent }
+    assert blocked() { mut f => f[2].uids = "1000\t1000\t1000\t0" }? == agent
+    assert blocked() { mut f => f[2].name = "node" }? == agent
+    assert blocked() { mut f => f[2].name = "zword-mcp" }? == agent
+    assert blocked() { mut f => f[2].parent = "4242" }? == agent
+    assert blocked() { mut f => f[2].parent = "2" }? == agent
+    assert blocked() { mut f => f[2].fds = [("9", "$CHECKOUT/notes.txt")] }? == ["PID 3"]
+}

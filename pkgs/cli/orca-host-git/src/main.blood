@@ -1,0 +1,16 @@
+namespace hostgit
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } {
+    provide { Posix } {
+        try {
+            let line = read_command_line(std.os.args_bytes())?
+            let session = open_session(line, Environment.current())?
+            session.dispatch(line.args)?
+        } catch {
+            stop => {
+                stop.say()
+                stop.code
+            },
+        }
+    }
+}

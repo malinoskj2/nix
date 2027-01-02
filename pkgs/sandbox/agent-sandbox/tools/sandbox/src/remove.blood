@@ -1,0 +1,91 @@
+namespace sandbox
+
+const BATCH: u64 = 200
+
+@derive(Eq, Show)
+pub enum Removal {
+    Gone
+    /// Docker leaves root-owned mount points behind that only root can empty.
+    RootOwned
+    Failed(str)
+}
+
+/// Deletes `paths` without following links. Orca uploads read-only folders, which `rm` can't
+/// empty until they are writable, so those of this user are made so first. A failure doesn't stop
+/// the rest from going.
+pub fn remove(paths: [std.bytes.Bytes]) -> Removal needs { std.sys.Process } {
+    let root_owned = false
+    let failure: Option<str> = .None
+    let first: u64 = 0
+    while first < paths.len() {
+        let end = if paths.len() - first > BATCH { first + BATCH } else { paths.len() }
+        let batch = paths[first..end]
+        let _ = raw(["find"], batch, writable_folders())
+        let removed = raw(["rm", "-rf", "--"], batch, [])
+        if removed is .Some(why) {
+            let owned = raw_output(["find"], batch, ["-uid", "0", "-print", "-quit"])
+            if owned.is_empty() { failure = .Some(failure ?? why) } else { root_owned = true }
+        }
+        first = end
+    }
+    if failure is .Some(why) { return .Failed(why) }
+    if root_owned { .RootOwned } else { .Gone }
+}
+
+/// Lets this user add and delete entries in `folder`, if it is theirs.
+pub fn make_writable(folder: str) needs { std.sys.Process } {
+    let _ = raw(["chmod", "u+w", "--"], [path(folder)], [])
+}
+
+/// The same for every folder below it too.
+pub fn make_tree_writable(folder: str) needs { std.sys.Process } {
+    let _ = raw(["find"], [path(folder)], writable_folders())
+}
+
+priv fn writable_folders() -> Vec<str> {
+    [
+        "-type", "d", "(", "!", "-uid", "${uid()}", "-prune", "-o", "!", "-perm", "-u=w",
+        "-exec", "chmod", "u+w", "--", "{}", "+", ")",
+    ]
+}
+
+pub fn path(text: str) -> std.bytes.Bytes { std.text.into_bytes(text.clone()) }
+
+/// What `path` and a raw entry name make together.
+pub fn inside(folder: std.bytes.Bytes, name: [u8]) -> std.bytes.Bytes {
+    let joined = folder.clone()
+    joined.push_str("/")
+    joined.push_bytes(name)
+    joined
+}
+
+priv fn command(words: [str], paths: [std.bytes.Bytes], more: [str]) -> std.sys.RawCommand {
+    let argv: Vec<std.bytes.Bytes> = []
+    for word in words { argv.push(path(word)) }
+    for place in paths { argv.push(place.clone()) }
+    for word in more { argv.push(path(word)) }
+    std.sys.RawCommand.new(move argv)
+}
+
+priv fn run_one(words: [str], paths: [std.bytes.Bytes], more: [str]) -> std.sys.BytesOutput
+    needs { std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let outputs = std.sys.run_bytes_batch([command(words, paths, more)], 1)?
+    outputs[0].clone()
+}
+
+/// Why the command failed, if it did.
+priv fn raw(words: [str], paths: [std.bytes.Bytes], more: [str]) -> Option<str> needs { std.sys.Process } {
+    let output = run_one(words, paths, more) catch {
+        std.sys.IoError { kind, .. } => return .Some("cannot run ${words[0]}: ${kind.message()}"),
+    }
+    if output.status is .Code(0) { return .None }
+    let said = std.text.from_utf8_lossy(output.stderr.view_of()).trim()
+    .Some(if said.is_empty() { "${words[0]} failed" } else { said })
+}
+
+priv fn raw_output(words: [str], paths: [std.bytes.Bytes], more: [str]) -> str needs { std.sys.Process } {
+    let output = run_one(words, paths, more) catch { std.sys.IoError { .. } => return "" }
+    std.text.from_utf8_lossy(output.stdout.view_of())
+}

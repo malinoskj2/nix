@@ -1,0 +1,50 @@
+namespace models
+
+/// The program that owns the model stores: it copies, checks, places and deletes models.
+fn engine() -> str needs { std.sys.Env } fails { kit.Failed } {
+    let .Some(path) = broker.setting("LOCAL_MODELS_ENGINE") else {
+        fail kit.failed("LOCAL_MODELS_ENGINE is not set; run the installed $TOOL")
+    }
+    path
+}
+
+/// Options that every command takes.
+pub struct Where { pub root: Option<str>, pub catalog: Option<str>, pub retained: Option<str> }
+
+fn Where.root_path(options: Where) -> str needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let usual = "${std.sys.home_dir() ?? ""}/.local/share/models"
+    absolute(options.root ?? (broker.setting("MODEL_ROOT") ?? usual))?
+}
+
+fn absolute(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    if std.path.is_abs(path) { return std.path.normalize(path) }
+    let here = broker.here() catch { e => fail kit.failed("cannot read the current folder: ${e.kind.message()}") }
+    std.path.normalize(std.path.join(here, path))
+}
+
+fn Where.catalog_path(options: Where) -> str needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    if options.catalog is .Some(path) { return path.clone() }
+    "${options.root_path()?}/catalog.json"
+}
+
+fn Where.retained_path(options: Where) -> str needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    if options.retained is .Some(path) { return path.clone() }
+    "${options.root_path()?}/.state/retained.json"
+}
+
+fn Where.arguments(options: Where) -> Vec<str> {
+    let args: Vec<str> = []
+    if options.root is .Some(path) { args.push("--root=$path") }
+    if options.catalog is .Some(path) { args.push("--catalog=$path") }
+    if options.retained is .Some(path) { args.push("--retained=$path") }
+    args
+}
+
+/// Becomes the engine, whose output and exit code are then this command's.
+fn hand_over(options: Where, args: Vec<str>) needs { std.sys.Env, std.sys.ProcSys } fails { kit.Failed } {
+    let argv: Vec<str> = [engine()?]
+    argv.append_move(move options.arguments())
+    argv.append_cloned(args)
+    let failure = try std.sys.ProcSys.execve(argv[0], argv, std.sys.Env.vars().map({ pair => "${pair.0}=${pair.1}" }))
+    if failure is .Err(errno) { fail kit.failed("cannot run ${argv[0]}: ${errno.message()}") }
+}

@@ -1,0 +1,139 @@
+namespace gate
+
+const MAX_TEXT_BYTES: u64 = 16_777_216
+const LFS_ATTRIBUTE: str = "^[[:space:]]*[^#[:space:]].*[[:space:]]filter=lfs([[:space:]]|$$)"
+
+/// Git runs the repository's pre-push hook after this one even when this one refuses, and git-lfs's
+/// filter rewrites its hook there on every checkout, so a refused push would still upload LFS
+/// objects. git-lfs leaves a hook it doesn't recognise alone, so its hook is replaced with this one,
+/// which defers to the gate.
+const LFS_HOOK: str = r#"#!/bin/sh
+# Written by betterleaks-push-gate in place of the git-lfs hook, which git ran even after the gate
+# refused a push. The gate uploads Git LFS objects once its scan passes; git-lfs leaves this file
+# alone. Delete it and run `git lfs update` to restore the git-lfs hook.
+case $(git config --get hook.betterleaks-push-gate.event 2>/dev/null),$(git config --type=bool --get hook.betterleaks-push-gate.enabled 2>/dev/null) in
+  pre-push,false) ;;
+  pre-push,*) exit 0 ;;
+esac
+command -v git-lfs >/dev/null 2>&1 || exit 0
+exec git lfs pre-push "$@"
+"#
+
+fn disarm_lfs_hook() needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let hook = git_line(["rev-parse", "--git-path", "hooks/pre-push"])? ?? return
+    if !holds_lfs_hook(hook) { return }
+    replace_hook(hook) catch {
+        std.sys.IoError { kind, .. } => fail refusal(
+            "cannot replace the git-lfs pre-push hook $hook, which uploads LFS objects even when this scan refuses (${kind.message()}); delete it",
+        ),
+    }
+    say("replaced the git-lfs pre-push hook $hook; the gate uploads LFS objects after its scan")
+}
+
+priv fn holds_lfs_hook(hook: str) -> bool needs { std.sys.Fs } {
+    let found = std.sys.Fs.lstat(hook) ?? return false
+    if found.kind != .File { return false }
+    match try std.sys.Fs.read_regular_bounded(hook, MAX_TEXT_BYTES) {
+        .Ok(content) => only_runs_lfs(content.into_str_lossy()),
+        .Err(_) => false,
+    }
+}
+
+priv fn replace_hook(hook: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let file = std.sys.AtomicFile.create(hook, 0o755)?
+    if (try file.write_all(std.text.into_bytes(LFS_HOOK.clone()).view_of())) is .Err(problem) {
+        file.abort()
+        fail problem
+    }
+    file.commit()?
+}
+
+/// Whether a hook does nothing but run git-lfs, in any of the forms git-lfs has written.
+fn only_runs_lfs(script: str) -> bool {
+    let pushes: u64 = 0
+    for raw in script.split("\n") {
+        let line = raw.trim()
+        if line == "git lfs pre-push \"$$@\"" || line == "git lfs push --stdin \"$$@\"" || line == "git lfs push --stdin $$*" {
+            pushes += 1
+        } else if !line.is_empty() && line != "#!/bin/sh" && !line.starts_with("command -v git-lfs >/dev/null 2>&1 || {") {
+            return false
+        }
+    }
+    pushes == 1
+}
+
+/// git-lfs runs `lfs.customtransfer.*.path` from the repository's own config, so it must never run
+/// on the host against a sandbox-writable repository.
+fn upload_lfs(on_host: bool, words: [str], refs: std.bytes.Bytes)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kit.Failed }
+{
+    if on_host {
+        if !is_set("GIT_LFS_SKIP_PUSH") && (attributes_use_lfs()? || has_lfs_objects()?) {
+            fail refusal("Git LFS push is disabled in orca-host-git (git-lfs reads untrusted repo config), so push from a shell instead")
+        }
+        return
+    }
+    if std.sys.which("git-lfs", .AllowScripts) is .None { return }
+    if !attributes_use_lfs()? && !has_lfs_objects()? && !lists_lfs_files()? { return }
+    let argv: Vec<str> = ["git", "lfs", "pre-push"]
+    for word in words { argv.push(word.clone()) }
+    let ended = run_through(std.sys.argv_command(argv), .Pipe, refs.view_of())?
+    if ended is .Code(0) { return }
+    fail kit.Failed {
+        kind: "failed",
+        message: "git lfs pre-push failed (${ending(ended)}); push refused",
+        code: if ended is .Code(code) { code } else { 1 },
+    }
+}
+
+priv fn lists_lfs_files() -> bool needs { std.sys.Process } fails { kit.Failed } {
+    !git(["lfs", "ls-files"])?.stdout.trim().is_empty()
+}
+
+priv fn attributes_use_lfs() -> bool needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    if git_line(["rev-parse", "--show-toplevel"])? is .Some(top) && file_uses_lfs("$top/.gitattributes") { return true }
+    if git_line(["rev-parse", "--git-common-dir"])? is .Some(dir) && file_uses_lfs("$dir/info/attributes") { return true }
+    git_says_yes(["grep", "--no-textconv", "-q", "-E", LFS_ATTRIBUTE, "--", ":(glob)**/.gitattributes"])?
+}
+
+/// A file that is there but can't be read counts as using LFS.
+fn file_uses_lfs(path: str) -> bool needs { std.sys.Fs } {
+    let found = std.sys.Fs.stat(path) ?? return false
+    if found.kind != .File { return false }
+    match try std.sys.Fs.read_regular_bounded(path, MAX_TEXT_BYTES) {
+        .Ok(content) => names_lfs(content.into_str_lossy()),
+        .Err(_) => true,
+    }
+}
+
+fn names_lfs(attributes: str) -> bool {
+    for line in attributes.split("\n") {
+        let words = std.text.split_whitespace(line)
+        if words.is_empty() || words[0].starts_with("#") { continue }
+        for word in words[1..words.len()] { if word == "filter=lfs" { return true } }
+    }
+    false
+}
+
+priv fn has_lfs_objects() -> bool needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let dir = git_line(["rev-parse", "--git-common-dir"])? ?? return false
+    holds_a_file("$dir/lfs/objects")
+}
+
+/// A folder that is there but can't be listed counts as holding a file.
+fn holds_a_file(root: str) -> bool needs { std.sys.Fs } {
+    let found = std.sys.Fs.stat(root) ?? return false
+    if found.kind != .Dir { return false }
+    let waiting: Vec<str> = [root.clone()]
+    while (try waiting.pop()) is .Ok(dir) {
+        let entries = std.sys.Fs.list(dir) ?? return true
+        for entry in entries {
+            match entry.kind {
+                .File => return true,
+                .Dir => waiting.push("$dir/${entry.name}"),
+                .Symlink | .Other => {},
+            }
+        }
+    }
+    false
+}

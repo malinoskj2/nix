@@ -1,0 +1,86 @@
+namespace display
+
+const ANSWER_SECONDS: u64 = 15
+const FILE_TYPE: u16 = 0o170000
+const SOCKET: u16 = 0o140000
+
+/// Where this sandbox's displays live.
+struct Session {
+    runtime: str
+    logs: str
+    wayland: str
+    nested: str
+    /// The launcher mounts this folder from the host, where Orca finds wayvnc's socket to show
+    /// the display. Without it, wayvnc listens on the port itself.
+    shared: bool
+    vnc_socket: str
+    vnc_port: u16
+    bind: str
+}
+
+fn session() -> Session needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    let runtime = required("XDG_RUNTIME_DIR")?
+    let folder = sandbox.setting("SANDBOX_DISPLAY_DIR") ?? "/run/agent-display"
+    let port = sandbox.setting("SANDBOX_DISPLAY_VNC_PORT") ?? "5900"
+    let vnc_port = std.num.parse_u16(port) ?? { fail kit.failed("SANDBOX_DISPLAY_VNC_PORT must be a port, not '$port'") }
+    Session {
+        logs: "$runtime/logs",
+        wayland: required("WAYLAND_DISPLAY")?,
+        nested: "$runtime/nested-sway.sock",
+        shared: sandbox.problem(["test", "-d", folder.clone(), "-a", "-w", folder.clone()]).is_none(),
+        vnc_socket: "$folder/vnc.sock",
+        vnc_port,
+        // Behind the egress proxy the host's ports arrive over ingress sockets to loopback, so
+        // nothing listens on the bridge that every sandbox shares. Docker's own publishing needs
+        // the bridge address.
+        bind: if sandbox.setting("AGENT_SANDBOX_EGRESS") == .Some("1") { "127.0.0.1" } else { "0.0.0.0" },
+        runtime,
+    }
+}
+
+priv fn required(name: str) -> str needs { std.sys.Env } fails { kit.Failed } {
+    sandbox.setting(name) ?? { fail kit.failed("$name is not set; run this inside an agent sandbox") }
+}
+
+/// A sway that is up but stuck is a failure: starting another beside it would take its place.
+fn Session.sway_answers(s: Session) -> bool needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    is_socket("${s.runtime}/${s.wayland}") && answers(["swaymsg", "-t", "get_version"])?
+}
+
+fn Session.nested_answers(s: Session) -> bool needs { std.sys.Process } fails { kit.Failed } {
+    answers(["swaymsg", "--socket", s.nested.clone(), "-t", "get_version"])?
+}
+
+fn Session.hyprland_runs(s: Session) -> bool needs { std.sys.Fs } { is_socket("${s.runtime}/hyprland-1") }
+
+fn Session.vnc_socket_answers(s: Session) -> bool needs { std.sys.Net, std.sys.Unix } {
+    let fd = std.sys.Unix.connect(s.vnc_socket) catch { std.sys.IoError { .. } => return false }
+    std.sys.Net.close(move fd) ?? ()
+    true
+}
+
+fn Session.vnc_port_answers(s: Session) -> bool needs { std.sys.Net } {
+    let loopback = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr { addr: 0x7f00_0001 }, port: s.vnc_port }
+    let fd = std.sys.Net.connect(loopback, .Some(std.os.Timespec { sec: 5, nsec: 0 })) catch {
+        std.sys.IoError { .. } => return false,
+    }
+    std.sys.Net.close(move fd) ?? ()
+    true
+}
+
+fn Session.renderer(s: Session) -> Option<str> needs { std.sys.Fs } {
+    try { .Some(std.sys.Fs.read_text("${s.runtime}/renderer")?.trim()) } catch {
+        std.sys.IoError { .. } => .None,
+        std.Malformed => .None,
+    }
+}
+
+priv fn answers(argv: Vec<str>) -> bool needs { std.sys.Process } fails { kit.Failed } {
+    kit.outcome(argv, ANSWER_SECONDS)?.status is .Code(0)
+}
+
+priv fn is_socket(path: str) -> bool needs { std.sys.Fs } {
+    // hyprland-1 links to whichever socket Hyprland took.
+    let found = try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)? } catch { std.sys.IoError { .. } => return false }
+    found.mode & FILE_TYPE == SOCKET
+}

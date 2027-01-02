@@ -1,0 +1,134 @@
+namespace council
+
+priv const SUCCESS: str = "echo '{\"event\":\"result\",\"result\":{\"status\":\"SUCCESS\",\"response\":\"gemini finding\"}}'"
+priv const CODEX: str = "while [ \"$$1\" != -o ]; do shift; done; cat >/dev/null; echo 'codex finding' >\"$$2\"; echo noise"
+
+priv struct Fake { name: str, script: str }
+
+priv struct Ran { code: u8, stdout: str, stderr: str, answer: str, calls: str }
+
+/// Runs the council in a fresh folder whose `bin` holds only these programs.
+priv fn run(fakes: Vec<Fake>, words: Vec<str>) -> Ran
+    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random }
+    fails { std.Malformed, std.sys.IoError }
+{
+    let root = std.r#test.TempDir.new()?
+    defer std.r#test.TempDir.close(move root)?
+    run_in(root.path().clone(), fakes, words)?
+}
+
+priv fn run_in(root: str, fakes: Vec<Fake>, words: Vec<str>) -> Ran
+    needs { std.tasks.Tasks, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random }
+    fails { std.Malformed, std.sys.IoError }
+{
+    std.sys.Fs.make_dir_all("$root/bin")?
+    for fake in fakes {
+        let file = std.sys.Fs.open_mode_os(std.path.OsPath.from_str("$root/bin/${fake.name}"), .CreateNew, 0o700)?
+        let written = try std.sys.Fs.write_all(file, fake.script)
+        std.sys.Fs.close(move file)?
+        written?
+    }
+    std.sys.write_text("$root/request.md", "Is this right?\n")?
+    let path = std.sys.Env.var("PATH") ?? "/bin:/usr/bin"
+    let host = Host { home: "$root/home", path: ["$root/bin"], environment: ["PATH=$path", "ROOT=$root"] }
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        for word in ["--prompt-file", "$root/request.md", "--out", "$root/out"] { std.sys.Env.Test.push_arg(word) }
+        for word in words { std.sys.Env.Test.push_arg(word.replace("ROOT", root)) }
+        let code = kit.run_for_code<Args>(TOOL) { args => try { convene(args, host)? } }
+        Ran {
+            code,
+            stdout: std.sys.Stdio.Capture.stdout_text()?,
+            stderr: std.sys.Stdio.Capture.stderr_text()?,
+            answer: text_if_any("$root/out/gemini.md") ?? "",
+            calls: text_if_any("$root/calls") ?? "",
+        }
+    }
+}
+
+priv fn sh(name: str, body: str) -> Fake { Fake { name: name.clone(), script: "#!/bin/sh\n$body\n" } }
+
+test "every member gets the request and its answer is reported under its model" {
+    provide { std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.ProcSys } {
+        let ran = run([sh("codex", CODEX), sh("claude", "cat; echo claude finding"), sh("agy", SUCCESS)], [])?
+        assert ran.code == 0
+        assert ran.stdout.contains("## Codex gpt-6.3-astra (medium) (ok)\n\ncodex finding\n")
+        assert ran.stdout.contains("## Request\n\nIs this right?\nclaude finding")
+        assert ran.stdout.contains("## Gemini 4 Neon (high) (ok)\n\ngemini finding\n")
+        assert !ran.stdout.contains("noise")
+    }
+}
+
+test "a failure, a timeout and a missing program leave the other answer" {
+    provide { std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.ProcSys } {
+        let ran = run([sh("claude", "echo quota exhausted >&2; exit 5"), sh("agy", "exec sleep 30")], ["--timeout", "1"])?
+        assert ran.code == 4
+        assert ran.stdout.contains("Codex gpt-6.3-astra (medium): failed: codex not found on PATH")
+        assert ran.stdout.contains("Claude Opus 5.5 (medium): failed: exit 5")
+        assert ran.stdout.contains("Log tail:\n\nquota exhausted")
+        assert ran.stdout.contains("Gemini 4 Neon (high): failed: timed out after 1s")
+        assert run([sh("codex", CODEX)], ["--members", "codex,claude"])?.code == 3
+    }
+}
+
+test "what a member left running is stopped with it" {
+    provide { std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.ProcSys } {
+        let ran = run([sh("claude", "(trap 'echo stopped >>\"$$ROOT/calls\"; exit' TERM; echo ready >>\"$$ROOT/calls\"; while :; do sleep 0.05; done) &\nuntil [ -e \"$$ROOT/calls\" ]; do sleep 0.05; done; echo done")], ["--members", "claude"])?
+        assert ran.code == 0
+        assert ran.calls == "ready\nstopped\n"
+    }
+}
+
+test "a file without an interpreter line is never run by a shell" {
+    provide { std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.ProcSys } {
+        let ran = run([Fake { name: "claude", script: "echo ran >\"$$ROOT/calls\"\n" }], ["--members", "claude"])?
+        assert ran.code == 4
+        assert ran.stdout.contains("failed: cannot run claude: the file is not a program")
+        assert ran.calls == ""
+    }
+}
+
+test "a member asked for twice runs once" {
+    provide { std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.ProcSys } {
+        let ran = run([sh("claude", "echo call >>\"$$ROOT/calls\"; echo finding")], ["--members", "claude, claude"])?
+        assert ran.calls == "call\n"
+        assert ran.stdout.split("## Claude Opus 5.5 (medium) (ok)").len() == 3
+    }
+}
+
+test "agy without a login fails at once, without its sign-in address" {
+    provide { std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.ProcSys } {
+        let ran = run([sh("agy", "printf '%s\\n  https://accounts.example/secret\\n' '$SIGN_IN_PROMPT' >&2; exec sleep 30")], ["--members", "gemini"])?
+        assert ran.code == 4
+        assert ran.stdout.contains("agy is not signed in; run `agy` on the host")
+        assert !ran.stdout.contains("accounts.example")
+    }
+}
+
+test "someone's own agent file is kept and agy never starts" {
+    provide { std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.ProcSys } {
+        let root = std.r#test.TempDir.new()?
+        defer std.r#test.TempDir.close(move root)?
+        let folder = root.path().clone()
+        std.sys.Fs.make_dir_all("$folder/.gemini/config/agents")?
+        std.sys.write_text("$folder/.gemini/config/agents/$AGENT.md", "mine\n")?
+        let refused = try install_agent(folder)
+        assert refused is .Err(failure) && failure.message.contains("wasn't written by council; move it aside")
+        assert text_if_any("$folder/.gemini/config/agents/$AGENT.md") == .Some("mine\n")
+        std.sys.write_text("$folder/.gemini/config/agents/$AGENT.md", "---\n$MARKER\nname: old\n")?
+        install_agent(folder)?
+        assert text_if_any("$folder/.gemini/config/agents/$AGENT.md") == .Some(AGENT_FILE)
+        assert std.sys.Fs.list("$folder/.gemini/config/agents")?.len() == 1
+    }
+}
+
+test "a folder that exists and too much context are refused before anyone is asked" {
+    provide { std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.ProcSys } {
+        let taken = run([sh("claude", "echo x >\"$$ROOT/calls\"")], ["--out-dir", "ROOT/bin"])?
+        assert taken.code == 2
+        let big = run([], ["--context-file", "/proc/self/exe"])?
+        assert big.code == 2
+        assert big.stderr.contains("pass less context")
+        assert run([], ["--members", "gpt"])?.code == 2
+        assert run([], ["--timeout", "0"])?.code == 2
+    }
+}

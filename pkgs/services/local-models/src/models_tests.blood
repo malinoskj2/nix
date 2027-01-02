@@ -1,0 +1,92 @@
+namespace models
+
+const GIB: u64 = 1_073_741_824
+
+fn seen_in(pairs: Vec<(str, u64)>) -> std.Map<str, u64> {
+    let held = std.Map.new<str, u64>()
+    for (path, bytes) in pairs { held.insert(path.clone(), bytes) }
+    held
+}
+
+fn interval_for(setting: str) -> u64 {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("LOCAL_MODELS_LOAD_PROGRESS_SECONDS", setting)
+        progress_interval()
+    }
+}
+
+test "progress comes every 30 seconds unless it is set, and 0 turns it off" {
+    for (setting, expected) in [("", 30_000u64), ("0", 0u64), ("5", 5000u64), ("0.2", 1000u64), ("soon", 30_000u64), ("-3", 30_000u64)] {
+        assert interval_for(setting) == expected
+    }
+}
+
+test "load progress reports what is in memory, speed and time left, then idle time, then an estimated end" {
+    let files: Vec<LoadFile> = [LoadFile { path: "/a", size: 4 * GIB, seen: 0 }, LoadFile { path: "/b", size: 4 * GIB, seen: 0 }]
+    let progress = Progress.new("big from media", files, 30_000)
+    let bytes = progress.count(seen_in([("/a", GIB)]))
+    assert progress.begin(0, bytes) == "loading big from media: 8.0 GiB in 2 files, 1.0 GiB already in page cache; progress every 30s"
+    bytes = progress.count(seen_in([("/a", 3 * GIB)]))
+    assert progress.sample(30_000, bytes) == .Some("big from media in page cache or read: 3.0 GiB of 8.0 GiB (38%), 68.3 MiB/s, ETA 1m 15s (estimate)")
+    // A page that memory dropped after it was read still counts as read.
+    bytes = progress.count(seen_in([("/a", 0)]))
+    assert progress.sample(60_000, bytes) == .None
+    assert progress.sample(90_000, bytes) == .Some("nothing more of big from media reached memory for 1m 00s; 3.0 GiB of 8.0 GiB so far")
+    assert progress.sample(120_000, bytes) == .None
+    assert progress.sample(150_000, bytes) == .Some("nothing more of big from media reached memory for 2m 00s; 3.0 GiB of 8.0 GiB so far")
+    bytes = progress.count(seen_in([("/a", 4 * GIB), ("/b", 4 * GIB)]))
+    assert progress.sample(180_000, bytes) == .Some("all 8.0 GiB of big from media reached memory after 3m 00s (estimate; the command may still be loading it)")
+    assert progress.done
+}
+
+test "a model already in memory is not reported as loaded" {
+    let files: Vec<LoadFile> = [LoadFile { path: "/a", size: 4096, seen: 0 }]
+    let progress = Progress.new("fresh copy", files, 30_000)
+    let bytes = progress.count(seen_in([("/a", 4096)]))
+    assert progress.begin(0, bytes) == "loading fresh copy: 4.0 KiB in 1 files, all already in page cache, so there is no storage progress to report"
+    assert progress.sample(30_000, bytes) == .None
+}
+
+test "names sort by punctuation, digits, then letters whatever their case" {
+    let names: Vec<str> = ["b.py", "A.py", "a.py", "a_1.py", "a-1.py", "1.py", "_x.py", "B.py", "ab.py"]
+    names.sort_by { (a: str, b: str) -> std.Ordering => by_name(a, b) }
+    assert names == ["_x.py", "1.py", "a_1.py", "a-1.py", "a.py", "A.py", "ab.py", "b.py", "B.py"]
+}
+
+test "references are read as people and code write them" {
+    let aliases: Vec<str> = ["sam3.1", "org/alias"]
+    let cases: Vec<(str, str)> = [
+        ("sam3.1", "alias"), ("unknown", "alias"), ("org/alias", "alias"), ("facebook/dinov2-base", "hub"),
+        ("facebook/dinov2-base@abc", "hub"), ("hf:org/repo:file.bin", "hub"), ("https://huggingface.co/a/b/resolve/main/x.bin", "hub"),
+        ("https://huggingface.co/datasets/a/b", "url"), ("https://example.com/x.pth", "url"),
+        ("torchvision:resnet18.IMAGENET1K_V1", "torchvision"), ("ResNet18_Weights.DEFAULT", "torchvision"),
+        ("torch-hub:pytorch/vision//resnet18", "torch-hub"),
+    ]
+    for (text, kind) in cases { assert parse_reference(text, aliases)?.kind() == kind }
+    assert parse_reference("https://huggingface.co/a/b/resolve/main/c/x.bin", aliases)? == .Hub { repository: "a/b", revision: .None, path: .Some("c/x.bin") }
+    assert parse_reference("https://hf.co/a/b/blob/v2/x.bin", aliases)? == .Hub { repository: "a/b", revision: .Some("v2"), path: .Some("x.bin") }
+    assert parse_reference("a/b@main", aliases)? == .Hub { repository: "a/b", revision: .None, path: .None }
+}
+
+test "the fingerprint ignores key order and keys the host doesn't know" {
+    let one = std.json.Value.parse("{\"b\":1,\"a\":{\"y\":[2,1],\"x\":null},\"cacheTiers\":{\"scratch\":{\"store\":\"s\"}}}")?
+    let same = std.json.Value.parse("{\"cacheTiers\":{\"scratch\":{\"store\":\"s\",\"extra\":1},\"other\":{}},\"a\":{\"x\":null,\"y\":[2,1]},\"b\":1}")?
+    let different = std.json.Value.parse("{\"b\":1,\"a\":{\"y\":[1,2],\"x\":null},\"cacheTiers\":{\"scratch\":{\"store\":\"s\"}}}")?
+    assert fingerprint(one) == fingerprint(same)
+    assert fingerprint(one) != fingerprint(different)
+}
+
+fn found_in(source: str) -> (Vec<str>, Vec<u64>, Vec<str>) needs { std.sys.Fs } fails { regex.Refused } {
+    let patterns = Patterns.new()?
+    let scan = scan_text(patterns, source, "/work/a.py", "a.py", ["/work"])
+    (scan.findings.map({ found => found.reference.key() }), scan.findings.map({ found => found.place.line }), scan.unresolved.map({ call => call.call.clone() }))
+}
+
+test "a scan sees through comments, strings and emoji, and says what it couldn't read" {
+    provide { std.sys.MemFs } {
+        let source = "# 🚨🚨🚨 from_pretrained('no/thing')\nm = X.from_pretrained('org/repo')  # 'x/y'\nn = X.from_pretrained(name)\nMODEL_ID = 'org/other'\n"
+        let (keys, lines, unresolved) = found_in(source)?
+        assert keys.len() == 2 && lines == [2, 4]
+        assert unresolved == ["from_pretrained(name)"]
+    }
+}

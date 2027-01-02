@@ -1,7 +1,7 @@
 # shellcheck shell=bash disable=SC2016 # eval expands the setups when they run
 set -euo pipefail
 
-script=$1
+unwrapped=$1
 
 fresh() {
   chmod -R u+rwx repo 2>/dev/null || true
@@ -150,31 +150,31 @@ git init -q repo/evil
 git -C repo/evil config filter.evil.clean 'touch pwned; cat'
 git-repo-guard repo
 
-# Without find, the scans fail, and a failed scan refuses instead of reading as empty.
-mkdir -p no-find
-for tool in bash git tr dirname realpath rm; do
-  ln -sf "$(command -v "$tool")" "no-find/$tool"
-done
-for setup in 'submodule' 'submodule; git --git-dir=repo/.git/modules/sub config core.sshCommand pwned'; do
-  fresh
-  eval "$setup"
-  if PATH=$PWD/no-find bash "$script" repo 2>err; then
-    echo "accepted .git/modules without being able to scan it ($setup)" >&2
-    exit 1
-  fi
+# A failed scan refuses instead of reading as empty.
+for hidden in objects objects/info modules; do
+  refuses "a submodule whose $hidden can't be read" eval "submodule; mkdir -p repo/.git/modules/sub/$hidden; chmod 000 repo/.git/modules/sub/$hidden"
   grep -q 'cannot scan' err
 done
-# The packaged guard brings its own find, whatever PATH it is started with.
-guard=$(command -v git-repo-guard)
+mkdir -p no-git
 fresh
-submodule
-PATH=$PWD/no-find "$guard" repo
-git --git-dir=repo/.git/modules/sub config core.sshCommand pwned
-if PATH=$PWD/no-find "$guard" repo 2>err; then
-  echo 'the packaged guard accepted a submodule ssh command with a bare PATH' >&2
+git -C repo config core.sshCommand pwned
+if PATH=$PWD/no-git "$unwrapped" repo 2>err; then
+  echo 'accepted a config without being able to parse it' >&2
   exit 1
 fi
-grep -q 'modules/sub/config sets core.sshcommand' err
+grep -q 'cannot run git' err
+# The packaged guard brings its own git, whatever PATH it is started with.
+guard=$(command -v git-repo-guard)
+if PATH=$PWD/no-git "$guard" repo 2>err; then
+  echo 'the packaged guard accepted an ssh command with a bare PATH' >&2
+  exit 1
+fi
+grep -q 'config sets core.sshcommand' err
+
+# Git takes every line of a gitfile as the path, so the first line alone proves nothing.
+refuses 'a gitfile whose path goes on after its first line' eval 'submodule; git init -q --bare repo/evil.git; mkdir -p "$(printf "repo/.git/modules/sub\nx")"; printf "gitdir: $PWD/repo/.git/modules/sub\nx/../../../evil.git\n" >repo/sub/.git'
+grep -q 'is not one plain gitdir line' err
+refuses 'a submodule name hidden by its bytes' eval 'submodule; mkdir -p "$(printf "repo/.git/modules/\377")"'
 
 # The environment cannot point the guard at another index or git directory.
 fresh
@@ -186,7 +186,12 @@ if GIT_INDEX_FILE=$PWD/empty-index GIT_DIR=$PWD/clean.git GIT_WORK_TREE=$PWD/cle
 fi
 grep -q 'evil/.git/config sets filter.evil.clean' err
 
-if git-repo-guard 2>/dev/null; then
-  echo 'accepted no arguments' >&2
-  exit 1
-fi
+for args in '' '--bogus' 'repo repo'; do
+  status=0
+  # shellcheck disable=SC2086 # each word is an argument
+  git-repo-guard $args 2>/dev/null || status=$?
+  [[ $status == 2 ]] || {
+    echo "took the arguments '$args' with status $status" >&2
+    exit 1
+  }
+done

@@ -1,0 +1,666 @@
+namespace restart
+
+const ORCA_IDE: str = "/etc/profiles/per-user/jesse/bin/orca-ide"
+const ORCA: u64 = 4242
+const SELF: str = "aaaaaaaa-0000-0000-0000-000000000000"
+const TOHRU_HOME: str = "/home/jesse/.orca/bots/tohru"
+const DIR: str = "/state/orca-restart"
+const ACCEPTED: str = "{\"ok\":true,\"result\":{\"status\":\"accepted\",\"receipt\":{\"requestId\":\"req-1\"}}}"
+const BOTS: str = "{\"ok\":true,\"result\":{\"bots\":[{\"name\":\"Elma\",\"paused\":true},{\"name\":\"Tohru\",\"paused\":false}]}}"
+
+/// The machine and what its programs answer. A queue's answers come first, then the usual one.
+priv struct World {
+    files: Vec<str> = ["/run/user/1000/systemd/private"]
+    interactive: bool = false
+    /// The folders and commands of the two processes this runs under, 90 and 80.
+    folders: Vec<str> = ["/home/jesse", "/home/jesse"]
+    commands: Vec<str> = ["zsh", "zsh"]
+    unit: Option<str> = .None
+    alive: Vec<u64> = [100, ORCA]
+    exits_on_term: bool = true
+    status: str = status_of(true, ORCA)
+    statuses: Vec<str> = []
+    agents: str = worktrees([])
+    listings: Vec<str> = []
+    sends: Vec<Ran> = []
+    unit_active: bool = false
+    unit_starts: bool = true
+    calls: Vec<Vec<str>> = []
+    launch_environment: Vec<str> = []
+    signals: Vec<i32> = []
+}
+
+pub shareable service Bench {
+    fn look() -> World
+    fn put(move world: World)
+}
+
+layer Store(): Bench {
+    let state: std.sync.Shared<std.sync.Mutex<World>> = std.sync.Shared.new_mutex<World>(World {})
+    fn look() -> World { std.sync.Shared.with_mutex<World, World>(state, |mut world: World| -> World { world.clone() }) }
+    fn put(move world: World) { std.sync.Shared.with_mutex<World, ()>(state, |mut held: World| { held = world.clone() }) }
+}
+
+fn change(edit: |mut World|) needs { Bench } {
+    let world = Bench.look()
+    edit(mut world)
+    Bench.put(move world)
+}
+
+fn status_of(running: bool, pid: u64) -> str {
+    "{\"ok\":true,\"result\":{\"app\":{\"running\":$running,\"pid\":$pid},\"runtime\":{\"appVersion\":\"1.4.311\"}}}"
+}
+
+fn answered(text: str) -> Ran { Ran { status: 0, stdout: text.clone(), stderr: "" } }
+
+fn refused(code: str, message: str) -> Ran {
+    Ran { status: 1, stdout: "{\"ok\":false,\"error\":{\"code\":\"$code\",\"message\":\"$message\"}}", stderr: "" }
+}
+
+fn worktrees(agents: Vec<str>) -> str { "{\"ok\":true,\"result\":{\"worktrees\":[${std.text.join(agents, ",")}]}}" }
+
+/// A chat in its own worktree, with more fields of the worktree in `more`.
+fn chat(id: str, state: str, more: str) -> str {
+    "{\"worktreeId\":\"repo::/w/$id\",\"path\":\"/w/$id\",\"hostId\":\"local\"$more,\"agents\":[{\"paneKey\":\"structured-agent-session-$id:tab\",\"address\":\"orca_session_id:$id\",\"orcaSessionId\":\"$id\",\"state\":\"$state\",\"agentType\":\"claude\",\"displayName\":\"task $id\"}]}"
+}
+
+fn terminal(id: str) -> str {
+    "{\"path\":\"/w/$id\",\"agents\":[{\"paneKey\":\"$id:pane\",\"address\":null,\"orcaSessionId\":\"$id\",\"state\":\"working\",\"agentType\":\"claude\"}]}"
+}
+
+fn next(mut queue: Vec<str>, usual: str) -> str { queue.remove(0) ?? usual.clone() }
+
+layer FakeHost: Host needs { Bench } {
+    fn pid() -> u64 { 100 }
+    fn uid() -> u32 { 1000 }
+    fn user() -> str { "jesse" }
+    fn home() -> str { "/home/jesse" }
+    fn program() -> str fails { std.sys.IoError } { "/nix/store/orca-restart/bin/orca-restart" }
+    fn exists(path: str) -> bool { Bench.look().files.contains(path) }
+    fn is_executable(path: str) -> bool { path == ORCA_IDE }
+    fn interactive() -> bool { Bench.look().interactive }
+    fn signal(_pid: u64, signal: i32) {
+        let world = Bench.look()
+        world.signals.push(signal)
+        if signal == std.sys.SIGKILL || world.exits_on_term { world.alive = [100] }
+        Bench.put(move world)
+    }
+    fn parent(pid: u64) -> Option<u64> {
+        match pid {
+            100 => .Some(90),
+            90 => .Some(80),
+            _ => .None,
+        }
+    }
+    fn folder(pid: u64) -> Option<str> {
+        let folders = Bench.look().folders
+        match pid {
+            90 => .Some(folders[0].clone()),
+            80 => .Some(folders[1].clone()),
+            _ => .None,
+        }
+    }
+    fn command(pid: u64) -> Option<str> {
+        let commands = Bench.look().commands
+        match pid {
+            90 => .Some(commands[0].clone()),
+            80 => .Some(commands[1].clone()),
+            _ => .Some("orca-restart"),
+        }
+    }
+    fn executable(pid: u64) -> Option<str> {
+        if pid == ORCA { .Some("/nix/store/abc-orca-ade-1.4.311/libexec/orca-ade/.orca-ide-wrapped") } else { .Some("/bin/zsh") }
+    }
+    fn started(pid: u64) -> Option<str> { if Bench.look().alive.contains(pid) { .Some("1000") } else { .None } }
+    fn environment(pid: u64) -> std.OrderedMap<str, str> {
+        let found: std.OrderedMap<str, str> = std.OrderedMap.new()
+        if pid == ORCA {
+            for (name, value) in [("WAYLAND_DISPLAY", "wayland-1"), ("PATH", "/run/current-system/sw/bin"), ("SECRET_TOKEN", "x")] {
+                found.insert(name.clone(), value.clone())
+            }
+        }
+        found
+    }
+    fn unit(_pid: u64) -> Option<str> { Bench.look().unit }
+}
+
+layer FakePrograms: std.sys.Process needs { Bench } {
+    fn run_status(cmd: std.sys.Command) -> std.sys.Output fails { std.sys.IoError } {
+        let world = Bench.look()
+        let words: Vec<str> = [cmd.program.clone()]
+        words.append_cloned(cmd.args)
+        world.calls.push(words.clone())
+        let ran = match words[0] {
+            "systemd-run" => {
+                if cmd.env is .Some(given) { world.launch_environment = given.clone() }
+                if world.unit_starts { answered("") } else { Ran { status: 1, stdout: "", stderr: "Failed to connect to bus\n" } }
+            },
+            "systemctl" => if words.contains("is-active") {
+                Ran { status: if world.unit_active { 0 } else { 3 }, stdout: "", stderr: "" }
+            } else {
+                answered("orca-daemon-abc.scope loaded active running Orca daemon\n")
+            },
+            "tohru" => answered(""),
+            _ => match words[1] {
+                "status" => answered(next(mut world.statuses, world.status)),
+                "worktree" => answered(next(mut world.listings, world.agents)),
+                "bot" => answered(BOTS),
+                "agent" => world.sends.remove(0) ?? answered(ACCEPTED),
+                _ => fail std.sys.io(.NotFound, cmd.program),
+            },
+        }
+        Bench.put(move world)
+        std.sys.Output { status: .Code(ran.status.to_u8()), stdout: ran.stdout.clone(), stderr: ran.stderr.clone() }
+    }
+    fn self_path() -> str fails { std.sys.IoError } { "orca-restart" }
+    fn pid() -> u32 { 100 }
+    fn kill(_pid: u64, _sig: i32) fails { std.os.Errno } {}
+    fn ignore_sigpipe() {}
+    fn exit(_code: u8) {}
+}
+
+layer Rig = {
+    Store, FakeHost, FakePrograms, std.sys.MemFs, std.sys.Env.Test, std.sys.Clock.Test, std.sys.Stdio.Capture,
+}
+
+fn as_tohru() needs { Bench, std.sys.Env.TestControl } {
+    for (name, value) in [
+        ("XDG_STATE_HOME", "/state"), ("PATH", "/bin"), ("ORCA_BOT_TOOLS_TOKEN", "token"), ("CLAUDECODE", "1"),
+        ("ORCA_AGENT_SESSION_ID", SELF),
+    ] { std.sys.Env.Test.set(name, value) }
+    change({ mut world =>
+        world.folders = [TOHRU_HOME, "/home/jesse"]
+        world.commands = ["claude", "zsh"]
+    })
+}
+
+/// Runs the command line, answering what it failed with.
+fn restart_with(line: Vec<str>) -> Option<kit.Failed>
+    needs { Host, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    let args = cli.parse<Args>(line) catch { cli.Usage { .. } => return .Some(kit.usage("refused command line")) }
+    match try run(args) {
+        .Ok(_) => .None,
+        .Err(failure) => .Some(failure),
+    }
+}
+
+fn says(failure: Option<kit.Failed>, text: str) -> bool {
+    if failure is .Some(why) { why.message.contains(text) } else { false }
+}
+
+fn calls_of(program: str, word: str) -> Vec<Vec<str>> needs { Bench } {
+    let found: Vec<Vec<str>> = []
+    for call in Bench.look().calls { if call[0] == program && (word.is_empty() || call[1] == word) { found.push(call.clone()) } }
+    found
+}
+
+fn after(words: Vec<str>, name: str) -> str {
+    for i in 0..words.len() { if words[i] == name && i + 1 < words.len() { return words[i + 1].clone() } }
+    ""
+}
+
+fn sent_to() -> Vec<str> needs { Bench } {
+    let found: Vec<str> = []
+    for call in calls_of(ORCA_IDE, "agent") { found.push(bare_session(after(call, "--id"))) }
+    found
+}
+
+fn record_path() -> str needs { Bench } {
+    let starts = calls_of("systemd-run", "--user")
+    if starts.is_empty() { "" } else { after(starts[0], "--plan") }
+}
+
+fn saved(path: str) -> Record needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    std.json.decode<Record>(std.sys.Fs.read_text(path)?)?
+}
+
+/// Starts a restart as the command does.
+fn begin(options: Vec<str>) -> Option<kit.Failed>
+    needs { Host, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    let line: Vec<str> = ["--confirm-owner-requested"]
+    line.append_cloned(options)
+    restart_with(line)
+}
+
+/// Becomes the unit of the restart that was begun, which has none of the caller's environment.
+fn become_unit(path: str) needs { Bench, std.sys.Env.TestControl, std.sys.Fs } fails { std.sys.IoError, std.Malformed, std.json.Bad } {
+    let unit = saved(path)?.plan.unit.clone()
+    for name in ["ORCA_BOT_TOOLS_TOKEN", "CLAUDECODE", "ORCA_AGENT_SESSION_ID"] { std.sys.Env.Test.set(name, "") }
+    std.sys.Env.Test.set("INVOCATION_ID", "abc")
+    change({ mut world =>
+        world.unit = .Some(unit.clone())
+        world.calls = []
+    })
+}
+
+/// Carries out a whole restart, answering its record.
+fn carry_out(options: Vec<str>, prepare: |mut World|) -> Record
+    needs { Bench, Host, std.sys.Clock, std.sys.Env, std.sys.Env.TestControl, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad }
+{
+    let _ = begin(options)
+    let path = record_path()
+    become_unit(path)?
+    change(prepare)
+    let _ = restart_with(["worker", "--plan", path.clone()])
+    saved(path)?
+}
+
+fn has_step(record: Record, text: str) -> bool { record.steps.any({ step => step.detail.contains(text) }) }
+
+test "refuses inside a sandbox before running anything" {
+    provide { Rig } {
+        as_tohru()
+        std.sys.Env.Test.set("AGENT_SANDBOX_INSTANCE", "x")
+        assert says(restart_with(["--dry-run"]), "refusing inside an agent sandbox: AGENT_SANDBOX_INSTANCE is set")
+        std.sys.Env.Test.set("AGENT_SANDBOX_INSTANCE", "")
+        change({ mut world => world.files.push("/.dockerenv") })
+        assert says(restart_with(["--dry-run"]), "/.dockerenv exists")
+        assert says(restart_with(["worker", "--plan", "/x"]), "/.dockerenv exists")
+        change({ mut world => world.files = [] })
+        assert says(restart_with(["--dry-run"]), "systemd user manager is missing")
+        assert Bench.look().calls.is_empty()
+    }
+}
+
+test "refuses other bots, even with a token or from a subdirectory" {
+    provide { Rig } {
+        as_tohru()
+        change({ mut world => world.folders = ["/home/jesse/.orca/bots/kanna/sub", TOHRU_HOME] })
+        assert says(begin([]), "only Tohru may restart Orca; this runs under bot kanna")
+        assert Bench.look().calls.is_empty()
+    }
+}
+
+test "a token and Tohru's home count only together" {
+    provide { Rig } {
+        as_tohru()
+        change({ mut world => world.folders = ["/home/jesse", "/home/jesse"] })
+        assert says(restart_with(["--dry-run"]), "not started in ~/.orca/bots/tohru")
+        std.sys.Env.Test.set("ORCA_BOT_TOOLS_TOKEN", "")
+        change({ mut world =>
+            world.folders = [TOHRU_HOME, "/home/jesse"]
+            world.interactive = true
+        })
+        assert says(restart_with(["--dry-run"]), "without ORCA_BOT_TOOLS_TOKEN")
+    }
+}
+
+test "refuses workers and other agents, by environment or ancestor" {
+    provide { Rig } {
+        change({ mut world => world.interactive = true })
+        std.sys.Env.Test.set("ORCA_AGENT_SESSION_ID", "x")
+        assert says(restart_with(["--dry-run"]), "agent session (ORCA_AGENT_SESSION_ID is set)")
+        std.sys.Env.Test.set("ORCA_AGENT_SESSION_ID", "")
+        change({ mut world => world.commands = ["zsh", "codex"] })
+        assert says(restart_with(["--dry-run"]), "runs under the agent codex (pid 80)")
+    }
+}
+
+test "the owner must be at an interactive terminal" {
+    provide { Rig } {
+        assert says(restart_with(["--dry-run"]), "interactive terminal")
+        change({ mut world => world.interactive = true })
+        assert restart_with(["--dry-run"]).is_none()
+        assert std.sys.Stdio.Capture.stdout_text()?.contains(" as owner, 5s after this command returns.\n")
+    }
+}
+
+test "a real restart needs Jesse's explicit request" {
+    provide { Rig } {
+        as_tohru()
+        assert says(restart_with([]), "needs --confirm-owner-requested")
+        for flag in ["--confirm-owner-requested=false", "--confirm-owner-requested=true", "--dry-run --confirm-owner-requested"] {
+            let refused = restart_with(flag.split(" "))
+            assert refused is .Some(why) && why.code == 2
+        }
+        assert Bench.look().calls.is_empty()
+    }
+}
+
+test "refuses values that make no sense" {
+    provide { Rig } {
+        as_tohru()
+        for (flag, value) in [
+            ("--batch-size", "0"), ("--quit-timeout", "0"), ("--delay", "soon"), ("--delay", "--json"), ("--item", "abc"),
+            ("--item", "012"), ("--notify-chat", "--json"), ("--notify-chat", "a b"), ("--notify-chat", ".a"), ("--message", " "),
+        ] {
+            let refused = restart_with(["--dry-run", flag.clone(), value.clone()])
+            assert refused is .Some(why) && why.code == 2
+        }
+    }
+}
+
+test "keeps working chats and says why it skips the rest" {
+    let listing = std.json.Value.parse(worktrees([
+        chat("work-1", "working", ""), chat("work-2", "working", ",\"bot\":\"Tohru\""), chat("done-1", "done", ""),
+        chat("done-2", "done", ""), chat("wait-1", "waiting", ""), chat(SELF, "working", ""),
+        chat("paused-1", "working", ",\"bot\":\"Elma\""), terminal("term-1"), chat("remote-1", "working", ",\"hostId\":\"ssh:abc\""),
+        chat("archived-1", "working", ",\"isArchived\":true"), chat("work-1", "working", ""),
+    ]).replace("\"hostId\":\"local\",\"hostId\"", "\"hostId\""))?
+    let selection = select_agents(object_at(listing, "result"), [SELF], ["elma"])?
+    let woken: Vec<str> = []
+    for agent in selection.resume { woken.push(agent.id()) }
+    assert woken == ["orca_session_id:work-1", "orca_session_id:work-2"]
+    let reasons: Vec<str> = []
+    for agent in selection.skipped { reasons.push("${agent.orca_session_id ?? ""}: ${agent.reason ?? ""}") }
+    assert reasons == [
+        "wait-1: waiting: needs a person", "$SELF: the caller's own session", "paused-1: bot Elma is paused",
+        "term-1: terminal agent: agent send refuses terminals; Orca reattaches its terminal and it waits for input",
+        "remote-1: on remote host ssh:abc", "archived-1: archived workspace", "work-1: listed twice",
+    ]
+    assert selection.not_working.get_cloned("done") == .Some(2)
+}
+
+test "a dry run shows the plan and changes nothing" {
+    provide { Rig } {
+        as_tohru()
+        change({ mut world =>
+            world.agents = worktrees([
+                chat("a", "working", ""), chat("b", "working", ",\"bot\":\"Kanna\""), chat("c", "working", ""), chat("d", "done", ""),
+                chat("x", "working", ""),
+            ])
+        })
+        assert restart_with(["--dry-run", "--exclude-session", "orca_session_id:x", "--pace-seconds=30", "--item", "#12"]).is_none()
+        assert std.sys.Stdio.Capture.stdout_text()? == "Dry run: would restart Orca (pid 4242, version 1.4.311) as tohru, 5s after this command returns.\nWake 3 agent(s):\n  orca_session_id:a [claude] \"task a\" (/w/a)\n  orca_session_id:b [claude] \"task b\" (Kanna: /w/b)\n  orca_session_id:c [claude] \"task c\" (/w/c)\nSkip 1 agent(s):\n  orca_session_id:x [claude] \"task x\" (/w/x): the caller's own session\nNot working, left alone: 1 done.\nReport: to Tohru's chat $SELF (the caller), to verify and update item #12.\nSchedule, after the new Orca reports running:\n  batch 1 at +10s: orca_session_id:a, orca_session_id:b\n  batch 2 at +40s: orca_session_id:c\n"
+        assert calls_of("systemd-run", "").is_empty() && Bench.look().signals.is_empty()
+        assert !std.sys.Fs.exists(DIR)?
+    }
+}
+
+test "a dry run's JSON names the launch environment without its values" {
+    provide { Rig } {
+        as_tohru()
+        assert restart_with(["--dry-run", "--json"]).is_none()
+        let plan = std.json.Value.parse(std.sys.Stdio.Capture.stdout_text()?)?
+        assert is_true(plan, "dryRun")
+        assert std.json.encode(plan.get("launchEnv") ?? .Null) == "[\"PATH\",\"WAYLAND_DISPLAY\",\"XDG_STATE_HOME\",\"HOME\",\"USER\",\"XDG_RUNTIME_DIR\"]"
+    }
+}
+
+test "refuses when Orca can't be read, isn't running or isn't Orca" {
+    provide { Rig } {
+        as_tohru()
+        change({ mut world => world.agents = "{\"ok\":false,\"error\":{\"message\":\"runtime unreachable\"}}" })
+        assert says(begin([]), "worktree ps: runtime unreachable")
+        change({ mut world => world.status = status_of(true, 100) })
+        assert says(begin([]), "pid 100, but it runs /bin/zsh")
+        change({ mut world => world.status = status_of(false, 0) })
+        assert says(begin([]), "Orca isn't running")
+        assert calls_of("systemd-run", "").is_empty()
+    }
+}
+
+test "starting writes the plan, takes the lock and starts a detached unit" {
+    provide { Rig } {
+        as_tohru()
+        change({ mut world => world.agents = worktrees([chat("a", "working", "")]) })
+        assert begin([]).is_none()
+        let path = record_path()
+        let record = saved(path)?
+        let unit = record.plan.unit
+        assert unit == "orca-restart-${record.plan.id}.service" && path == "$DIR/run-${record.plan.id}.json"
+        assert record.outcome == .Planned
+        assert record.plan.launch_env.get_cloned("WAYLAND_DISPLAY") == .Some("wayland-1")
+        assert !record.plan.launch_env.contains("SECRET_TOKEN")
+        let start = calls_of("systemd-run", "")[0].clone()
+        assert start == [
+            "systemd-run", "--user", "--unit=$unit", "--collect", "--quiet",
+            "--description=Restart Orca and wake interrupted agents (orca-restart)", "--setenv=HOME=/home/jesse", "--setenv=PATH=/bin",
+            "--setenv=XDG_STATE_HOME=/state", "--", "/nix/store/orca-restart/bin/orca-restart", "worker", "--plan", path,
+        ]
+        assert std.sys.Fs.read_link("$DIR/latest.log")? == "run-${record.plan.id}.log"
+        assert std.sys.Fs.read_text("$DIR/restart.lock")?.contains(unit)
+        assert std.sys.Stdio.Capture.stdout_text()?.ends_with("Started $unit: Orca quits in 5s; 1 agent(s) to wake. Log: $DIR/latest.log\n")
+        assert Bench.look().signals.is_empty()
+    }
+}
+
+test "refuses while another restart holds the lock, and replaces a stale one" {
+    provide { Rig } {
+        as_tohru()
+        std.sys.Fs.create_dir("/state")?
+        std.sys.Fs.create_dir(DIR)?
+        std.sys.write_text("$DIR/restart.lock", "{\"id\":\"old\",\"unit\":\"orca-restart-old.service\",\"pid\":100,\"startTime\":\"1000\",\"createdAt\":\"\"}")?
+        assert says(begin([]), "orca-restart (pid 100) is still planning")
+        change({ mut world => world.unit_active = true })
+        assert says(begin([]), "orca-restart-old.service is still running")
+        assert calls_of("systemd-run", "").is_empty()
+        change({ mut world =>
+            world.unit_active = false
+            world.alive = [ORCA]
+        })
+        assert begin([]).is_none()
+        assert std.sys.Stdio.Capture.stderr_text()?.contains("removing stale lock")
+    }
+}
+
+test "releases the lock when the unit doesn't start" {
+    provide { Rig } {
+        as_tohru()
+        change({ mut world => world.unit_starts = false })
+        assert says(begin([]), "systemd-run failed (exit 1): Failed to connect to bus")
+        assert !std.sys.Fs.exists("$DIR/restart.lock")?
+    }
+}
+
+test "quits Orca, starts it outside the unit and wakes the agents in paced batches" {
+    provide { Rig } {
+        as_tohru()
+        let agents: Vec<str> = []
+        for id in ["a", "b", "c", "d", "e"] { agents.push(chat(id, "working", "")) }
+        change({ mut world => world.agents = worktrees(agents) })
+        let before = std.sys.Clock.TestControl.reading()
+        let record = carry_out([], { mut world =>
+            world.statuses = [status_of(true, ORCA), status_of(false, 0), status_of(false, 0), status_of(true, 5555)]
+            world.listings = [worktrees([]), worktrees([chat("c", "working", "")]), worktrees([])]
+        })?
+        assert record.outcome == .Succeeded
+        assert std.sys.Clock.TestControl.reading() - before == 139_000_000_000
+        let world = Bench.look()
+        assert world.signals == [std.os.SIGTERM]
+        assert calls_of("systemd-run", "") == [[
+            "systemd-run", "--user", "--scope", "--unit=app-orca-ide-restart-${record.plan.id}", "--slice=app.slice", "--collect",
+            "--quiet", "--", ORCA_IDE, "open", "--json",
+        ]]
+        assert world.launch_environment.contains("WAYLAND_DISPLAY=wayland-1")
+        assert !world.launch_environment.contains("SECRET_TOKEN=x")
+        assert sent_to() == ["a", "b", "d", "e", SELF]
+        assert after(calls_of(ORCA_IDE, "agent")[0], "--text") == NEXT_TURN
+        assert record.woken[2] == Woken { address: "orca_session_id:c", result: "skipped: already working" }
+        assert calls_of("tohru", "").is_empty()
+        assert !std.sys.Fs.exists("$DIR/restart.lock")?
+        let log = std.sys.Fs.read_text(record.plan.paths.log)?
+        for line in [
+            "sending SIGTERM to Orca (pid 4242", "left running for the new Orca to reattach: orca-daemon-abc.scope",
+            "Orca is running (pid 5555", "Orca restarted. Woke 4 agent(s); skipped 0.",
+        ] { assert log.contains(line) }
+    }
+}
+
+test "kills an Orca that ignores the request to quit" {
+    provide { Rig } {
+        as_tohru()
+        let record = carry_out(["--quit-timeout", "3"], { mut world => world.exits_on_term = false })?
+        assert record.outcome == .Succeeded
+        assert Bench.look().signals == [std.os.SIGTERM, std.sys.SIGKILL]
+        assert has_step(record, "still running after 3s; sending SIGKILL")
+    }
+}
+
+test "restarting without resuming wakes nobody but the chat that asked" {
+    provide { Rig } {
+        as_tohru()
+        change({ mut world => world.agents = worktrees([chat("a", "working", "")]) })
+        let record = carry_out(["--no-resume"], { mut _world => () })?
+        assert sent_to() == [SELF]
+        assert has_step(record, "skipped (--no-resume)")
+    }
+}
+
+test "reports and alerts when the new Orca never runs" {
+    provide { Rig } {
+        as_tohru()
+        let record = carry_out(["--ready-timeout", "10", "--notify-chat", "chat-1"], { mut world =>
+            world.statuses = [status_of(true, ORCA)]
+            world.status = status_of(false, 0)
+        })?
+        assert record.outcome == .Failed
+        assert sent_to() == ["chat-1"]
+        assert after(calls_of(ORCA_IDE, "agent")[0], "--text").starts_with("[orca-restart] Orca restart failed: Orca did not report running within 10s (not running yet).")
+        let alert = calls_of("tohru", "")[0].clone()
+        assert alert[1..7].to_vec() == ["assistant", "alert", "--chat", "chat-1", "--title", "Orca restart failed"]
+        assert !std.sys.Fs.exists("$DIR/restart.lock")?
+        assert std.sys.Fs.read_text(record.plan.paths.log)?.contains(" ERROR done: Orca did not report running")
+    }
+}
+
+test "records a chat that can't be woken and goes on" {
+    provide { Rig } {
+        as_tohru()
+        change({ mut world => world.agents = worktrees([chat("a", "working", ""), chat("b", "working", "")]) })
+        let record = carry_out([], { mut world =>
+            world.listings = [worktrees([])]
+            world.sends = [refused("x", "no such chat")]
+        })?
+        assert record.woken == [
+            Woken { address: "orca_session_id:a", result: "failed: orca-ide agent send: no such chat" },
+            Woken { address: "orca_session_id:b", result: "woken" },
+        ]
+    }
+}
+
+test "the worker runs only as its own unit, and once" {
+    provide { Rig } {
+        as_tohru()
+        assert begin([]).is_none()
+        let path = record_path()
+        assert says(restart_with(["worker", "--plan", path.clone()]), "runs only as orca-restart-")
+        become_unit(path)?
+        change({ mut world => world.unit = .Some("other.service") })
+        assert says(restart_with(["worker", "--plan", path.clone()]), "this is other.service")
+        become_unit(path)?
+        for other in ["/tmp/run-1Z.json", "$DIR/run-../x.json", "$DIR/run-.json"] {
+            assert says(restart_with(["worker", "--plan", other.clone()]), "must be a run record in")
+        }
+        assert restart_with(["worker", "--plan", path.clone()]).is_none()
+        assert says(restart_with(["worker", "--plan", path.clone()]), "already ran (succeeded)")
+        assert Bench.look().signals.len() == 1
+    }
+}
+
+test "never signals a process that isn't Orca" {
+    provide { Rig } {
+        as_tohru()
+        let record = carry_out([], { mut world => world.statuses = [status_of(true, 100)] })?
+        assert record.outcome == .Failed
+        assert Bench.look().signals.is_empty() && calls_of("systemd-run", "").is_empty()
+        assert has_step(record, "pid 100 runs /bin/zsh, not Orca")
+    }
+}
+
+test "the report names the item and tells the caller to carry on" {
+    provide { Rig } {
+        as_tohru()
+        let record = carry_out(["--item", "#1212"], { mut _world => () })?
+        let text = after(calls_of(ORCA_IDE, "agent")[0], "--text")
+        assert text == "[orca-restart] Orca restarted. Woke 0 agent(s); skipped 0. Log: ${record.plan.paths.log} Check that Orca is healthy and update item #1212 with this outcome. The restart interrupted your turn: check your current state and continue where you left off. This is orca-restart's automated report of run ${record.plan.id}, not a new request from Jesse."
+        assert record.notification is .Some(note) && note.result == .Delivered && note.detail == "delivered to orca_session_id:$SELF (request req-1)"
+    }
+}
+
+test "a restart from a group room needs another chat for the report" {
+    provide { Rig } {
+        as_tohru()
+        std.sys.Env.Test.set("ORCA_AGENT_SESSION_ID", "bot-group-member-1")
+        assert says(begin([]), "can't deliver the report to a group room")
+        assert calls_of("systemd-run", "").is_empty()
+        let _ = carry_out(["--notify-chat", "home-1"], { mut _world => () })?
+        assert sent_to() == ["home-1"]
+    }
+}
+
+test "an unconfirmed report only replays its own request" {
+    provide { Rig } {
+        as_tohru()
+        let record = carry_out([], { mut world =>
+            world.sends = [Ran {
+                status: 1,
+                stdout: "{\"ok\":false,\"error\":{\"code\":\"runtime_timeout\",\"message\":\"timed out\",\"data\":{\"orchestrationRequestId\":\"req-9\"}}}",
+                stderr: "",
+            }]
+        })?
+        let sends = calls_of(ORCA_IDE, "agent")
+        assert sends.len() == 2
+        assert !sends[0].contains("--retry-request") && after(sends[1], "--retry-request") == "req-9"
+        assert record.notification is .Some(note) && note.result == .Delivered
+    }
+}
+
+test "a report that can't be replayed isn't sent again, and alerts" {
+    provide { Rig } {
+        as_tohru()
+        let record = carry_out([], { mut world => world.sends = [Ran { status: 124, stdout: "", stderr: "killed" }] })?
+        assert record.outcome == .Succeeded && sent_to().len() == 1
+        assert record.notification is .Some(note) && note.detail == "unconfirmed without a request ID to replay (exit 124: killed); not resending"
+        let alert = calls_of("tohru", "")[0].clone()
+        assert after(alert, "--title") == "Orca restarted"
+        assert alert[alert.len() - 1].ends_with(" The report to chat $SELF was not delivered.")
+    }
+}
+
+test "a refused report fails once, and alerts" {
+    provide { Rig } {
+        as_tohru()
+        let record = carry_out([], { mut world =>
+            world.sends = [answered("{\"ok\":true,\"result\":{\"status\":\"refused\",\"code\":\"terminal_agent\",\"message\":\"Terminal agents are refused\"}}")]
+        })?
+        assert sent_to().len() == 1 && calls_of("tohru", "").len() == 1
+        assert record.notification is .Some(note) && note.detail == "refused: terminal_agent: Terminal agents are refused"
+    }
+}
+
+test "a working chat that gets the report is woken only by it" {
+    provide { Rig } {
+        as_tohru()
+        change({ mut world => world.agents = worktrees([chat("home-2", "working", ""), chat("b", "working", "")]) })
+        let record = carry_out(["--notify-chat", "orca_session_id:home-2"], { mut world => world.listings = [worktrees([])] })?
+        assert sent_to() == ["b", "home-2"]
+        assert record.plan.skipped[0].reason == .Some("gets the restart report instead")
+        assert !after(calls_of(ORCA_IDE, "agent")[1], "--text").contains("interrupted your turn")
+    }
+}
+
+test "a paused bot isn't woken; the alert carries the outcome" {
+    provide { Rig } {
+        as_tohru()
+        let record = carry_out(["--notify-bot", "Elma", "--notify-chat", "elma-home"], { mut _world => () })?
+        assert sent_to().is_empty() && calls_of("tohru", "").len() == 1
+        assert record.notification is .Some(note) && note.detail.contains("bot Elma is paused")
+    }
+}
+
+test "the owner gets a report only in a chat they name" {
+    provide { Rig } {
+        std.sys.Env.Test.set("XDG_STATE_HOME", "/state")
+        change({ mut world => world.interactive = true })
+        assert begin([]).is_none()
+        let record = saved(record_path())?
+        assert record.plan.notify.is_none()
+        assert std.sys.Fs.read_text(record.plan.paths.log)?.contains("Report: no chat to report to")
+    }
+}
+
+test "reads this process from the system" {
+    provide { std.sys.SystemEnv, std.sys.SystemStdio, std.sys.SystemProcess, std.sys.SystemFs, Kernel, Live } {
+        let pid = Host.pid()
+        assert Host.started(pid).is_some() && Host.parent(pid).is_some()
+        assert Host.folder(pid) == .Some(std.sys.Fs.resolve(".")?)
+        assert Host.executable(pid).is_some()
+        assert !(Host.command(pid) ?? "").is_empty()
+        assert Host.started(4194305).is_none() && Host.parent(4194305).is_none()
+        assert Host.is_executable("/bin/sh") && !Host.is_executable("/etc/passwd")
+    }
+}

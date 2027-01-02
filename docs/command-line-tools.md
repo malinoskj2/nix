@@ -12,13 +12,15 @@ Tools in another language stay in it until they are ported.
   programs for anything secret or encrypted.
 - Its ownership checker still accepts some unsafe programs, so a passing build
   doesn't prove memory safety.
-- `pkgs.blood` is x86_64 Linux only, so a tool that `mac-vm` or `pi` installs
-  can't move to Blood yet.
+- `pkgs.blood` is the official x86_64 and arm64 Linux release, so tools that
+  `mac-vm` or `pi` installs can be written in it. `home` can't run the arm64
+  one: `checks.aarch64-linux` tests it on `mac-vm` or GitHub's arm64 runner.
 - If Blood can't do something a tool needs, leave the tool as it is and report it.
 
 ## Standard
 
 1. **Help.** `-h` and `--help` work at every level, print on stdout and exit 0.
+   `tool help` is the same as `tool --help`.
    Help describes each command and option, gives the defaults and has an example.
 2. **Arguments.** Every argument is used or refused, including extra ones and
    repeated options. A value that looks like an option, such as `--x` or `-x`, is
@@ -60,19 +62,32 @@ in [`pkgs/cli/blood-kit`](../pkgs/cli/blood-kit), adds what the standard needs:
 | Call | Use |
 | --- | --- |
 | `kit.run<Args>(name) { args => try work(args) }` | Parses, runs, reports and picks the exit code |
+| `kit.run_for_code<Args>(name) { args => try work(args) }` | The same when `work` answers the exit code itself |
+| `kit.run_args_for_code<Args>(name, args) { args => try work(args) }` | The same with a command line the tool changed first |
 | `fail kit.failed(message)`, `fail kit.usage(message)` | Stop with exit 1 or 2 |
 | `kit.print(text)`, `kit.print_json(value)` | Write data to stdout |
 | `kit.capture(argv, seconds)` | Run a program and take its output, with a time limit |
 | `kit.outcome(argv, seconds)` | The same when its exit code is an answer |
 | `kit.orca(args)` | Run an Orca command and take its result. Add `orca-json` to `runtimeInputs` |
+| `kit.orca_reply(args, seconds)` | The same when Orca's refusal is an answer, with a time limit |
+| `kit.Http.send(request)` | Make a web request through `curl`, which does the TLS and keeps headers out of the process list. Add `curl` to `runtimeInputs` |
 | `kit.Scripted(answers)` | Replace those programs in tests |
+| `kit.Recorded(exchanges)` | Replace web servers in tests |
 
 Only the top-level help shows `after_help`, so put an example for each subcommand
 there.
 
+Code that only some tools share goes in a library of its own, built with
+`blood-kit.buildLibrary`. A tool names it in `libraries` and in its `deps`.
+
+Blood has more packages, such as `toml`, outside its standard library. Depend on
+one with `source: .Blood` in `package.blood`, name it in `buildTool`'s `packages`
+so the Nix build gets it, and run `blood pkg lock` to record it in
+`pkgs/package.lock`.
+
 `pkgs/workspace.blood` joins the tools for work outside Nix. In a tool's folder,
 run `blood test`, `blood lint` and `blood build -o /tmp/tool`. Nix gives each tool
-only its own folder and `kit`, so a change to one tool never rebuilds another:
+only its own folder, its `libraries` and `kit`, so a change to one tool never rebuilds another:
 
 ```sh
 nix build '.#game-latency-check'
@@ -80,7 +95,14 @@ nix build '.#game-latency-check.tests.unit'
 ```
 
 `tests.unit` runs the tool's tests and lints, then checks help, refused options,
-exit codes and JSON errors on the built program. Add it to `flake/checks.nix`.
+exit codes and JSON errors on the built program. A tool that hands its whole
+command line to another program sets `passesArguments = true` in `buildTool`, which
+skips those last checks. Add `tests.unit` to `flake/checks.nix`, for both systems
+if `mac-vm` or `pi` installs the tool.
+
+Test real processes, files and signals on the built program: pass `buildTool` a
+`tests` function that takes the tool and returns more derivations for
+`passthru.tests`.
 
 Blood moves only when someone moves it ([updating.md](updating.md)). Build every
 Blood tool's tests when you do.

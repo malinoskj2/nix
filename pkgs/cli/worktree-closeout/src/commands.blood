@@ -1,0 +1,73 @@
+namespace closeout
+
+/// A program to run. Its errors go to standard error unless `quiet` drops them or `merged` adds them
+/// to the output.
+struct Job {
+    argv: Vec<str>
+    folder: str = ""
+    input: Vec<u8> = []
+    /// Stop it after this many seconds, unless 0.
+    seconds: u64 = 0
+    quiet: bool = false
+    merged: bool = false
+}
+
+struct Ended { code: u8, output: Vec<u8> }
+
+fn Ended.text(ended: Ended) -> str fails { kit.Failed } {
+    std.bytes.to_str(ended.output) catch { _ => fail kit.failed("a program printed a name that is not UTF-8") }
+}
+
+/// The NUL-terminated names a program printed.
+fn Ended.names(ended: Ended) -> Vec<str> fails { kit.Failed } {
+    let printed = ended.text()?
+    let names: Vec<str> = []
+    for name in printed.split("\0") { if !name.is_empty() { names.push(name.clone()) } }
+    names
+}
+
+/// Runs the program to its end. A stop signal waits for that, so closeout never leaves Git or rsync
+/// half done. Ctrl-C reaches the program too, through the terminal.
+fn finish(job: Job) -> Ended needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let argv: Vec<str> = []
+    // A sandbox can swap a FIFO in for a file after it was checked, and opening one blocks. Without
+    // --foreground, timeout moves the program out of the terminal's process group, and Ctrl-C would
+    // leave it running.
+    if job.seconds > 0 {
+        argv.push("timeout")
+        if std.sys.Stdio.is_tty(0) || std.sys.Stdio.is_tty(1) || std.sys.Stdio.is_tty(2) { argv.push("--foreground") }
+        argv.append_cloned(["--kill-after=5", "${job.seconds}"])
+    }
+    argv.append_cloned(job.argv)
+    let command = std.sys.argv_command(argv)
+    command.cwd = job.folder.clone()
+    let options = std.sys.SpawnOptions {
+        stdin: if job.input.is_empty() { .Inherit } else { .Pipe }, stdout: .Capture,
+        stderr: if job.merged { .MergeStdout } else if job.quiet { .Null } else { .Inherit }, own_group: false, reset_sigpipe: true,
+    }
+    let child = std.sys.spawn_io(command, options) catch { error => fail cannot_run(argv[0], error) }
+    if !job.input.is_empty() {
+        // A program that stops reading early says why in its own way.
+        child.write_all(job.input) ?? ()
+        child.close_stdin()
+    }
+    let output = std.bytes.Bytes.new()
+    while (child.read_stdout_some(mut output) ?? 0) > 0 {}
+    let code = match child.close_exit() catch { error => fail cannot_run(argv[0], error) } {
+        .Code(code) => code,
+        .Signal(number) => 128 + number,
+        .Unknown => 1,
+    }
+    Ended { code, output: output.view_of().to_vec() }
+}
+
+priv fn cannot_run(program: str, error: std.sys.IoError) -> kit.Failed {
+    if error.kind == .NotFound { kit.failed("$program is not installed or not on PATH") } else { kit.failed("cannot run $program: ${error.kind.message()}") }
+}
+
+/// Fails once a stop signal has arrived.
+fn check_signals(signals: std.sys.SignalWatcher) needs { std.sys.Signals } fails { kit.Failed } {
+    if (std.sys.Signals.try_recv(signals) ?? .None) is .Some(signal) {
+        fail kit.Failed { kind: "stopped", message: "stopped by a signal", code: 128 + signal.number().to_u8() }
+    }
+}

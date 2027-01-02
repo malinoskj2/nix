@@ -24,7 +24,7 @@ class LauncherAntigravityStore(launcher.LauncherOpenCode):
 
     def refused(self):
         result = subprocess.run(
-            ["bash", "-o", "errexit", "-o", "nounset", "-o", "pipefail", str(self.script), "--antigravity"],
+            [*launcher.LAUNCHER, "--antigravity"],
             cwd=self.home,
             env=self.env,
             capture_output=True,

@@ -1,0 +1,20 @@
+namespace job
+
+/// Linux calls the standard library has no binding for.
+pub extern service Kernel {
+    fn pidfd_open(pid: i32, flags: u32) -> i32 fails { std.os.Errno } = "pidfd_open"
+    fn statfs(@ptr path: [u8], mut into: Mounted) -> i32 fails { std.os.Errno } = "statfs"
+    fn close(fd: i32) -> i32 fails { std.os.Errno } = "close"
+}
+
+/// `struct statfs`. Only the filesystem type is used, and the rest is room for the kernel to fill.
+@repr(C)
+pub struct Mounted { pub kind: i64, pub rest: [u64; 31] }
+
+// ext, btrfs, XFS, tmpfs and the sandbox's overlay keep an inode's identity.
+const LOCAL: [i64; 5] = [0xef53, 0x9123683e, 0x58465342, 0x01021994, 0x794c7630]
+
+fn is_local(path: str) -> bool needs { Kernel } {
+    let mounted = Mounted { kind: 0, rest: [0; 31] }
+    (try Kernel.statfs(std.bytes.of_str("$path\0"), mut mounted)).is_ok() && LOCAL.to_vec().contains(mounted.kind)
+}

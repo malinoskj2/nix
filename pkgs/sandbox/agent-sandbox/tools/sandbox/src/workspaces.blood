@@ -1,0 +1,57 @@
+namespace sandbox
+
+/// The folder this program runs in, with every link resolved.
+pub fn here() -> str needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.resolve(".") catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read the current folder: ${kind.message()}"),
+    }
+}
+
+/// The innermost workspace in `steam-worktrees` that holds `folder`. Listed workspaces keep the
+/// private home they had when Steam was opt-in. A listed link never counts.
+pub fn steam_workspace(places: Places, folder: str) -> Option<str> needs { std.sys.Fs } {
+    let listed = std.sys.Fs.read_text("${places.config}/agent-sandbox/steam-worktrees") catch {
+        std.sys.IoError { .. } => return .None,
+        std.Malformed => return .None,
+    }
+    let approved: Option<str> = .None
+    for entry in listed.lines() {
+        if !entry.starts_with("/") || entry == "/" || entry.len() <= (approved ?? "").len() { continue }
+        if (folder == entry || folder.starts_with("$entry/")) && is_real_folder(entry) { approved = .Some(entry.clone()) }
+    }
+    approved
+}
+
+pub fn is_real_folder(path: str) -> bool needs { std.sys.Fs } {
+    let found = std.sys.Fs.stat(path) catch { std.sys.IoError { .. } => return false }
+    let real = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => return false }
+    found.kind is .Dir && real == path
+}
+
+/// Where a listed workspace keeps its private home.
+pub fn Places.workspace_state(places: Places, workspace: str) -> str {
+    "${places.data}/steam-workspaces/${digest(workspace)}"
+}
+
+/// Makes a listed workspace's private home, refusing any link on the way.
+pub fn prepare_workspace_home(state: str) needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    mount_points(state, "dir", ["home"])?
+    for folder in [std.path.parent(state) ?? state, state.clone()] {
+        if problem(["chmod", "700", "--", folder.clone()]) is .Some(why) { fail kit.failed(why) }
+    }
+}
+
+/// Makes each of `paths` below `root`, as a "dir" or a "file", where it is missing. It goes one step
+/// at a time and never through a link, since a sandbox can write to the folders above it.
+pub fn mount_points(root: str, kind: str, paths: [str]) needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    let command = argv(["node", "--", setting("AGENT_SANDBOX_MOUNT_POINT") ?? "", root.clone(), kind.clone()], paths)
+    let output = kit.outcome(command, 60)?
+    if output.status is .Code(0) { return }
+    fail kit.failed(std.text.strip_prefix(output.stderr.trim(), "agent-sandbox: ") ?? output.stderr.trim())
+}
+
+pub fn digest(text: str) -> str {
+    let bytes: Vec<u8> = []
+    for byte in std.crypto.sha256(path(text).view_of()) { bytes.push(byte) }
+    std.text.to_hex(bytes)
+}

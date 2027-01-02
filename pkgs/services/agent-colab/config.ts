@@ -12,7 +12,8 @@ export interface Config {
   machineHosts: string[];
   // Compute units an hour, used when Google doesn't report the account's rate.
   gpus: Record<string, number>;
-  unitsPerDay: number;
+  // Null means no limit.
+  unitsPerDay: number | null;
   resultDays: number;
   maxResultBytes: number;
   maxFileBytes: number;
@@ -60,7 +61,7 @@ export function parseConfig(value: unknown): Config {
     tokenUrl: address(raw["tokenUrl"], "https://oauth2.googleapis.com/token").href,
     machineHosts: hosts,
     gpus,
-    unitsPerDay: positive(raw["unitsPerDay"], "unitsPerDay"),
+    unitsPerDay: raw["unitsPerDay"] === null ? null : positive(raw["unitsPerDay"], "unitsPerDay"),
     resultDays: positive(raw["resultDays"] ?? 7, "resultDays"),
     maxResultBytes: positive(raw["maxResultBytes"] ?? 20 * GIB, "maxResultBytes"),
     maxFileBytes: positive(raw["maxFileBytes"] ?? 10 * GIB, "maxFileBytes"),

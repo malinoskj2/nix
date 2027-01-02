@@ -1,0 +1,91 @@
+namespace restart
+
+@derive(Copy, Eq, Show, std.Json)
+@std.Json(rename_all: "lowercase")
+pub enum Caller { Tohru, Owner }
+
+fn Caller.name(caller: Caller) -> str { if caller == .Tohru { "tohru" } else { "owner" } }
+
+const SANDBOX_FILES: [str; 2] = ["/.dockerenv", "/run/.containerenv"]
+const AGENT_VARIABLES: [str; 8] = [
+    "CLAUDECODE", "CLAUDE_CODE_ENTRYPOINT", "CODEX_THREAD_ID", "CODEX_SANDBOX", "OPENCODE", "GEMINI_CLI",
+    "ORCA_AGENT_SESSION_ID", "ORCA_STRUCTURED_SESSION",
+]
+const AGENT_COMMANDS: [str; 7] = ["claude", "codex", "opencode", "opencode2", "agy", "antigravity", "gemini"]
+const DEEPEST_ANCESTOR: u64 = 64
+
+/// Refuses inside a sandbox, whose own user manager and processes aren't Orca's.
+fn refuse_sandbox() needs { Host, std.sys.Env } fails { kit.Failed } {
+    if sandbox_reason() is .Some(reason) { fail kit.failed("refusing inside an agent sandbox: $reason") }
+}
+
+priv fn sandbox_reason() -> Option<str> needs { Host, std.sys.Env } {
+    for (name, value) in std.sys.Env.vars() {
+        if name.starts_with("AGENT_SANDBOX") && !value.is_empty() { return .Some("$name is set") }
+    }
+    if std.sys.Env.var_non_empty("container").is_some() { return .Some("the container variable is set") }
+    for file in SANDBOX_FILES { if Host.exists(file) { return .Some("$file exists") } }
+    let bus = "/run/user/${Host.uid()}/systemd/private"
+    if Host.exists(bus) { .None } else { .Some("the host's systemd user manager is missing ($bus)") }
+}
+
+priv fn ancestors() -> Vec<u64> needs { Host } {
+    let chain: Vec<u64> = []
+    let pid: Option<u64> = .Some(Host.pid())
+    while chain.len() < DEEPEST_ANCESTOR {
+        let .Some(each) = pid else { break }
+        if each <= 1 { break }
+        chain.push(each)
+        pid = Host.parent(each)
+    }
+    chain
+}
+
+/// The bots whose folders this runs under.
+priv fn bot_homes(chain: Vec<u64>) -> Vec<str> needs { Host } {
+    let bots = std.path.join(Host.home(), ".orca/bots")
+    let found: Vec<str> = []
+    for pid in chain {
+        let folder = Host.folder(pid) ?? ""
+        let name = if folder == bots {
+            "(bots directory)"
+        } else if folder.starts_with("$bots/") {
+            folder[bots.len() + 1..folder.len()].clone().split("/")[0].clone()
+        } else {
+            continue
+        }
+        if !found.contains(name) { found.push(name) }
+    }
+    found
+}
+
+priv fn agent_marker(chain: Vec<u64>) -> Option<str> needs { Host, std.sys.Env } {
+    for name in AGENT_VARIABLES {
+        if std.sys.Env.var_non_empty(name).is_some() { return .Some("this is an agent session ($name is set)") }
+    }
+    for pid in chain {
+        let command = Host.command(pid) ?? ""
+        if AGENT_COMMANDS.to_vec().contains(command) { return .Some("this runs under the agent $command (pid $pid)") }
+    }
+    .None
+}
+
+/// Who runs this: Tohru on the host, or the owner at a terminal. Everyone else is refused.
+fn authorize() -> Caller needs { Host, std.sys.Env } fails { kit.Failed } {
+    refuse_sandbox()?
+    let chain = ancestors()
+    let bots = bot_homes(chain)
+    let others: Vec<str> = []
+    for bot in bots { if bot != "tohru" { others.push(bot.clone()) } }
+    if !others.is_empty() { fail kit.failed("only Tohru may restart Orca; this runs under bot ${std.text.join(others, ", ")}") }
+    if std.sys.Env.var_non_empty("ORCA_BOT_TOOLS_TOKEN").is_some() {
+        if bots.is_empty() {
+            fail kit.failed("only Tohru may restart Orca; this bot session was not started in ~/.orca/bots/tohru")
+        }
+        return .Tohru
+    }
+    if !bots.is_empty() { fail kit.failed("Tohru's home without ORCA_BOT_TOOLS_TOKEN: not a Tohru session") }
+    if agent_marker(chain) is .Some(marker) { fail kit.failed("only Tohru may restart Orca; $marker") }
+    if !Host.interactive() { fail kit.failed("outside Tohru, run it yourself from an interactive terminal") }
+    .Owner
+}

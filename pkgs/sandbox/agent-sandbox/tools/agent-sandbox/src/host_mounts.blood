@@ -1,0 +1,182 @@
+namespace launcher
+
+const ATTACHMENTS: [str; 2] = ["agent-session-attachments", "native-chat-pastes"]
+
+fn Launch.mount_shared_folders(mut launch: Launch) needs { std.sys.Fs } {
+    // Host Claude in Tohru's and Chad's homes loads CLAUDE.md, rules, skills and commands from
+    // every parent directory, so the bots directory itself stays read-only and only the other
+    // homes in it are writable.
+    let bots = "${launch.places.home}/.orca/bots"
+    for folder in launch.shared.clone() {
+        if folder == bots { launch.read_only_volume(folder, folder) } else { launch.volume(folder, folder) }
+    }
+    for name in names_in(bots) {
+        let folder = "$bots/$name"
+        if name.contains(":") || name.contains(",") || !sandbox.is_real_folder(folder) || launch.is_protected(folder) { continue }
+        launch.volume(folder, folder)
+    }
+}
+
+fn Launch.mount_protected_homes(mut launch: Launch) needs { std.sys.Fs } fails { kit.Failed } {
+    for folder in launch.protected.clone() {
+        if sandbox.is_real_folder(folder) { launch.read_only_volume(folder, folder) } else if is_taken(folder) {
+            fail kit.usage("refusing to start: $folder is not a plain directory")
+        }
+    }
+}
+
+/// Mounts the media host's shares, this host's secrets for agents and its 32-bit graphics driver.
+fn Launch.mount_host_services(mut launch: Launch) needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    if !launch.work {
+        // The media host's NFS share is automounted, and binding a directory inside it keeps it
+        // mounted while the sandbox runs. Skip it when the host is unreachable.
+        let share = "/mnt/media3/agent-sandbox"
+        if is_reachable(share, 15) { launch.volume(share, share) }
+        let archive = "/mnt/media3/agent"
+        if is_reachable("/mnt/media3", 15) && is_on_nfs("/mnt/media3") && holds(["timeout", "15", "mkdir", "-p", archive.clone()], 25) {
+            launch.option(["--mount", "type=bind,src=$archive,dst=$archive"])
+        }
+        // The media host's library, read-only. Only the NFS mount itself is bound, never the
+        // automount point beneath it or anything the host mounts inside it; NFS submounts the
+        // container crosses into inherit the bind's read-only flag, and a user namespace can't
+        // clear it. Looking inside it mounts an idle automount. The share is a hard mount, so every
+        // access is bounded.
+        let library = sandbox.setting("AGENT_SANDBOX_MEDIA_LIBRARY") ?? "/mnt/media"
+        if is_reachable("$library/.", 15) && is_nfs_library(library) {
+            launch.option(["--mount", "type=bind,src=$library,dst=$library,readonly,bind-recursive=disabled"])
+        }
+    }
+    let status = "/mnt/media3/.media-inspect"
+    if is_reachable(status, 5) && is_on_nfs(status) {
+        launch.option(["--mount", "type=bind,src=$status,dst=/run/media-inspect,readonly"])
+    }
+    // Only the secrets the owner opted in with `secret allow-agents`, mode 0400 for this user.
+    let secrets = "/run/secrets-agents"
+    if sandbox.is_real_folder(secrets) { launch.option(["--mount", "type=bind,src=$secrets,dst=$secrets,readonly"]) }
+    // The NVIDIA CDI spec mounts only the 64-bit driver; Steam's 32-bit client needs the other half.
+    if is_present("/run/opengl-driver-32") { launch.read_only_volume("/run/opengl-driver-32", "/run/opengl-driver-32") }
+}
+
+priv fn is_on_nfs(path: str) -> bool needs { std.sys.Process } {
+    holds(["findmnt", "-rn", "-T", path.clone(), "-t", "nfs,nfs4"], 30)
+}
+
+priv fn is_nfs_library(path: str) -> bool needs { std.sys.Process } {
+    let real = try kit.capture(["timeout", "15", "realpath", "-e", "--", path.clone()], 25)
+    if !(real is .Ok(found) && found == "$path\n") { return false }
+    for kind in mounted_kinds(path) { if kind == "nfs" || kind == "nfs4" { return true } }
+    false
+}
+
+/// The filesystems mounted right at `path`.
+fn mounted_kinds(path: str) -> Vec<str> needs { std.sys.Process } {
+    sandbox.lines(["findmnt", "-rn", "-M", path.clone(), "-o", "FSTYPE"]) catch { kit.Failed { .. } => [] }
+}
+
+/// Mounts what the host keeps for sandboxes in its home: configuration, tools and sign-ins.
+fn Launch.mount_host_home(mut launch: Launch)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let home = launch.places.home.clone()
+    launch.mount_read_only("$home/.config/git", "$home/.config/git")
+    launch.mount_dev_bin()?
+    // Home Manager writes the image tag it installs here, so a session can tell it runs a stale image.
+    launch.mount_read_only("$home/.config/agent-sandbox", "/run/agent-sandbox-host")
+    launch.mount_read_only("$home/.config/last30days/.env", "$home/.config/last30days/.env")
+    if !launch.work { launch.mount_gflow()? }
+    let orca = launch.orca.clone()
+    launch.mount_read_only("${launch.made.relay}/data", orca)
+    // Chat hands agents the files people attach or paste by their path in Orca's profile.
+    for name in ATTACHMENTS {
+        if is_dir("$orca/$name") {
+            launch.point_in_orca("$orca/$name")?
+            launch.read_only_volume("$orca/$name", "$orca/$name")
+        }
+    }
+}
+
+/// Where the host keeps the tools agents installed.
+fn Launch.dev_bin(launch: Launch) -> str needs { std.sys.Env } {
+    sandbox.setting("DEV_BIN") ?? "${launch.places.home}/.local/dev-bin"
+}
+
+/// Sandboxes run the tools agents installed but never write them: a host directory on PATH that a
+/// sandbox could write would run its code on the host. They install through this sandbox's own
+/// dev-bin server, which copies only from its worktree.
+priv fn Launch.mount_dev_bin(mut launch: Launch) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let tools = launch.dev_bin()
+    if !is_mountable(tools) || "/$tools/".contains("/../") || !sandbox.is_real_folder(tools) || launch.exposes(tools) { return }
+    launch.mount_read_only(tools, tools)
+    let sockets = "${launch.places.runtime}/agent-sandbox-dev-bin"
+    own_dir(sockets)?
+    own_dir("$sockets-logs")?
+    let folder = temporary_dir("$sockets/XXXXXXXX")?
+    launch.made.dev_bin = folder.clone()
+    launch.variable("DEV_BIN", tools)
+    launch.variable("DEV_BIN_SOCKET", "/run/dev-bin/dev-bin.sock")
+    launch.read_only_volume(folder, "/run/dev-bin")
+}
+
+/// The dev-bin server's log, outside its socket directory, which the sandbox sees.
+fn Launch.dev_bin_log(launch: Launch) -> str {
+    let name = std.path.file_name_in(.Posix, launch.made.dev_bin) ?? ""
+    "${launch.places.runtime}/agent-sandbox-dev-bin-logs/$name.log"
+}
+
+/// The Google Flow profile signed in on the host. Writable: gflow's lease, its database and Chrome
+/// all write there. Made now so a later sign-in still reaches this sandbox.
+priv fn Launch.mount_gflow(mut launch: Launch) needs { std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    let share = "${launch.places.home}/.local/share"
+    let profile = "$share/gflow-cli"
+    if !is_taken(profile) {
+        make_dir(share)?
+        make_private_dir(profile)?
+    }
+    if !sandbox.is_real_folder(profile) {
+        warn("not mounting $profile: not a plain directory")
+        return
+    }
+    launch.point(profile, profile)
+    launch.mount("$profile:$profile")
+}
+
+/// The display draws text, icons and Hyprland's compositing the way the desktop does: its fonts
+/// and their rendering settings, its desktop entries and icon themes, and its Hyprland look.lua.
+fn Launch.mount_desktop_look(mut launch: Launch) needs { std.sys.Env, std.sys.Fs } {
+    let home = launch.places.home.clone()
+    if is_file("/etc/fonts/fonts.conf") {
+        launch.read_only_volume("/etc/fonts", "/etc/fonts")
+        launch.variable("FONTCONFIG_FILE", "/etc/fonts/fonts.conf")
+    }
+    launch.mount_read_only("$home/.config/fontconfig", "$home/.config/fontconfig")
+    launch.mount_read_only("$home/.local/share/fonts", "$home/.local/share/fonts")
+    if is_file("$home/.config/hypr/look.lua") { launch.mount_read_only("$home/.config/hypr", "/run/host-hypr") }
+    // The profiles these name aren't mounted, so their store paths stand in for them.
+    let folders: Vec<str> = []
+    for named in (std.sys.Env.var("XDG_DATA_DIRS") ?? "").split(":") {
+        let real = std.sys.Fs.resolve(named) catch { std.sys.IoError { .. } => continue }
+        if real.starts_with("/nix/store/") && is_present(real) { folders.push(real) }
+    }
+    if !folders.is_empty() { launch.variable("XDG_DATA_DIRS", std.text.join(folders, ":")) }
+}
+
+/// The shared s&box SDK, read-only both where it was built and at a fixed path; its tools give
+/// every editor, game and server process a writable overlay of its own. Only a plain directory
+/// inside a shared mount qualifies, so a replaced path exposes nothing sandboxes can't already read.
+fn Launch.mount_sbox(mut launch: Launch) needs { std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    let setting = "${launch.places.home}/.config/agent-sandbox/sbox-root"
+    if launch.work || !has_content(setting) { return }
+    let sdk = read(setting)?.trim()
+    let shared = false
+    for folder in launch.shared { if sdk.starts_with("$folder/") { shared = true } }
+    if !shared || sdk.contains(":") || sdk.contains(",") || !is_dir("$sdk/game") || !sandbox.is_real_folder(sdk)
+        || launch.is_protected(sdk)
+    {
+        warn("not mounting the s&box SDK: $sdk is not a plain SDK directory in a shared mount")
+        return
+    }
+    for at in [sdk.clone(), "/opt/sbox"] {
+        launch.mount("$sdk:$at:ro")
+    }
+}

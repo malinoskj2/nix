@@ -1,0 +1,334 @@
+namespace closeout
+
+/// One worktree on its way out.
+struct Closeout {
+    args: Args
+    landing: Option<Landing>
+    /// The worktree as Orca described it at the start.
+    info: std.json.Value
+    /// Where the checkout is now, and where it was.
+    path: str
+    original: str
+    main: str
+    /// The worktree's own folder in the main checkout's .git.
+    admin: str
+    /// The folder in the main checkout that keeps the worktree's files.
+    archive: str
+    head: str = ""
+    /// What Orca said about the workers at the first check.
+    workers: str = ""
+    quarantine: Option<str> = .None
+    skipped: Vec<Skipped> = []
+}
+
+/// A file below the checkout and where its copy belongs.
+priv struct Copy { source: str, target: str }
+
+fn close_out(args: Args, landing: Option<Landing>, selector: str, signals: std.sys.SignalWatcher)
+    needs { Proc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let closeout = identify(args, landing, selector)?
+    let admin = closeout.admin.clone()
+    let lock = std.sys.Fs.open(admin, .Read) catch { error => fail kit.failed("cannot open $admin: ${error.kind.message()}") }
+    defer std.sys.Fs.close(move lock) ?? ()
+    if (try std.sys.Fs.lock(lock, .ExclusiveNonBlocking)) is .Err(_) { fail kit.failed("another closeout is in progress for ${closeout.original}") }
+    let result = try closeout.proceed(signals)
+    let restored = try closeout.restore()
+    let reported = try closeout.report_skipped()
+    // A command that Ctrl-C ended looks like a failure.
+    if result is .Err(refusal) {
+        if restored is .Err(_) { std.sys.Stdio.eprintln("$TOOL: ${refusal.message}") } else { check_signals(signals)? }
+    }
+    restored?
+    result?
+    reported?
+}
+
+/// Names the checkout, its main checkout and its place in Git without trusting what a sandbox wrote.
+priv fn identify(args: Args, landing: Option<Landing>, selector: str) -> Closeout
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let info = show_worktree(selector) catch { failure => fail kit.failed("Orca doesn't know worktree $selector: ${failure.message}") }
+    let path = text(info, "path")
+    let shown = text(info, "displayName")
+    let name = if shown.is_empty() { base_name(path) } else { shown }
+    if flagged(info, "isMainWorktree", true) { fail kit.failed("$path is a main checkout") }
+    if name.contains("/") || name == "." || name == ".." || name.is_empty() { fail kit.failed("unsafe archive name") }
+    if landing is .Some(wanted) {
+        if selector != text(info, "address.worktree") { fail kit.failed("Orca checkout identity changed") }
+        let free = flagged(info, "isMainWorktree", false) && flagged(info, "isPinned", false) && flagged(info, "isArchived", false) &&
+            says(info, "head", wanted.expected) && is_empty_list(info, "childWorktreeIds") && is_empty_list(info, "linkedItems") &&
+            one_of(text(info, "workspaceStatus"), ["in-progress", "done", "completed"])
+        if !free { fail kit.failed("protected, shared or changed Orca worktree") }
+    }
+    if !is_folder(path) { fail kit.failed("$path is missing") }
+    // Sandboxes write worktrees and their main checkouts, so git never runs here with their config.
+    let project = text(info, "repoId")
+    if project.is_empty() { fail kit.failed("Orca names no project for $path") }
+    let shown_project = kit.orca(["repo", "show", "--repo", "id:$project", "--environment", "local"]) catch {
+        failure => fail kit.failed("Orca doesn't know the project of $path: ${failure.message}"),
+    }
+    let repository = text(shown_project, "repo.path")
+    if repository.is_empty() { fail kit.failed("Orca doesn't know the project of $path") }
+    let main = safe_git(["--main", repository.clone(), "--main-of", path.clone()])?.line() ?? fail kit.failed("$path is not a worktree of $repository")
+    let admin = safe_git(["--main", main.clone(), "--bare", "-C", path.clone(), "rev-parse", "--absolute-git-dir"])?.line() ??
+        fail kit.failed("can't find the Git directory of $path")
+    let place = real_path(path)?
+    if main == place { fail kit.failed("$path is a main checkout") }
+    for here in [real_path(".")?, std.sys.Env.var_non_empty("PWD") ?? "/"] {
+        for top in [path.clone(), place.clone()] {
+            if "$here/".starts_with("$top/") { fail kit.failed("run this from outside $path; removing it stops its sessions") }
+        }
+    }
+    Closeout {
+        args: args.clone(), landing: landing.clone(), info, path: path.clone(), original: path.clone(), archive: "$main/.tmp/$name", main: main.clone(), admin: admin.clone(),
+    }
+}
+
+fn safe_git(words: Vec<str>) -> Ended needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let argv: Vec<str> = ["safe-git"]
+    argv.append_cloned(words)
+    finish(Job { argv })?
+}
+
+/// The one line a program that succeeded printed.
+fn Ended.line(ended: Ended) -> Option<str> {
+    if ended.code != 0 { return .None }
+    let printed: Option<str> = try ended.text()
+    let line = (printed ?? return .None).trim().clone()
+    if line.is_empty() { .None } else { .Some(line) }
+}
+
+fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    stat is .Some(found) && found.kind == .Dir
+}
+
+/// Git on the main checkout.
+fn Closeout.git(c: Closeout, words: Vec<str>) -> Ended needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let argv: Vec<str> = ["--main", c.main.clone()]
+    argv.append_cloned(words)
+    safe_git(argv)?
+}
+
+/// Git on the checkout's commits and refs alone.
+fn Closeout.history(c: Closeout, words: Vec<str>) -> Ended needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let argv: Vec<str> = ["--bare", "-C", c.path.clone()]
+    argv.append_cloned(words)
+    c.git(argv)?
+}
+
+/// Git on the checkout and its files.
+fn Closeout.in_checkout(c: Closeout, words: Vec<str>) -> Ended needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let argv: Vec<str> = ["-C", c.path.clone()]
+    argv.append_cloned(words)
+    c.git(argv)?
+}
+
+priv fn Closeout.proceed(mut c: Closeout, signals: std.sys.SignalWatcher)
+    needs { Proc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let args = c.args.clone()
+    c.check_idle()?
+    c.head = c.history(["rev-parse", "--verify", "HEAD"])?.line() ?? fail kit.failed("can't read HEAD in ${c.path}")
+    c.check_landing()?
+    let into = c.find_destination()?
+    c.check_tracked()?
+    check_signals(signals)?
+
+    let before = c.take_inventory()?
+    let copies = c.copies(before.sorted)
+    let blockers: Vec<str> = []
+    if !args.discard_ignored { for file in before.sorted.blocked { blockers.push("ignored outside .tmp/: ${c.path}/$file") } }
+    for place in before.closed { blockers.push("read-only directory: ${c.path}/${std.text.strip_prefix(place, "./") ?? place}") }
+    let scan = c.scan()
+    for copy in copies {
+        check_archive_path(copy.target)?
+        let there = std.sys.Fs.exists(copy.target) catch { error => fail kit.failed("cannot look at ${copy.target}: ${error.kind.message()}") }
+        if there && !c.matches(copy)? { fail kit.failed("${c.path}/${copy.source} no longer matches ${copy.target}") }
+    }
+    check_signals(signals)?
+    if args.dry_run {
+        c.preview(into, before.sorted, copies, blockers)?
+        if !blockers.is_empty() { fail kit.failed("the worktree can't be closed out yet") }
+        return c.check_processes(scan)?
+    }
+    if !blockers.is_empty() {
+        for blocker in blockers { std.sys.Stdio.eprintln("$TOOL: $blocker") }
+        fail kit.failed("refusing to close out ${c.path}; nothing was copied or removed. Move ignored files you want into .tmp/ (or pass --discard-ignored to delete them) and make directories writable with chmod -R u+rwX")
+    }
+
+    copy_files(c.path, "${c.archive}/untracked", before.sorted.copy_untracked)?
+    check_signals(signals)?
+    copy_files("${c.path}/.tmp", c.archive, before.sorted.copy_temporary)?
+    check_signals(signals)?
+
+    // Even a restored move can cost Orca the original workspace lineage.
+    c.check_processes(scan)?
+    c.check_idle()?
+    check_signals(signals)?
+    c.move_aside()?
+    check_signals(signals)?
+    scan.checkout = c.path.clone()
+    c.check_processes(scan)?
+    // The original identity can disappear from worktree show after the move. Recheck its Dispatches
+    // before the final file inventory and verification.
+    c.check_workers()?
+    c.check_tracked()?
+    c.check_landing()?
+    if c.take_inventory()? != before { fail kit.failed("file inventory changed in ${c.original}; nothing was removed") }
+    for copy in copies {
+        check_archive_path(copy.target)?
+        if !c.matches(copy)? { fail kit.failed("${c.original}/${copy.source} no longer matches ${copy.target}; nothing was removed") }
+        check_signals(signals)?
+    }
+    if !copies.is_empty() { kit.print("preserved ${copies.len()} file(s) in ${c.archive}/\n")? }
+
+    let branch: Option<str> = .None
+    if args.delete_branch {
+        let named = c.in_checkout(["symbolic-ref", "--quiet", "HEAD"])?
+        if named.code > 1 { fail kit.failed("can't read branch in ${c.path}") }
+        branch = named.line()
+    }
+    c.check_processes(scan)?
+    c.check_index()?
+    c.check_landing()?
+    check_signals(signals)?
+    c.remove(branch)?
+}
+
+/// Where this scan looks and how old the checkout is.
+priv fn Closeout.scan(c: Closeout) -> Scan needs { std.sys.Process } {
+    let born = kit.capture(["stat", "-c", "%W", "--", "${c.path}/.git"], 30) ?? ""
+    let ticks = kit.capture(["getconf", "CLK_TCK"], 30) ?? ""
+    Scan {
+        checkout: c.path.clone(), original: c.original.clone(), created: std.num.parse_u64(born.trim()) ?? 0,
+        tick_rate: std.num.parse_u64(ticks.trim()) ?? 0, allow_uninspectable: c.args.allow_uninspectable,
+    }
+}
+
+priv fn Closeout.check_processes(mut c: Closeout, scan: Scan) needs { Proc, std.sys.Stdio } fails { kit.Failed } {
+    let found = scan_processes(scan)?
+    for process in found.skipped {
+        if !c.skipped.any({ known => known.pid == process.pid }) { c.skipped.push(process.clone()) }
+    }
+    for problem in found.problems { std.sys.Stdio.eprintln("$TOOL: $problem") }
+    if !found.problems.is_empty() { fail kit.failed("process scan blocked removal of ${c.original}") }
+}
+
+priv fn Closeout.report_skipped(c: Closeout) needs { std.sys.Stdio } fails { kit.Failed } {
+    let skipped = c.skipped.clone()
+    std.sort.sort_by_key(mut skipped) { process => process.pid }
+    let others: u64 = 0
+    let named: Vec<str> = []
+    for process in skipped { if process.reason is .Some(reason) { named.push(reason.clone()) } else { others += 1 } }
+    if others > 0 { kit.print("$TOOL: skipped unreadable entries for $others processes with other UIDs\n")? }
+    if !named.is_empty() { kit.print("$TOOL: skipped unreadable processes: ${std.text.join(named, " ")}\n")? }
+}
+
+priv fn Closeout.preview(c: Closeout, into: str, sorted: Sorted, copies: [Copy], blockers: [str]) needs { std.sys.Stdio } fails { kit.Failed } {
+    let lines: Vec<str> = ["worktree: ${c.path} (${text(c.info, "id")})", "merged into: $into"]
+    for copy in copies { lines.push("would copy: ${c.path}/${copy.source} -> ${copy.target}") }
+    for output in sorted.outputs { lines.push("would delete: $output") }
+    if c.args.discard_ignored { for file in sorted.blocked { lines.push("would delete ignored: ${c.path}/$file") } }
+    for blocker in blockers { lines.push("would refuse: $blocker") }
+    kit.print("${std.text.join(lines, "\n")}\n")?
+}
+
+priv fn Closeout.copies(c: Closeout, sorted: Sorted) -> Vec<Copy> {
+    let copies: Vec<Copy> = []
+    for file in sorted.copy_untracked { copies.push(Copy { source: file.clone(), target: "${c.archive}/untracked/$file" }) }
+    for file in sorted.copy_temporary { copies.push(Copy { source: ".tmp/$file", target: "${c.archive}/$file" }) }
+    copies
+}
+
+priv fn check_archive_path(target: str) needs { std.sys.Fs } fails { kit.Failed } {
+    let parent = std.path.parent(target) ?? "/"
+    if real_path(parent)? != parent { fail kit.failed("unsafe archive path $parent") }
+}
+
+/// Whether the copy is the file, byte for byte. It can already exist from an earlier attempt.
+priv fn Closeout.matches(c: Closeout, copy: Copy) -> bool needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let source = "${c.path}/${copy.source}"
+    let kinds: Option<(std.sys.FileKind, std.sys.FileKind)> = try { (std.sys.Fs.stat(source)?.kind, std.sys.Fs.stat(copy.target)?.kind) }
+    let .Some((kind, target_kind)) = kinds else { return false }
+    if kind != target_kind { return false }
+    if kind == .Symlink {
+        let links: Option<(str, str)> = try { (std.sys.Fs.read_link(source)?, std.sys.Fs.read_link(copy.target)?) }
+        return links is .Some((one, other)) && one == other
+    }
+    kind == .File && finish(Job { argv: ["cmp", "-s", "--", source, copy.target.clone()], seconds: 3600 })?.code == 0
+}
+
+priv fn copy_files(source: str, target: str, files: [str]) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    if files.is_empty() { return }
+    std.sys.Fs.make_dir_all(target) catch { error => fail kit.failed("cannot create $target: ${error.kind.message()}") }
+    let copied = finish(Job {
+        argv: [
+            "rsync", "-a", "--partial", "--ignore-existing", "--no-implied-dirs", "--from0", "--files-from=-", "--", "$source/", "$target/",
+        ],
+        input: std.bytes.of_str("${std.text.join(files.to_vec(), "\0")}\0"),
+        seconds: 3600,
+    })?
+    if copied.code != 0 { fail kit.failed("cannot back up $source to $target") }
+}
+
+/// worktree move and remove read the worktree's index, where a sandbox can swap in a FIFO.
+priv fn Closeout.check_index(c: Closeout) needs { std.sys.Fs } fails { kit.Failed } {
+    let index = "${c.admin}/index"
+    match try std.sys.Fs.stat(index) {
+        .Ok(stat) => if stat.kind != .File { fail kit.failed("$index is not a regular file") },
+        .Err(error) => if error.kind != .NotFound { fail kit.failed("cannot look at $index: ${error.kind.message()}") },
+    }
+}
+
+priv fn Closeout.move_aside(mut c: Closeout) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let quarantine = kit.capture(["mktemp", "-d", "--", "${c.path}.closeout.XXXXXXXX"], 30)?.trim().clone()
+    c.quarantine = .Some(quarantine.clone())
+    c.check_index()?
+    let moved = c.git(["-C", c.main.clone(), "worktree", "move", "--", c.path.clone(), "$quarantine/checkout"])?
+    if moved.code != 0 { fail kit.failed("can't quarantine ${c.path}") }
+    c.path = "$quarantine/checkout"
+}
+
+/// Orca identifies worktrees by path. Its removal cannot act on this renamed checkout, but Git's
+/// registration was updated by worktree move. Tracked and untracked files were checked and backed up
+/// before; without --force, git would run status inside the checkout.
+priv fn Closeout.remove(mut c: Closeout, branch: Option<str>) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let removed = c.git(["--timeout", "3600", "-C", c.main.clone(), "worktree", "remove", "--force", "--", c.path.clone()])?
+    if removed.code != 0 {
+        fail kit.failed("Git removal failed and may have partially removed the checkout. The backups in ${c.archive} remain.")
+    }
+    if std.sys.Fs.exists(c.path) ?? true { fail kit.failed("Git reported removal but ${c.path} still exists") }
+    if branch is .Some(reference) {
+        let name = std.text.strip_prefix(reference, "refs/heads/") ?? reference
+        let deleted = c.git(["-C", c.main.clone(), "branch", "-d", "--", name.clone()])?
+        kit.print(std.bytes.to_str(deleted.output) ?? "")?
+        if deleted.code != 0 { std.sys.Stdio.eprintln("$TOOL: removed the worktree and kept branch $name") }
+    }
+    kit.print("removed ${c.original}\n")?
+}
+
+/// Puts a checkout that is still in quarantine back where it was. The atomic move restores the files
+/// first. Git then fixes the expected stale link.
+priv fn Closeout.restore(c: Closeout) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let .Some(quarantine) = c.quarantine else { return }
+    defer remove_empty(quarantine)
+    if !is_folder("$quarantine/checkout") { return }
+    let moved = finish(Job { argv: ["mv", "-T", "--no-copy", "--update=none-fail", "--", "$quarantine/checkout", c.original.clone()] })?
+    if moved.code != 0 { fail kit.failed("couldn't restore ${c.original}; the checkout remains at $quarantine/checkout") }
+    let argv: Vec<str> = ["safe-git", "--main", c.main.clone(), "-C", c.main.clone(), "worktree", "repair", "--", c.original.clone()]
+    let repaired = finish(Job { argv, merged: true })?
+    for line in (std.bytes.to_str(repaired.output) ?? "").lines() {
+        if repaired.code != 0 || !line.starts_with("repair: gitdir incorrect: ") { std.sys.Stdio.eprintln(line) }
+    }
+    if repaired.code != 0 { fail kit.failed("files restored to ${c.original}; Git registration needs repair") }
+}
+
+priv fn remove_empty(folder: str) needs { std.sys.Process, std.sys.Stdio } {
+    let removed: Option<Ended> = try finish(Job { argv: ["rmdir", "--", folder.clone()], quiet: true })
+    if !(removed is .Some(ended) && ended.code == 0) { std.sys.Stdio.eprintln("$TOOL: $folder is still there") }
+}

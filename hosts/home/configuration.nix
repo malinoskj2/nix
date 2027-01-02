@@ -167,6 +167,8 @@ in
     enable = true;
     user = "jesse";
   };
+  # Until the Blood installer has been reviewed: it runs as root at boot and login.
+  secrets.installer = "bash";
   secrets.unlock = {
     enable = true;
     user = "jesse";
@@ -278,10 +280,10 @@ in
   # Parent of agent-sandbox.slice and agent-nix.slice; GameMode's hook narrows it.
   systemd.slices.agent.sliceConfig = {
     AllowedCPUs = sandboxCpus.idle;
-    # Sandboxes and builds together leave about 20G of the 94G for the desktop, Orca,
-    # Tohru's voice, system services and the kernel; the children's caps fit inside.
+    # Sandboxes and builds together leave only about 6G of the 94G uncapped. The desktop
+    # usually holds about 18G, so user.slice's MemoryLow protects it, not this cap.
     # Swap is counted separately, through the children's MemorySwapMax.
-    MemoryMax = "74G";
+    MemoryMax = "88G";
   };
 
   # agent-sandbox runs its containers under this slice.
@@ -292,17 +294,17 @@ in
     sliceConfig = {
       # No MemoryHigh: once swap is full it can't reclaim anon memory and throttles
       # every sandbox indefinitely instead of killing anything. MemoryMax reclaims
-      # too, then OOM-kills the largest process. agent.slice's 74G bounds it together
-      # with nix-daemon.
-      MemoryMax = "64G";
+      # too, then OOM-kills the largest process. The same 88G on agent.slice also
+      # counts nix-daemon.
+      MemoryMax = "88G";
 
       # Swapping out idle agents and display stacks beats OOM-killing a build.
       MemorySwapMax = "16G";
     };
   };
 
-  # The desktop isn't capped, so this only decides who gets reclaimed first
-  # under global pressure, which agent.slice's cap keeps the agents from causing.
+  # Agents can fill RAM before reaching agent.slice's cap. Under that global pressure
+  # this makes the kernel reclaim from them before the desktop.
   systemd.slices.user.sliceConfig.MemoryLow = "16G";
 
   systemd.services.agent-sandbox-gaming = {
@@ -358,7 +360,19 @@ in
   environment.systemPackages = with pkgs; [
     bot-sandbox-refresh
     main-checkout-report
-    nix-health
+    (nix-health.override {
+      disks =
+        let
+          models = config.home-manager.users.jesse.services.local-models;
+        in
+        [
+          "/"
+          "/home"
+          "/mnt/scratch"
+          models.root
+          models.stores.install
+        ];
+    })
     nix-land
     orca-restart
     repo-land

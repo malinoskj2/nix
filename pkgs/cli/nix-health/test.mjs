@@ -4,16 +4,15 @@ import { chmodSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync }
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 
-const script = resolve(process.argv[2] ?? fileURLToPath(new URL('./nix-health.sh', import.meta.url)))
+const program = resolve(process.argv[2])
 const bash = process.env.TEST_BASH ?? execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim()
 
 function stamp(daysAgo) {
   return execFileSync('date', ['-d', `${daysAgo} days ago`, '+%F %T'], { encoding: 'utf8' }).trim()
 }
 
-function health(files, workers = [], { setup, args = [] } = {}) {
+function health(files, workers = [], { setup, cleanup, args = [], env = {}, stub = {} } = {}) {
   const root = mkdtempSync(join(tmpdir(), 'nix-health-test-'))
   try {
     const bin = join(root, 'bin')
@@ -32,12 +31,13 @@ function health(files, workers = [], { setup, args = [] } = {}) {
 esac`,
       systemctl: 'exit 0',
       'main-checkout-report': 'exit 0',
+      ...stub,
     }
     for (const [name, body] of Object.entries(stubs)) {
       writeFileSync(join(bin, name), `#!${bash}\n${body}\n`)
       chmodSync(join(bin, name), 0o755)
     }
-    const result = spawnSync(bash, ['-o', 'errexit', '-o', 'nounset', '-o', 'pipefail', script, ...args], {
+    const result = spawnSync(program, args, {
       encoding: 'utf8',
       env: {
         PATH: `${bin}:${process.env.PATH}`,
@@ -45,16 +45,17 @@ esac`,
         XDG_STATE_HOME: join(root, 'state'),
         ORCA_CLI_COMMAND: join(bin, 'orca'),
         WORKER_LIST: JSON.stringify({ ok: true, result: { workers } }),
-        MODEL_ROOT: root,
-        NIX_HEALTH_MODEL_STORES: root,
+        NIX_HEALTH_DISKS: root,
         NIX_HEALTH_MIN_FREE_GIB: '0',
         NIX_HEALTH_MAX_USE_PCT: '100',
+        ...env,
       },
     })
     const section = /^## Target sweep\n([\s\S]*?)\n\n/mu.exec(result.stdout)?.[1]
     const line = /^last target-sweep: .*$/mu.exec(result.stdout)?.[0]
     return { section, line, stdout: result.stdout, stderr: result.stderr, status: result.status }
   } finally {
+    cleanup?.(join(root, 'home'))
     rmSync(root, { recursive: true, force: true })
   }
 }
@@ -114,13 +115,14 @@ test('the standalone scan accepts store chains, profiles, ordinary Nix data and 
 test('a scan failure cannot report a healthy home', () => {
   const { status, stdout } = health({}, [], {
     args: ['--persistence'],
-    setup(home, bin) {
+    setup(home) {
       mkdirSync(join(home, '.config/autostart'), { recursive: true })
-      writeFileSync(join(bin, 'find'), `#!${bash}\nexit 1\n`, { mode: 0o755 })
+      chmodSync(join(home, '.config/autostart'), 0)
     },
+    cleanup: (home) => chmodSync(join(home, '.config/autostart'), 0o700),
   })
   assert.equal(status, 1)
-  assert.match(stdout, /cannot scan .*\.config\/autostart\n\nUNHEALTHY 1\n$/u)
+  assert.match(stdout, /cannot scan .*\.config\/autostart: .*\n\nUNHEALTHY 1\n$/u)
 })
 
 test('only a stopped local worker with a missing workspace is safe to release', () => {
@@ -191,4 +193,118 @@ test('a sweep that never ran is not a problem', () => {
   const { section, line } = health({})
   assert.equal(section, undefined)
   assert.equal(line, 'last target-sweep: never')
+})
+
+const worker = (dispatchId, projection = {}) => ({
+  dispatchId, taskId: `task-${dispatchId}`, runId: 'run', terminalState: 'active',
+  projection: {
+    workspace: { id: `repo::/work/${dispatchId}` }, host: { kind: 'local' }, stage: { activity: 'working' },
+    outcome: 'in_progress', liveness: { verdict: 'live' }, attention: { categories: [] }, ...projection,
+  },
+})
+const section = (stdout, title) => new RegExp(`^## ${title}\\n([\\s\\S]*?)\\n\\n`, 'mu').exec(stdout)?.[1]
+
+test('a healthy machine says so, and its precheck has nothing to report', () => {
+  const full = health({})
+  assert.match(full.stdout, /^## Disk\n.*GiB free of .*\nlast target-sweep: never\n\nHEALTHY\n$/u)
+  assert.equal(full.status, 0)
+  const precheck = health({}, [], { args: ['--precheck'] })
+  assert.deepEqual([precheck.stdout, precheck.stderr, precheck.status], ['', '', 1])
+})
+
+test('workers on every page are checked', () => {
+  const pages = (rows, nextCursor) => JSON.stringify({ ok: true, result: { workers: rows, page: { nextCursor } } })
+  const { stdout } = health({}, [], {
+    env: { FIRST: pages([worker('first', { liveness: { verdict: 'unverifiable' } })], 'two'), SECOND: pages([worker('second', { liveness: { verdict: 'unverifiable' } })], null) },
+    stub: {
+      orca: `case "$*" in
+  *worker-list*'retained'*'--cursor two'*) printf '%s\\n' "$SECOND" ;;
+  *worker-list*'retained'*) printf '%s\\n' "$FIRST" ;;
+  *worker-list*) echo '{"ok":true,"result":{"workers":[]}}' ;;
+  *) echo '{"ok":true,"result":{"worktrees":[]}}' ;;
+esac`,
+    },
+  })
+  assert.equal(section(stdout, 'Orca workers'), ['first', 'second']
+    .map((id) => `${id} task-${id} in /work/${id}: stopped (unverifiable) without worker_done`).join('\n'))
+})
+
+test('a worker still working after a day is reported with its age', () => {
+  const created = new Date(Date.now() - 30.5 * 3_600_000).toISOString().slice(0, 19).replace('T', ' ')
+  const { stdout } = health({}, [worker('a')], {
+    env: { TASKS: JSON.stringify({ ok: true, result: { tasks: [{ id: 'task-a', created_at: created }] } }), BRIEF: '{"ok":true,"result":{"tasks":[{"id":"task-a"}]}}' },
+    stub: {
+      orca: `case "$*" in
+  *worker-list*) printf '%s\\n' "$WORKER_LIST" ;;
+  *task-list*--full*) printf '%s\\n' "$TASKS" ;;
+  *task-list*) printf '%s\\n' "$BRIEF" ;;
+  *) echo '{"ok":true,"result":{"worktrees":[]}}' ;;
+esac`,
+    },
+  })
+  assert.equal(section(stdout, 'Orca workers'), 'task-a in /work/a: still in progress after 30 h')
+})
+
+test('only quiet workspaces that may be removed are stale', () => {
+  const old = Date.now() - 5 * 86_400_000
+  const row = (displayName, rest = {}) => ({ repo: 'nix', displayName, lastActivityAt: old, ...rest })
+  const { stdout } = health({}, [], {
+    env: {
+      NIX_HEALTH_LONG_LIVED: 'kept other',
+      WORKSPACES: JSON.stringify({ ok: true, result: { worktrees: [
+        row('quiet'), row('busy', { lastActivityAt: Date.now() }), row('main', { isMainWorktree: true }), row('bot', { botHome: {} }),
+        row('archived', { isArchived: true }), row('pinned', { isPinned: true }), row('kept'), row('never', { lastActivityAt: null, createdAt: old }),
+      ] } }),
+    },
+    stub: { orca: `case "$*" in *'worktree ps'*) printf '%s\\n' "$WORKSPACES" ;; *) echo '{"ok":true,"result":{"workers":[]}}' ;; esac` },
+  })
+  const day = stamp(5).slice(0, 10)
+  assert.equal(section(stdout, 'No activity for 3 days'), ['quiet', 'never'].map((name) => `nix/${name}: no activity since ${day}`).join('\n'))
+})
+
+test('a check that cannot run is a problem, and the precheck reports it', () => {
+  const ok = '{"ok":true,"result":{"workers":[],"worktrees":[]}}'
+  const cases = [
+    ['Orca that answers nonsense', { orca: 'echo nonsense' }, {}, /cannot list active workers: [\s\S]*cannot list workspaces: /u],
+    ['Orca that refuses', { orca: `echo '{"ok":false,"error":{"code":"x","message":"not now"}}'; exit 1` }, {}, /cannot list active workers: not now\n[\s\S]*cannot list workspaces: not now\n/u],
+    ['workspaces of another shape', { orca: `case "$*" in *'worktree ps'*) echo '{"ok":true,"result":{}}' ;; *) echo '${ok}' ;; esac` }, {}, /cannot list workspaces: /u],
+    ['a worker of another shape', {}, { WORKER_LIST: '{"ok":true,"result":{"workers":[{"dispatchId":"a"}]}}' }, /cannot list active workers: /u],
+    ['systemd that fails', { systemctl: 'echo Failed to connect >&2; exit 1' }, {}, /cannot list failed system units: .*Failed to connect/u],
+    ['a missing disk', {}, { NIX_HEALTH_DISKS: '/nowhere' }, /## Low disk\n\/nowhere: missing\n/u],
+    ['df that fails', { df: 'exit 1' }, {}, /## Low disk\n.*: cannot check: /u],
+    ['a checkout report that fails', { 'main-checkout-report': 'echo broken; exit 3' }, {}, /main-checkout-report failed: broken\n/u],
+  ]
+  for (const [what, stub, env, expected] of cases) {
+    const full = health({}, [], { stub, env })
+    assert.match(full.stdout, expected, what)
+    assert.match(full.stdout, /\nUNHEALTHY \d+\n$/u, what)
+    assert.equal(full.status, 1, what)
+    const precheck = health({}, [], { stub, env, args: ['--precheck'] })
+    assert.deepEqual([precheck.stdout, precheck.status], ['', 0], what)
+  }
+})
+
+test('a limit that is not a number fails the check', () => {
+  for (const name of ['MIN_FREE_GIB', 'MAX_USE_PCT', 'STALE_DAYS', 'STUCK_HOURS', 'SWEEP_DAYS']) {
+    const env = { [`NIX_HEALTH_${name}`]: '3d' }
+    const full = health({}, [], { env })
+    assert.equal(full.status, 1)
+    assert.match(full.stderr, new RegExp(`NIX_HEALTH_${name} must be a whole number`, 'u'))
+    assert.doesNotMatch(full.stdout, /HEALTHY/u)
+    assert.equal(health({}, [], { env, args: ['--precheck'] }).status, 0)
+  }
+})
+
+test('low disks are reported with their numbers', () => {
+  const stub = { df: `printf 'Filesystem 1073741824-blocks Used Available Capacity Mounted on\\n/dev/x 100 60 40 61%% /\\n'` }
+  const low = health({}, [], { stub, env: { NIX_HEALTH_MIN_FREE_GIB: '41' } })
+  assert.match(section(low.stdout, 'Low disk'), /: 40 GiB free of 100 GiB \(61% used\)$/u)
+  assert.equal(section(health({}, [], { stub, env: { NIX_HEALTH_MIN_FREE_GIB: '40' } }).stdout, 'Low disk'), undefined)
+  assert.ok(section(health({}, [], { stub, env: { NIX_HEALTH_MAX_USE_PCT: '60' } }).stdout, 'Low disk'))
+})
+
+test('arguments beyond one mode are refused', () => {
+  for (const args of [['--persistence', '--bogus'], ['--precheck', 'x'], ['--precheck', '--persistence']]) {
+    assert.equal(health({}, [], { args }).status, 2, args.join(' '))
+  }
 })

@@ -1,0 +1,79 @@
+namespace unreal
+
+const PORT: u16 = 8000
+const URL_PATH: str = "/mcp"
+const SECTION: str = "[/Script/ModelContextProtocolEngine.ModelContextProtocolSettings]"
+const PREFERENCES: str = "Saved/Config/LinuxEditor/EditorPerProjectUserSettings.ini"
+
+@derive(Copy)
+enum Start { Create, Existing }
+
+/// Turns on the MCP plugins and server for a project, and answers its real path.
+fn prepare(input: str, start: Start) -> str
+    needs { Kernel, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let project = physical(expand_home(input)?)?
+    if !project.ends_with(".uproject") { fail kit.failed("$input is not a .uproject file") }
+    let exists = std.sys.Fs.exists(project) ?? false
+    if !exists && start is .Existing { fail kit.failed("there is no project at $project; create one with '$TOOL init'") }
+    let settings = if exists { read_json(project)? } else { new_project() }
+    write_json(project, with(settings, "Plugins", enabled_plugins(project, value_at(settings, "Plugins"))?))?
+    let preferences = std.path.join(std.path.parent(project) ?? "/", PREFERENCES)
+    write(preferences, with_server(read_if_present(preferences)? ?? ""))?
+    kit.print("Prepared $project\n")?
+    project
+}
+
+fn new_project() -> std.json.Value {
+    let fresh = std.json.object()
+    fresh.push("FileVersion", std.json.Value.from_u64(3))
+    for name in ["EngineAssociation", "Category", "Description"] { fresh.push(name, .Str { value: "" }) }
+    fresh.finish()
+}
+
+fn enabled_plugins(project: str, given: std.json.Value) -> std.json.Value fails { kit.Failed } {
+    if !given.is_null() && !given.is_array() { fail kit.failed("Plugins in $project must be a JSON array") }
+    let entries = items(given)
+    for entry in entries { if !entry.is_object() { fail kit.failed("Plugins in $project must hold JSON objects") } }
+    for plugin in PLUGINS {
+        let found = false
+        for i in 0..entries.len() {
+            if found || text_at(entries[i], "Name") != .Some(plugin.clone()) { continue }
+            entries[i] = with(entries[i], "Enabled", .Bool { value: true })
+            found = true
+        }
+        if !found {
+            let entry = std.json.object()
+            entry.push("Name", .Str { value: plugin.clone() })
+            entry.push("Enabled", .Bool { value: true })
+            entries.push(entry.finish())
+        }
+    }
+    list(entries)
+}
+
+/// The editor's preferences `text` with our values alone for the settings that start its server.
+fn with_server(text: str) -> str {
+    let ours: Vec<(str, str)> = [("bAutoStartServer", "True"), ("ServerPortNumber", "$PORT"), ("ServerUrlPath", URL_PATH)]
+    let settings: Vec<str> = []
+    for (name, value) in ours { settings.push("$name=$value") }
+    let result: Vec<str> = []
+    let inside = false
+    let found = false
+    for line in text.replace("\r\n", "\n").replace("\r", "\n").lines() {
+        let trimmed = line.trim()
+        if trimmed.starts_with("[") {
+            if inside { result.append_cloned(settings) }
+            inside = trimmed == SECTION
+            found = found || inside
+        }
+        let name = line.split("=")[0].trim()
+        let is_ours = false
+        for (key, _) in ours { is_ours = is_ours || key == name }
+        if !inside || !is_ours { result.push(line.clone()) }
+    }
+    if !found { result.append_cloned(["", SECTION]) }
+    if inside || !found { result.append_cloned(settings) }
+    "${std.text.join(result, "\n")}\n"
+}

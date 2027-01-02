@@ -1,0 +1,210 @@
+namespace hostgit
+
+/// Takes this process's place, or answers its exit code when the command needed more than one.
+fn Session.dispatch(mut session: Session, args: [std.bytes.Bytes]) -> u8
+    needs { Posix, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Stop }
+{
+    if asks_for_help(args) { fail session.jailed(args) }
+    let command = if args.is_empty() { "" } else { text(args[0]) }
+    match command {
+        // The host only runs what needs the network or the credential helpers, and worktree list. None
+        // of these commands reads attributes, runs a diff driver or textconv, or formats commits;
+        // pagers, editors, hooks, housekeeping and transports are pinned.
+        "push" => session.push(args)?,
+        "fetch" => fail session.hosted(args),
+        "ls-remote" | "credential" | "version" | "--version" | "-v" | "" => fail session.free(args).replace(),
+        "remote" => session.remote(args)?,
+        "worktree" => session.worktree(args)?,
+        // A diff driver's command and diff.external would replace the output Orca parses.
+        "diff" | "log" | "show" => {
+            let plain = words([command, "--no-ext-diff"])
+            add(mut plain, args[1..args.len()])
+            fail session.jailed(plain)
+        },
+        "pull" => session.pull(args)?,
+        "clone" => session.clone_repository(args)?,
+        // Orca fills the work trees it prepares ahead of time this way.
+        "reset" => {
+            if has_word(args[1..args.len()], "--hard") { session.seed()? }
+            fail session.jailed(args)
+        },
+        "init" => session.init(args)?,
+        // Both prune worktrees, and Orca runs neither.
+        "gc" | "maintenance" => skipped(command),
+        _ => fail session.jailed(args),
+    }
+}
+
+/// Git in the jail, in this process's place.
+fn Session.jailed(mut session: Session, args: [std.bytes.Bytes]) -> Stop
+    needs { Posix, std.sys.Fs, std.sys.Process }
+{
+    let (program, _) = session.jail(.Git { args: args.to_vec() }) catch { stop => return stop }
+    program.replace()
+}
+
+/// Git on the host, in this process's place.
+fn Session.hosted(mut session: Session, args: [std.bytes.Bytes]) -> Stop
+    needs { Posix, std.sys.Fs, std.sys.Process, std.sys.Random }
+{
+    let program = session.host(args) catch { stop => return stop }
+    program.replace()
+}
+
+/// Runs Git in the jail to its end, and ends with its exit code if it failed.
+fn Session.need_jailed(mut session: Session, args: [std.bytes.Bytes])
+    needs { Posix, std.sys.Fs, std.sys.Process } fails { Stop }
+{
+    let code = session.run_jail(.Git { args: args.to_vec() })?
+    if code != 0 { fail passed_on(code) }
+}
+
+/// Runs Git on the host to its end, and ends with its exit code if it failed.
+fn Session.need_hosted(mut session: Session, args: [std.bytes.Bytes])
+    needs { Posix, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Stop }
+{
+    let code = session.host(args)?.run(.Inherit)?
+    if code != 0 { fail passed_on(code) }
+}
+
+/// What Git on the host prints, without the newlines at its end, and its exit code.
+fn Session.ask(mut session: Session, args: [str]) -> (u8, str)
+    needs { Posix, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Stop }
+{
+    let (code, printed) = session.host(words(args))?.printed(.Inherit)?
+    (code, trim_newlines(std.text.from_utf8_lossy(printed)))
+}
+
+fn skipped(command: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("orca-host-git: skipped $command; run it by hand on the host")
+    0
+}
+
+/// Repository config can't add or change a pre-push hook: the trusted ones run from a fixed hooks
+/// directory, which runs every hook that system and global config name for pre-push.
+fn Session.push(mut session: Session, args: [std.bytes.Bytes]) -> u8
+    needs { Posix, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Stop }
+{
+    if skips_hooks(args) { fail refusal("push --no-verify would skip the Betterleaks secret scan") }
+    let commands = session.trusted.pre_push_commands()
+    for index in 0..commands.len() { session.environment.set("ORCA_HOST_GIT_PRE_PUSH_$index", commands[index]) }
+    session.environment.set("ORCA_HOST_GIT_PRE_PUSH_COUNT", "${commands.len()}")
+    session.environment.unset("ORCA_HOST_GIT_PRE_PUSH_DIR")
+    if session.trusted.path("core.hookspath", session.home) is .Some(directory) {
+        session.environment.set("ORCA_HOST_GIT_PRE_PUSH_DIR", directory)
+    }
+    set(mut session.host_overrides, "core.hooksPath=$PRE_PUSH_DIR")
+    fail session.hosted(args)
+}
+
+/// The network half runs on the host and the merge in the jail, from a ref the fetch left behind.
+fn Session.pull(mut session: Session, args: [std.bytes.Bytes]) -> u8
+    needs { Posix, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Stop }
+{
+    let split = read_pull(args)?
+    let positional = split.positional
+    let merge = words(["pull"])
+    if !positional.is_empty() && text(positional[0]) == "." {
+        add(mut merge, split.fetch)
+        add(mut merge, split.merge)
+        add_texts(mut merge, ["--"])
+        add(mut merge, positional)
+        fail session.jailed(merge)
+    }
+    add(mut merge, split.merge)
+    add_texts(mut merge, ["--", "."])
+    let fetch = words(["fetch"])
+    add(mut fetch, split.fetch)
+    if positional.len() == 2 {
+        add_texts(mut fetch, ["--"])
+        add(mut fetch, positional)
+        session.need_hosted(fetch)?
+        if split.dry_run { return 0 }
+        let kept = "refs/orca-host-git/pull-${Posix.getpid()}"
+        session.need_hosted(words(["update-ref", kept.clone(), "FETCH_HEAD"]))?
+        add_texts(mut merge, [kept.clone()])
+        let merged = try session.run_jail(.Git { args: merge })
+        let _ = session.host(words(["update-ref", "-d", kept]))?.run(.Inherit)?
+        return merged?
+    }
+    if positional.len() > 2 { fail refusal("pull takes at most one branch") }
+    let (named, branch) = session.ask(["symbolic-ref", "--short", "HEAD"])?
+    if named != 0 { fail passed_on(named) }
+    let (tracks, remote) = session.ask(["config", "--get", "branch.$branch.remote"])?
+    if tracks != 0 { fail refusal("$branch has no upstream to pull") }
+    if !positional.is_empty() && text(positional[0]) != remote {
+        fail refusal("pull from ${text(positional[0])} needs a branch: $branch tracks $remote")
+    }
+    let (known, upstream) = session.ask(["rev-parse", "--symbolic-full-name", "@{upstream}"])?
+    if known != 0 { fail passed_on(known) }
+    if remote != "." {
+        if !has_word(split.fetch, "--all") { add_texts(mut fetch, ["--", remote]) }
+        session.need_hosted(fetch)?
+    }
+    if split.dry_run { return 0 }
+    add_texts(mut merge, [upstream])
+    fail session.jailed(merge)
+}
+
+/// The clone runs on the host without a checkout, and the checkout in the jail.
+fn Session.clone_repository(mut session: Session, args: [std.bytes.Bytes]) -> u8
+    needs { Posix, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Stop }
+{
+    let asked = read_clone(args)?
+    if !asked.checkout { fail session.free(args).replace() }
+    let cloning = words(["clone", "--no-checkout"])
+    add(mut cloning, args[1..args.len()])
+    if !asked.has_destination {
+        if !asked.ended { add_texts(mut cloning, ["--"]) }
+        add_texts(mut cloning, [asked.destination.clone()])
+    }
+    let code = session.free(cloning).run(.Inherit)?
+    if code != 0 { fail passed_on(code) }
+    session.check_out_in(absolute(asked.destination, session.cwd))?
+}
+
+/// Checks out HEAD in a work tree the host just created without a checkout.
+fn Session.check_out_in(mut session: Session, path: str) -> u8
+    needs { Posix, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio } fails { Stop }
+{
+    session.globals = settings_only(session.globals)
+    let .Some(directory) = physical(path) else { fail refusal("no such directory: $path") }
+    session.cwd = directory
+    session.environment.set("PWD", session.cwd)
+    // A clone of an empty repository has nothing to check out.
+    if session.host(words(["rev-parse", "--verify", "--quiet", "HEAD"]))?.run(.Null)? != 0 { return 0 }
+    session.seed()?
+    session.run_jail(.Git { args: words(["checkout", "--quiet", "--force", "HEAD"]) })?
+}
+
+/// Init from outside the new repository runs from inside it, so the jail exposes it.
+fn Session.init(mut session: Session, args: [std.bytes.Bytes]) -> u8
+    needs { Posix, std.sys.Fs, std.sys.Process } fails { Stop }
+{
+    let asked = read_init(args, session.cwd)?
+    if asked.directory is .Some(named) {
+        let directory = absolute(named, session.cwd)
+        std.sys.Fs.make_dir_all(directory) catch { problem => fail refusal("can't create $directory: $problem") }
+        session.cwd = directory
+    }
+    let .Some(cwd) = physical(session.cwd) else { fail refusal("no such directory: ${session.cwd}") }
+    session.cwd = cwd
+    if session.guards(session.cwd) { fail refusal("won't initialize a repository in ${session.cwd}") }
+    let initializing = words(["init"])
+    add(mut initializing, asked.options)
+    fail session.jailed(initializing)
+}
+
+/// The fetch that add -f starts needs the network.
+fn Session.remote(mut session: Session, args: [std.bytes.Bytes]) -> u8
+    needs { Posix, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Stop }
+{
+    if remote_needs_network(args) { fail session.hosted(args) }
+    if args.len() < 2 || text(args[1]) != "add" { fail session.jailed(args) }
+    let asked = read_remote_add(args)?
+    if !asked.fetch { fail session.jailed(args) }
+    session.need_jailed(asked.args)?
+    let fetching = words(["fetch", "--"])
+    fetching.push(asked.name)
+    fail session.hosted(fetching)
+}

@@ -1,0 +1,178 @@
+namespace colab
+
+const LARGE: u64 = 67_108_864
+
+struct Order {
+    run: str
+    code: Option<str>
+    setup: Option<str>
+    files: Vec<str>
+    input: Option<str>
+    settings: Option<str>
+    gpu: str
+    minutes: f64
+    name: Option<str>
+}
+
+struct Source { path: str, size: u64, sha256: str }
+
+fn submit(order: Order) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let settings = settings_of(order.settings)?
+    let work = broker.private_folder(broker.temporary(TOOL)) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot create a temporary folder: ${kind.message()}"),
+    }
+    defer std.sys.Fs.remove_tree(work) ?? ()
+    let sources: Vec<Source> = []
+    let job = std.json.object()
+    job.push("name", broker.text(order.name ?? ""))
+    job.push("code", packed(order.code, "$work/code.tar.gz", mut sources)?)
+    job.push("input", packed(order.input, "$work/input.tar.gz", mut sources)?)
+    let files: Vec<std.json.Value> = []
+    for spec in order.files {
+        let at = spec.find("=") ?? 0
+        if at == 0 { fail kit.usage("--file needs NAME=PATH, not $spec") }
+        let file = source(spec[at + 1..spec.len()].clone())?
+        files.push(broker.with(blob(file), "name", broker.text(spec[0..at].clone())))
+        sources.push(file)
+    }
+    job.push("files", broker.list(files))
+    job.push("setup", if order.setup is .Some(setup) { broker.text(setup) } else { std.json.Value.Null })
+    job.push("run", broker.text(order.run))
+    job.push("settings", settings)
+    job.push("gpus", broker.list([broker.text(gpu) for gpu in order.gpu.split(",")]))
+    job.push("limit", std.json.Value.from_f64(order.minutes))
+    let cwd = here()?
+    let request = request("submit")
+    request.push("job", job.finish())
+    request.push("caller", broker.caller(cwd, broker.worktree(cwd) ?? cwd))
+    hand_over(request.finish(), sources)?
+}
+
+fn here() -> str needs { std.sys.Fs } fails { kit.Failed } {
+    broker.here() catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read the current folder: ${kind.message()}"),
+    }
+}
+
+fn settings_of(given: Option<str>) -> std.json.Value needs { std.sys.Fs } fails { kit.Failed } {
+    let .Some(words) = given else { return std.json.object().finish() }
+    let text = if words.starts_with("@") {
+        let path = words[1..words.len()].clone()
+        let bytes = std.sys.Fs.read(path) catch {
+            std.sys.IoError { kind, .. } => fail kit.usage("--settings needs JSON: cannot read $path: ${kind.message()}"),
+        }
+        std.text.from_utf8_lossy(bytes)
+    } else {
+        words.clone()
+    }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse(text)
+    let .Some(settings) = parsed else { fail kit.usage("--settings needs valid JSON") }
+    if !settings.is_object() { fail kit.usage("--settings needs a JSON object") }
+    settings.clone()
+}
+
+fn source(path: str) -> Source needs { std.sys.Fs } fails { kit.Failed } {
+    let full = std.path.normalize(std.path.join(here()?, path))
+    let stat = std.sys.Fs.stat(full) catch {
+        std.sys.IoError { kind: .NotFound, .. } => fail kit.failed("$full doesn't exist"),
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $full: ${kind.message()}"),
+    }
+    if stat.kind != .File { fail kit.failed("$full isn't a file") }
+    Source { path: full.clone(), size: stat.len, sha256: digest(full, "")? }
+}
+
+fn digest(path: str, prefix: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    broker.sha256_of_file(path, prefix) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $path: ${kind.message()}"),
+    }
+}
+
+fn blob(source: Source) -> std.json.Value {
+    let blob = std.json.object()
+    blob.push("sha256", broker.text(source.sha256))
+    blob.push("size", std.json.Value.from_u64(source.size))
+    blob.finish()
+}
+
+/// Packs `folder` into `target`. The same contents always give the same bytes, whatever the times,
+/// owners and umask, so jobs with equal code can share a machine.
+fn packed(folder: Option<str>, target: str, mut sources: Vec<Source>) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let .Some(dir) = folder else { return std.json.Value.Null }
+    let found: Option<std.sys.Stat> = try std.sys.Fs.stat(dir)
+    if !(found is .Some(stat) && stat.kind == .Dir) { fail kit.failed("$dir isn't a folder") }
+    let _ = kit.capture([
+        "tar", "--create", "--file=$target", "--use-compress-program=gzip -n", "--format=gnu", "--sort=name", "--mtime=@0",
+        "--owner=0", "--group=0", "--numeric-owner", "--mode=u+rwX,go+rX,go-w", "--exclude=.git", "--exclude=__pycache__",
+        "--directory=$dir", ".",
+    ], 3600) catch { failure => fail kit.failed("$dir couldn't be packed: ${failure.message}") }
+    let archive = source(target)?
+    let packed = blob(archive)
+    sources.push(archive)
+    packed
+}
+
+/// Offers the job, proves that this client has the files the broker already stores, sends the
+/// others and answers the queued job.
+fn hand_over(request: std.json.Value, sources: [Source]) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let connection = broker.Connection.open(socket(), LONG) catch { lost => fail unreachable(lost) }
+    defer connection.close()
+    try {
+        let _ = connection.send_text("${request.encode()}\n")?
+        let offer = connection.answer(MAX_LINE)?
+        accepted(offer)?
+        let nonce = text_of(offer, "nonce")
+        let proofs = std.json.object()
+        for wanted in broker.items_at(offer, "prove") {
+            let file = asked_for(wanted, sources)?
+            proofs.push(file.sha256, broker.text(digest(file.path, nonce)?))
+        }
+        let proof = std.json.object()
+        proof.push("proofs", proofs.finish())
+        let _ = connection.send_text("${proof.finish().encode()}\n")?
+        for wanted in broker.items_at(offer, "need") {
+            let file = asked_for(wanted, sources)?
+            if file.size > LARGE { say("sending ${file.path} to the broker") }
+            if !send(mut connection, file)? { break }
+        }
+        let reply = connection.answer(MAX_LINE)?
+        accepted(reply)?
+        broker.value_at(reply, "job")
+    } catch {
+        broker.Lost { trouble, path, seconds } => {
+            let lost = broker.Lost { trouble, path, seconds }
+            fail kit.failed("the Colab broker ${lost.reason()}. The job may be in the queue: check '$TOOL list' before submitting it again")
+        },
+        kit.Failed { kind, message, code } => fail kit.Failed { kind, message, code },
+    }
+}
+
+fn asked_for(wanted: std.json.Value, sources: [Source]) -> Source fails { kit.Failed } {
+    let sha256 = wanted.as_str() ?? ""
+    for source in sources { if source.sha256 == sha256 { return source.clone() } }
+    fail kit.failed("the Colab broker asked for a file that isn't in the job")
+}
+
+/// Answers `false` when the broker refused the job while the file was on its way.
+fn send(mut connection: broker.Connection, source: Source) -> bool
+    needs { std.sys.Fs, std.sys.Net, std.sys.Poll }
+    fails { broker.Lost, kit.Failed }
+{
+    try {
+        let file = std.sys.Fs.open(source.path, .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        connection.send_file(file, source.size)?
+    } catch {
+        std.sys.IoError { kind: .UnexpectedEof, .. } => fail kit.failed("${source.path} changed while it was being sent"),
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read ${source.path}: ${kind.message()}"),
+        broker.Lost { trouble, path, seconds } => fail broker.Lost { trouble, path, seconds },
+    }
+}

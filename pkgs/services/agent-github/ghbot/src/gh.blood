@@ -1,0 +1,206 @@
+namespace ghbot
+
+/// The programs that gh starts or asks elsewhere, and the credentials of the person at the desk.
+const DROPPED: [str; 9] = [
+    "GITHUB_TOKEN",
+    "GH_ENTERPRISE_TOKEN",
+    "GITHUB_ENTERPRISE_TOKEN",
+    "GH_REPO",
+    "GH_PATH",
+    "GH_DEBUG",
+    "DEBUG",
+    "GH_BROWSER",
+    "BROWSER",
+]
+
+/// Runs gh with a read-only token for the one repository its arguments name, and hands the token
+/// back however gh ends.
+fn gh(args: Vec<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let repo = repo_of(args)?
+    let signals = watch_signals()?
+    let code = try gh_with_token(args, repo, signals)
+    std.sys.Signals.close(move signals) ?? ()
+    code?
+}
+
+priv fn gh_with_token(args: Vec<str>, repo: str, signals: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let token = text_of(ask(about("read-token", repo).finish(), .Reads)?, "token")
+    if token.is_empty() { fail kit.failed("the GitHub broker gave no token") }
+    defer revoke(token)
+    let config = broker.private_folder(broker.temporary("ghbot")) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot create a folder for gh's settings: ${kind.message()}"),
+    }
+    defer std.sys.Fs.remove_tree(config) ?? ()
+    let argv: Vec<str> = [broker.setting("GHBOT_GH") ?? "gh"]
+    for arg in args { argv.push(arg.clone()) }
+    let command = std.sys.argv_command(argv)
+    command.env = .Some(environment(DROPPED, [
+        ("GH_TOKEN", token.clone()),
+        ("GH_HOST", "github.com"),
+        ("GH_CONFIG_DIR", config.clone()),
+        ("GH_PROMPT_DISABLED", "1"),
+        ("GH_NO_UPDATE_NOTIFIER", "1"),
+        ("GH_SPINNER_DISABLED", "1"),
+    ]))
+    run_child(command, signals)?
+}
+
+priv fn revoke(token: str) needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix } {
+    let asked = request("revoke")
+    asked.push("token", broker.text(token))
+    if (try ask(asked.finish(), .Reads)) is .Err(failure) {
+        std.sys.Stdio.eprintln("$TOOL: the read token wasn't revoked and lasts until GitHub expires it: ${failure.message}")
+    }
+}
+
+/// This process's environment without `dropped`, and with each of `set`.
+fn environment(dropped: [str], set: [(str, str)]) -> Vec<str> needs { std.sys.Env } {
+    let entries: Vec<str> = []
+    for entry in std.sys.Env.vars_bytes() {
+        let name = std.text.from_utf8_lossy(entry.key)
+        if !dropped.any({ other => other == name }) && !set.any({ pair => pair.0 == name }) {
+            entries.push("$name=${std.text.from_utf8_lossy(entry.value)}")
+        }
+    }
+    for pair in set { entries.push("${pair.0}=${pair.1}") }
+    entries
+}
+
+fn watch_signals() -> std.sys.SignalWatcher needs { std.sys.Signals } fails { kit.Failed } {
+    std.sys.Signals.open([.Hup, .Int, .Term]) catch { e => fail kit.failed("cannot watch for signals: $e") }
+}
+
+/// Runs `command` on this process's own standard streams, passes it the signals this process
+/// gets, and answers its exit code.
+fn run_child(command: std.sys.Command, signals: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ${command.program}: ${kind.message()}"),
+    }
+    loop {
+        match try child.wait_within(100_000_000) {
+            .Ok(.None) => {
+                if (std.sys.Signals.try_recv(signals) ?? .None) is .Some(signal) {
+                    std.sys.Process.kill(child.pid().to_u64(), signal.number()) ?? ()
+                }
+            },
+            .Ok(.Some(_)) => break,
+            .Err(e) => {
+                child.abort()
+                fail kit.failed("lost track of ${command.program}: $e")
+            },
+        }
+    }
+    match child.close_exit() ?? .Unknown {
+        .Code(code) => code,
+        _ => 1,
+    }
+}
+
+fn push(repo: str, branch: Option<str>, folder: Option<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    if !is_repo(repo) { fail kit.usage("--repo must be owner/name, not '$repo'") }
+    let argv: Vec<str> = ["ghbot-push", "--repo", repo.clone()]
+    if branch is .Some(name) {
+        argv.push("--")
+        argv.push(name.clone())
+    }
+    let command = std.sys.argv_command(argv)
+    command.env = .Some(environment([], [("AGENT_PUSH_SOCKET", socket(.Push)?)]))
+    if folder is .Some(path) { command.cwd = path.clone() }
+    let signals = watch_signals()?
+    let code = try run_child(command, signals)
+    std.sys.Signals.close(move signals) ?? ()
+    code?
+}
+
+/// The repository that gh's arguments name, when they are a read gh may do for a bot.
+fn repo_of(args: [str]) -> str fails { kit.Failed } {
+    if args[0] == "api" { return repo_of_api(args[1..])? }
+    let allowed: [str] = match args[0] {
+        "issue" => ["view", "list"],
+        "pr" => ["view", "list", "diff", "checks"],
+        "run" => ["view", "list", "watch"],
+        _ => [],
+    }
+    if args.len < 2 || !allowed.any({ word => word == args[1] }) {
+        fail kit.failed("ghbot gh only runs issue view|list, pr view|list|diff|checks, run view|list|watch and api GETs")
+    }
+    if args.any({ arg => opens_elsewhere(arg) }) { fail kit.failed("ghbot gh doesn't open browsers or other hosts") }
+    let repo = named_repo(args[2..])?
+    if !is_repo(repo) { fail kit.failed("-R must be owner/name, not '$repo'") }
+    repo
+}
+
+priv fn opens_elsewhere(arg: str) -> bool { arg is "-w" | "--web" | "--hostname" || arg.starts_with("--hostname=") }
+
+/// gh honours the last -R it is given, so more than one is refused: both must read the same one.
+priv fn named_repo(args: [str]) -> str fails { kit.Failed } {
+    let found: Vec<str> = []
+    let i: u64 = 0
+    while i < args.len {
+        let arg = args[i]
+        if arg is "-R" | "--repo" {
+            i += 1
+            found.push(if i < args.len { args[i].clone() } else { "" })
+        } else if arg.starts_with("--repo=") { found.push(arg["--repo=".len()..arg.len()].clone()) } else if arg.starts_with("-R") {
+            found.push(arg[2..arg.len()].clone())
+        }
+        i += 1
+    }
+    if found.is_empty() { fail kit.failed("ghbot gh needs -R owner/name") }
+    if found.len() > 1 { fail kit.failed("ghbot gh takes one -R") }
+    found[0].clone()
+}
+
+priv fn repo_of_api(args: [str]) -> str fails { kit.Failed } {
+    if args.any({ arg => opens_elsewhere(arg) || writes(arg) }) {
+        fail kit.failed("ghbot gh api only reads: no -X, --method, fields, headers or --input")
+    }
+    let endpoint: str = ""
+    for arg in args {
+        if !arg.starts_with("-") {
+            endpoint = arg.clone()
+            break
+        }
+    }
+    let path = endpoint.split("?")[0].clone()
+    let parts = (std.text.strip_prefix(path, "/") ?? path).split("/")
+    let is_plain = !path.contains("{") && !path.contains("%") && !path.contains("\\") && !parts.any({ part => part is "." | ".." })
+    if !is_plain || parts.len() < 3 || parts[0] != "repos" || !is_repo("${parts[1]}/${parts[2]}") {
+        fail kit.failed("ghbot gh api needs a plain repos/OWNER/NAME/... endpoint")
+    }
+    "${parts[1]}/${parts[2]}"
+}
+
+priv fn writes(arg: str) -> bool {
+    if arg.len() >= 2 && arg.byte(0) == '-' && arg.byte(1) is 'X' | 'f' | 'F' | 'H' { return true }
+    let name = arg.split("=")[0]
+    name is "--method" | "--field" | "--raw-field" | "--input" | "--header"
+}
+
+fn is_repo(repo: str) -> bool {
+    let parts = repo.split("/")
+    parts.len() == 2 && is_name(parts[0]) && is_name(parts[1])
+}
+
+priv fn is_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 100 { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let is_letter = c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z'
+        if !is_letter && !broker.is_digit(c) && !(c is '_' | '.' | '-') { return false }
+    }
+    true
+}

@@ -1,0 +1,101 @@
+namespace hostgit
+
+fn split(line: str) -> Vec<std.bytes.Bytes> { if line.is_empty() { [] } else { words(line.split(" ")) } }
+
+fn shown(given: [std.bytes.Bytes]) -> str {
+    let texts: Vec<str> = []
+    for item in given { texts.push(text(item)) }
+    std.text.join(texts, " ")
+}
+
+fn refused<T>(outcome: Result<T, Stop>) -> str {
+    match outcome {
+        .Ok(_) => "",
+        .Err(stop) => stop.message.clone(),
+    }
+}
+
+test "Git's own options are told from the command" {
+    let line = read_command_line(split("-C /a -c x=y --git-dir=/g --work-tree /w -p -C /b --bare log -C c -p"))?
+    assert shown(line.globals) == "-c x=y --git-dir=/g --work-tree /w --bare"
+    assert line.directories == ["/a", "/b"].to_vec()
+    assert shown(line.args) == "log -C c -p"
+    assert shown(settings_only(line.globals)) == "-c x=y"
+    assert shown(read_command_line(split("--version"))?.args) == "--version"
+}
+
+test "an option the wrapper doesn't know is refused, as is one without its value" {
+    assert refused(try read_command_line(split("--exec-path=/evil status"))) == "fatal: orca-host-git: unsupported option --exec-path=/evil"
+    assert refused(try read_command_line(split("-c"))) == "fatal: orca-host-git: -c needs a value"
+}
+
+test "help in any abbreviation counts, before --" {
+    assert asks_for_help(split("log --hel"))
+    assert asks_for_help(split("help --man"))
+    assert !asks_for_help(split("log -- --help"))
+    assert !asks_for_help([])
+}
+
+test "a push can't skip its hooks" {
+    assert skips_hooks(split("push --no-veri"))
+    assert skips_hooks(split("push --no-verify origin"))
+    assert !skips_hooks(split("push -- --no-verify"))
+    assert !skips_hooks(split("push --no-verbose"))
+}
+
+test "a pull's options go to the fetch, the merge or both" {
+    let pull = read_pull(split("pull -q --depth 1 --jobs=2 -X theirs --rebase --dry-run origin -- -b"))?
+    assert shown(pull.fetch) == "-q --depth 1 --jobs=2 --dry-run"
+    assert shown(pull.merge) == "-q -X theirs --rebase"
+    assert shown(pull.positional) == "origin -b"
+    assert pull.dry_run
+}
+
+test "a clone's directory is named as Git names it" {
+    for (source, name) in [
+        ("https://example.com/a/b.git", "b"), ("host:b.git/", "b"), ("/a/b/.git", "b"), ("/a/b//", "b"), ("host:b", "b"), ("/", ""),
+    ] { assert directory_of_source(source) == name }
+}
+
+test "a clone's checkout is left to the jail unless there is none" {
+    let named = read_clone(split("clone -b main --depth 1 url there"))?
+    assert named == Clone { destination: "there", has_destination: true, checkout: true, ended: false }
+    let unnamed = read_clone(split("clone -- url/x.git"))?
+    assert unnamed == Clone { destination: "x", has_destination: false, checkout: true, ended: true }
+    assert !read_clone(split("clone --bare url"))?.checkout
+    assert refused(try read_clone(split("clone"))) == "fatal: orca-host-git: clone needs a destination directory"
+}
+
+test "init makes its template absolute and takes one directory" {
+    let init = read_init(split("init --template t -b trunk --bare new"), "/here")?
+    assert shown(init.options) == "--template=/here/t -b trunk --bare"
+    assert init.directory == .Some("new")
+    assert refused(try read_init(split("init a b"), "/")) == "fatal: orca-host-git: init takes one directory"
+    assert refused(try read_init(split("init --separate-git-dir=x"), "/")) != ""
+}
+
+test "a remote add gives up its fetch" {
+    let adding = read_remote_add(split("remote add -f -t main up url"))?
+    assert adding.fetch
+    assert shown(adding.args) == "remote add -t main up url"
+    assert text(adding.name) == "up"
+    assert !read_remote_add(split("remote add -f --no-fetch up url"))?.fetch
+    assert remote_needs_network(split("remote -v show origin"))
+    assert !remote_needs_network(split("remote add show url"))
+}
+
+test "a worktree add gives up its checkout" {
+    let adding = read_worktree_add(split("worktree add --checkout -b new --lock there main"))?
+    assert shown(adding.args) == "-b new --lock there main"
+    assert adding.path == .Some("there")
+    assert adding.lock && adding.checkout
+    assert !read_worktree_add(split("worktree add --no-checkout there"))?.checkout
+    assert worktree_operands(split("worktree lock --reason x a -f -- -b"))? == ["a", "-b"].to_vec()
+}
+
+test "a worktree goes by the end of its path, when one has it" {
+    let listing = "worktree /w/one\0HEAD x\0\0worktree /v/two\0\0worktree /z/two\0\0"
+    assert worktree_named(listing, "one", "/here/one")? == "/w/one"
+    assert worktree_named(listing, "v/two", "/here/v/two")? == "/v/two"
+    assert refused(try worktree_named(listing, "two", "/here/two")) == "fatal: orca-host-git: no worktree named two"
+}

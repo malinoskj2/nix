@@ -1,0 +1,54 @@
+namespace gate
+
+const OLD: str = "1111111111111111111111111111111111111111"
+const NEW: str = "2222222222222222222222222222222222222222"
+const NONE: str = "0000000000000000000000000000000000000000"
+
+test "deletions are skipped and typed revisions can hold spaces" {
+    let updates = parse_updates("refs/heads/a $NEW refs/heads/a $OLD\n(delete) $NONE refs/heads/b $OLD\n:/fix the bug $NEW refs/heads/c $NONE")?
+    assert [u.local_ref.clone() for u in updates] == ["refs/heads/a", ":/fix the bug"]
+    assert updates[1].line() == ":/fix the bug $NEW refs/heads/c $NONE"
+    assert parse_updates("")?.is_empty()
+}
+
+test "a ref line that can't be read refuses the push" {
+    for line in ["refs/heads/a $NEW refs/heads/a", "a b c d", "a $NEW refs/heads/a 123", "a --all refs/heads/a $OLD"] {
+        let refused = try parse_updates(line)
+        assert refused.is_err()
+    }
+}
+
+test "a commit count Git can't give refuses the push" {
+    let update = parse_updates("a $NEW refs/heads/a $NONE")?
+    for answer in [
+        kit.Answer { command: "git rev-list --count $NEW", code: 128, stdout: "", stderr: "fatal: bad object" },
+        kit.Answer { command: "git rev-list --count $NEW", code: 0, stdout: "", stderr: "" },
+    ] {
+        provide { std.sys.Stdio.Capture, kit.Scripted([answer.clone()]) } {
+            let refused = try scan("", update)
+            assert refused.is_err()
+        }
+    }
+}
+
+test "git-lfs's own hooks are recognised and anything more is not" {
+    let guard = "command -v git-lfs >/dev/null 2>&1 || { echo >&2 \"missing\"; exit 2; }"
+    assert only_runs_lfs("#!/bin/sh\n$guard\ngit lfs pre-push \"$$@\"\n")
+    assert only_runs_lfs("#!/bin/sh\n  git lfs push --stdin $$*")
+    for other in ["", "#!/bin/sh\n", "#!/bin/sh\necho hi\ngit lfs pre-push \"$$@\"\n", LFS_HOOK] { assert !only_runs_lfs(other) }
+}
+
+test "attributes name LFS only after a pattern and outside comments" {
+    for yes in ["*.bin filter=lfs -text", "a\n  *.psd\tdiff=lfs\tfilter=lfs"] { assert names_lfs(yes) }
+    for no in ["", "# *.bin filter=lfs", "filter=lfs", "*.bin filter=lfs2", "*.bin -filter=lfs"] { assert !names_lfs(no) }
+}
+
+test "only files count as LFS objects" {
+    provide { std.sys.MemFs } {
+        assert !holds_a_file("/r/lfs/objects")
+        std.sys.Fs.make_dir_all("/r/lfs/objects/ab/cd")?
+        assert !holds_a_file("/r/lfs/objects")
+        std.sys.write_text("/r/lfs/objects/ab/cd/abcd", "x")?
+        assert holds_a_file("/r/lfs/objects")
+    }
+}

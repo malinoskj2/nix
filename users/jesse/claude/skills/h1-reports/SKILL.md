@@ -21,9 +21,11 @@ h1-reports export valve --out .tmp/h1/valve/ --force --concurrency 3 --json
 
 `get` takes a report ID or a `hackerone.com/reports/<id>` URL. `export` writes
 one `<id>-<slug>.md` per disclosed report plus `index.md`, and skips reports
-that already have a file unless `--force` is given. `--json` prints JSON for
-`list` and saves the raw fetched data as `<id>-<slug>.json` beside each
-Markdown file for `get` and `export`. `--quiet` drops progress lines.
+that already have a file. `get` refuses one that is already in the folder.
+`--force` fetches and replaces it in both. `--json` prints JSON for `list` and
+saves the raw fetched data as `<id>-<slug>.json` beside each Markdown file for
+`get` and `export`, fetching again any report whose `.json` is missing.
+`--quiet` drops progress lines.
 
 ## Where to write
 

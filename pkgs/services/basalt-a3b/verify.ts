@@ -56,7 +56,7 @@ async function unloaded(directory: string, stage: string, key: string, signal: A
 async function main(): Promise<void> {
   const output = process.argv[2]
   const provider = process.argv[3]
-  if (!output || !provider) throw new Error('Usage: basalt-a3b-verify OUTPUT_DIRECTORY PROVIDER_JSON')
+  if (!output || !provider) throw new Error('Usage: verify.mjs OUTPUT_DIRECTORY PROVIDER_JSON')
   const directory = resolve(output)
   await runVerification(directory, {
     preflight: async signal => {

@@ -1,0 +1,45 @@
+namespace lints
+
+fn levels(given: Vec<(str, str, i64)>) -> std.OrderedMap<str, Setting> {
+    let settings: std.OrderedMap<str, Setting> = std.OrderedMap.new()
+    for (lint, level, priority) in given { settings.insert(lint.clone(), Setting { level: level.clone(), priority }) }
+    settings
+}
+
+fn parsed(text: str) -> toml.Value { toml.parse_with("x = $text", .V1_0) ?? .Int { v: 0 } }
+
+fn message(code: str, level: str, file: str) -> Message {
+    Message {
+        level: level.clone(), code: .Some(Code { code: code.clone() }), message: "m", rendered: .Some("r"),
+        spans: [Span { is_primary: true, file_name: file.clone(), line_start: 3, column_start: 1 }],
+    }
+}
+
+test "groups come before single lints, ours before the project's" {
+    let ours = levels([("unsafe_code", "deny", 0), ("clippy::pedantic", "deny", 0 - 1), ("clippy::must_use_candidate", "allow", 0)])
+    let project = levels([("clippy::nursery", "warn", 0 - 1), ("clippy::z", "expect", 0), ("clippy::a", "forbid", 0)])
+    assert std.text.join(member_flags(ours, project), " ") == "-W clippy::pedantic -W clippy::nursery -W unsafe_code -A clippy::must_use_candidate -F clippy::a -A clippy::z"
+}
+
+test "values compare by what they mean" {
+    for (first, second) in [
+        ("1", "1.0"), ("{ a = 1, b = [true] }", "{ b = [true], a = 1.0 }"), ("'a'", "\"a\""), ("2024-01-01", "2024-01-01"),
+    ] { assert same(parsed(first), parsed(second)) }
+    for (first, second) in [("1", "2"), ("1", "'1'"), ("[1]", "[1, 1]"), ("{ a = 1 }", "{ b = 1 }"), ("true", "1")] {
+        assert !same(parsed(first), parsed(second))
+    }
+}
+
+test "a dependency's errors count, its warnings don't" {
+    let policy = Policy { root: "/w/app", ours: std.OrderedMap.new(), dylint: [], groups: [] }
+    let seen: std.Set<str> = std.Set.new()
+    let messages: Vec<Message> = [
+        message("E0425", "error", "../dep/src/lib.rs"), message("dead_code", "warning", "../dep/src/lib.rs"),
+        message("E0425", "error", "src/lib.rs"), message("Else", "error", "src/lib.rs"),
+    ]
+    let first = collect(messages, policy, mut seen)
+    assert first.errors == ["r", "r"] && first.accounted
+    assert first.findings.len() == 1 && first.findings[0].lint == "Else" && first.findings[0].file == .Some("src/lib.rs")
+    let again = collect(messages, policy, mut seen)
+    assert again.errors.is_empty() && again.findings.is_empty() && again.accounted
+}

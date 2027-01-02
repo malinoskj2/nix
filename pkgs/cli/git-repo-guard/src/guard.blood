@@ -1,0 +1,248 @@
+namespace guard
+
+const MAX_DEPTH: u64 = 8
+
+pub struct Guard {
+    /// The repository, without symlinks on the way to it.
+    root: str
+    path: str
+    problems: Vec<str> = []
+}
+
+fn Guard.problem(mut guard: Guard, text: str) { guard.problems.push(text.clone()) }
+
+fn Guard.repository(mut guard: Guard, given: str) needs { std.os.Libc, std.sys.Process } fails { kit.Failed } {
+    let git_dir = "${guard.root}/.git"
+    if kind_of(git_dir)? != .Some(.Dir) { fail kit.failed("$given/.git is not a plain directory") }
+    if exists("$git_dir/commondir")? { guard.problem("$git_dir/commondir redirects the repository") }
+    guard.config("$git_dir/config", false)?
+    guard.hooks("$git_dir/hooks")?
+    guard.alternates(git_dir)?
+    let modules = "$git_dir/modules"
+    match kind_of(modules)? {
+        .None => (),
+        .Some(.Dir) => guard.git_dir_tree(modules)?,
+        .Some(_) => guard.problem("$modules is not a plain directory"),
+    }
+    // Git status and diff run Git inside every submodule an index records, with that submodule's
+    // own config, and so on down. An index is only read once every config is known to be safe.
+    if guard.problems.is_empty() { guard.gitlinks(git_dir, guard.root.clone(), 0)? }
+}
+
+priv fn Guard.config(mut guard: Guard, config: str, own: bool) needs { std.os.Libc, std.sys.Process } fails { kit.Failed } {
+    match kind_of(config)? {
+        .None => return,
+        .Some(.File) => (),
+        .Some(_) => {
+            guard.problem("$config is not a regular file")
+            return
+        },
+    }
+    let listed = guard.git(["config", "--file", config.clone(), "--no-includes", "--list", "-z"])?
+    if listed.status != .Code(0) {
+        guard.problem("$config does not parse: ${std.text.from_utf8_lossy(listed.stderr).trim().replace("\n", " ")}")
+        return
+    }
+    for entry in fields(listed.stdout) { guard.entry(config, entry, own)? }
+}
+
+priv fn Guard.entry(mut guard: Guard, config: str, entry: [u8], own: bool) needs { std.os.Libc } fails { kit.Failed } {
+    let end = std.bytes.find_byte(entry, 0, entry.len(), '\n')
+    let .Some(key) = text_of(entry[0..end]) else {
+        guard.problem("$config sets a key that is not UTF-8")
+        return
+    }
+    let value = text_of(entry[std.num.min(end + 1, entry.len())..entry.len()])
+    if !allowed(key, own) {
+        guard.problem("$config sets $key")
+    } else if names_url(key) {
+        if value.is_none() || !is_remote_url(value ?? "") { guard.problem("$config sets $key to an unexpected kind of URL") }
+    } else if names_active(key) {
+        if value.is_none() || !is_boolean(value ?? "") { guard.problem("$config sets $key to something other than a boolean") }
+    } else if key == "core.worktree" {
+        if value.is_none() || !guard.holds(against(std.path.parent(config) ?? "/", value ?? ""))? {
+            guard.problem("$config sets core.worktree outside ${guard.root}")
+        }
+    }
+}
+
+/// Git runs a hook by its path, so a hooks directory it cannot list must not pass as empty.
+priv fn Guard.hooks(mut guard: Guard, hooks: str) needs { std.os.Libc } fails { kit.Failed } {
+    match kind_of(hooks)? {
+        .None => return,
+        .Some(.Dir) => (),
+        .Some(_) => {
+            guard.problem("$hooks is not a plain directory")
+            return
+        },
+    }
+    let listing = std.os.list_dir_lossless(hooks) catch { error => fail cannot_scan(hooks, error.message()) }
+    for name in listing.invalid { guard.problem("$hooks/${std.text.from_utf8_lossy(name)} is a hook") }
+    for entry in listing.entries {
+        let hook = "$hooks/${entry.name}"
+        if !entry.name.ends_with(".sample") || kind_of(hook)? != .Some(.File) { guard.problem("$hook is a hook") }
+    }
+}
+
+/// Git reads objects through these from anywhere, including other repositories on the host.
+priv fn Guard.alternates(mut guard: Guard, dir: str) needs { std.os.Libc } fails { kit.Failed } {
+    for file in ["$dir/objects/info/alternates", "$dir/objects/info/http-alternates"] {
+        if exists(file)? { guard.problem("$file borrows objects from elsewhere") }
+    }
+}
+
+/// Submodule names choose any directory below .git/modules as a git directory, so every one is
+/// checked as if it were.
+priv fn Guard.git_dir_tree(mut guard: Guard, dir: str) needs { std.os.Libc, std.sys.Process } fails { kit.Failed } {
+    if exists("$dir/commondir")? { guard.problem("$dir/commondir redirects the git directory") }
+    guard.alternates(dir)?
+    guard.config("$dir/config", true)?
+    guard.hooks("$dir/hooks")?
+    let listing = std.os.list_dir_lossless(dir) catch { error => fail cannot_scan(dir, error.message()) }
+    for name in listing.invalid { guard.problem("$dir/${std.text.from_utf8_lossy(name)} has a name that is not UTF-8") }
+    for entry in listing.entries {
+        let path = "$dir/${entry.name}"
+        match kind_of(path)? {
+            .Some(.Symlink) => guard.problem("$path is a symlink"),
+            .Some(.Dir) => guard.git_dir_tree(path)?,
+            _ => (),
+        }
+    }
+}
+
+priv fn Guard.gitlinks(mut guard: Guard, dir: str, worktree: str, depth: u64) needs { std.os.Libc, std.sys.Process } fails { kit.Failed } {
+    if depth > MAX_DEPTH {
+        guard.problem("submodules under $worktree nest too deeply")
+        return
+    }
+    let listed = guard.git([
+        "--git-dir=$dir", "--work-tree=$worktree", "-c", "core.fsmonitor=false", "-c", "core.hooksPath=/dev/null",
+        "-c", "core.untrackedCache=false", "ls-files", "--stage", "-z",
+    ])?
+    if listed.status != .Code(0) {
+        fail cannot_scan("the index of $dir", std.text.from_utf8_lossy(listed.stderr).trim().replace("\n", " "))
+    }
+    for entry in fields(listed.stdout) {
+        if !std.bytes.starts_with(entry, std.bytes.of_str("160000 ")) { continue }
+        let tab = std.bytes.find_byte(entry, 0, entry.len(), '\t')
+        let .Some(name) = text_of(entry[std.num.min(tab + 1, entry.len())..entry.len()]) else {
+            guard.problem("a submodule under $worktree has a name that is not UTF-8")
+            continue
+        }
+        guard.submodule("$worktree/$name", depth)?
+    }
+}
+
+priv fn Guard.submodule(mut guard: Guard, path: str, depth: u64) needs { std.os.Libc, std.sys.Process } fails { kit.Failed } {
+    if !guard.holds(path)? {
+        guard.problem("submodule $path is reached through a symlink")
+        return
+    }
+    let dot_git = "$path/.git"
+    match kind_of(dot_git)? {
+        .None => (),
+        .Some(.Symlink) => guard.problem("$dot_git is a symlink"),
+        .Some(.File) => {
+            let .Some(named) = gitfile_target(dot_git)? else {
+                guard.problem("$dot_git is not one plain gitdir line")
+                return
+            }
+            let target = against(path, named)
+            let plain = plain_path(target)?
+            if plain.is_none() || !(plain ?? "").starts_with("${guard.root}/.git/modules/") {
+                guard.problem("$dot_git points outside ${guard.root}/.git/modules")
+            } else if kind_of(plain ?? "")? == .Some(.Dir) {
+                guard.gitlinks(plain ?? "", path, depth + 1)?
+            }
+        },
+        .Some(.Dir) => {
+            guard.git_dir_tree(dot_git)?
+            if guard.problems.is_empty() { guard.gitlinks(dot_git, path, depth + 1)? }
+        },
+        .Some(.Other) => guard.problem("$dot_git is not a file or directory"),
+    }
+}
+
+/// Inside the repository's working tree, outside .git, and reached without a symlink.
+priv fn Guard.holds(guard: Guard, path: str) -> bool needs { std.os.Libc } fails { kit.Failed } {
+    let .Some(plain) = plain_path(path)? else { return false }
+    let git_dir = "${guard.root}/.git"
+    (plain == guard.root || plain.starts_with("${guard.root}/")) && plain != git_dir && !plain.starts_with("$git_dir/")
+}
+
+/// Only the repository on disk decides, so Git gets no index, git directory or config from the
+/// environment.
+priv fn Guard.git(guard: Guard, args: Vec<str>) -> std.sys.BytesOutput needs { std.sys.Process } fails { kit.Failed } {
+    let argv: Vec<str> = ["git"]
+    argv.append_cloned(args)
+    let command = std.sys.argv_command(argv)
+    command.env = .Some(["PATH=${guard.path}", "LC_ALL=C", "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=/dev/null"])
+    command.stdout = .Capture
+    command.stderr = .Capture
+    let output = std.sys.run_bytes(command, 0) catch { e => fail kit.failed("cannot run git: ${e.kind.message()}") }
+    if output.truncated { fail cannot_scan(guard.root, "git printed too much") }
+    output
+}
+
+/// The git directory a submodule's .git file names. Git takes everything after `gitdir: ` but the
+/// line ends, so a second line would be part of the path.
+priv fn gitfile_target(file: str) -> Option<str> needs { std.os.Libc } fails { kit.Failed } {
+    let content = Vec.filled<u8>(8_192, 0)
+    let size = try {
+        let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow() | std.os.O_NONBLOCK
+        let fd = std.os.open_bytes(file, flags, 0)?
+        defer std.os.close(move fd) ?? ()
+        fd.pread(mut content.items.slice_mut(0, content.len()), 0)?
+    } catch {
+        error => fail cannot_scan(file, error.message()),
+    }
+    if size == content.len() { return .None }
+    while size > 0 && (content[size - 1] == '\n' || content[size - 1] == '\r') { size -= 1 }
+    for i in 0..size { if content[i] < ' ' { return .None } }
+    let line = text_of(content[0..size])?
+    if !line.starts_with("gitdir: ") || line.len() == "gitdir: ".len() { return .None }
+    .Some(line["gitdir: ".len()..line.len()].clone())
+}
+
+priv fn against(dir: str, path: str) -> str { if path.starts_with("/") { path.clone() } else { "$dir/$path" } }
+
+/// `path` without `.`, `..` and repeated slashes, or `.None` when a symlink is on the way.
+fn plain_path(path: str) -> Option<str> needs { std.os.Libc } fails { kit.Failed } {
+    let parts: Vec<str> = []
+    for part in path.split("/") {
+        if part.is_empty() || part == "." { continue }
+        if part == ".." {
+            if !parts.is_empty() { parts.truncate(parts.len() - 1) }
+            continue
+        }
+        parts.push(part.clone())
+        if kind_of("/${std.text.join(parts, "/")}")? == .Some(.Symlink) { return .None }
+    }
+    .Some("/${std.text.join(parts, "/")}")
+}
+
+priv fn exists(path: str) -> bool needs { std.os.Libc } fails { kit.Failed } { kind_of(path)?.is_some() }
+
+/// What is at `path` itself, or `.None` when nothing is.
+fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.os.Libc } fails { kit.Failed } {
+    match try std.os.lstat_bytes(path) {
+        .Ok(stat) => .Some(std.sys.stat_meta(stat).kind),
+        .Err(error) => if error.code == std.os.ENOENT || error.code == std.os.ENOTDIR { .None } else {
+            fail cannot_scan(path, error.message())
+        },
+    }
+}
+
+/// The NUL-terminated fields of `output`.
+priv fn fields(output: Vec<u8>) -> Vec<Vec<u8>> {
+    let found: Vec<Vec<u8>> = []
+    let at: u64 = 0
+    while at < output.len() {
+        let end = std.bytes.find_byte(output, at, output.len(), 0)
+        found.push(output[at..end].to_vec())
+        at = end + 1
+    }
+    found
+}
+
+priv fn text_of(bytes: [u8]) -> Option<str> { try std.bytes.to_str(bytes) }

@@ -1,0 +1,218 @@
+namespace restart
+
+const POLL_MS: i64 = 500
+const KILL_SECONDS: u64 = 10
+
+fn rest(seconds: u64) needs { std.sys.Clock } { std.time.sleep(std.time.seconds(seconds.to_i64())) }
+
+/// Notes a step in the record, the log and the unit's journal. A file that can't be written is
+/// only reported: stopping there would leave Orca down.
+fn Record.note(mut record: Record, step: str, ok: bool, detail: str) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let at = iso_time(std.sys.Clock.wall())
+    record.steps.push(Step { at: at.clone(), step: step.clone(), ok, detail: detail.clone() })
+    let line = "$at ${if ok { "" } else { "ERROR " }}$step: $detail\n"
+    append_private(record.plan.paths.log, line) catch {
+        e => std.sys.Stdio.eprintln("$TOOL: cannot write ${record.plan.paths.log}: ${e.kind.message()}"),
+    }
+    kit.print(line) catch { failure => std.sys.Stdio.eprintln("$TOOL: ${failure.message}") }
+    record.save() catch { failure => std.sys.Stdio.eprintln("$TOOL: ${failure.message}") }
+}
+
+priv fn alive(pid: u64, started: Option<str>) -> bool needs { Host } {
+    let now = Host.started(pid)
+    now.is_some() && (started.is_none() || now == started)
+}
+
+priv fn wait_gone(pid: u64, started: Option<str>, seconds: u64) -> bool needs { Host, std.sys.Clock } {
+    let deadline = std.sys.Clock.now() + seconds * 1_000_000_000
+    while alive(pid, started) {
+        if std.sys.Clock.now() >= deadline { return false }
+        std.time.sleep(std.time.millis(POLL_MS))
+    }
+    true
+}
+
+priv fn quit(mut record: Record)
+    needs { Host, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let running = match try orca_status(record.plan.orca_ide) {
+        .Ok(status) => status.pid,
+        .Err(failure) => {
+            let planned = record.plan.orca.pid
+            let named = if planned is .Some(pid) { "$pid" } else { "none" }
+            record.note("quit", true, "orca-ide status failed (${failure.message}); using the planned pid $named")
+            planned
+        },
+    }
+    let .Some(pid) = running else {
+        record.note("quit", true, "Orca is not running; nothing to quit")
+        return
+    }
+    let executable = Host.executable(pid)
+    if !is_orca(executable) {
+        fail kit.failed("pid $pid runs ${executable ?? "an unreadable executable"}, not Orca; not signalling it")
+    }
+    let started = Host.started(pid)
+    record.note("quit", true, "sending SIGTERM to Orca (pid $pid, ${executable ?? ""})")
+    Host.signal(pid, std.os.SIGTERM)
+    let patience = record.plan.options.quit_timeout
+    if wait_gone(pid, started, patience) {
+        record.note("quit", true, "Orca exited")
+    } else {
+        record.note("quit", false, "Orca still running after ${patience}s; sending SIGKILL")
+        Host.signal(pid, std.sys.SIGKILL)
+        if !wait_gone(pid, started, KILL_SECONDS) { fail kit.failed("pid $pid survived SIGKILL") }
+        record.note("quit", true, "Orca killed")
+    }
+    let scopes = call([
+        "systemctl", "--user", "list-units", "--type=scope", "--state=active", "--plain", "--no-legend", "orca-daemon-*",
+        "orca-terminal-host-*",
+    ], 10, .None)
+    let units: Vec<str> = []
+    for line in scopes.stdout.lines() {
+        let words = std.text.split_whitespace(line)
+        if !words.is_empty() { units.push(words[0].clone()) }
+    }
+    record.note("quit", true, if units.is_empty() {
+        "no Orca daemon scopes running"
+    } else {
+        "daemon scopes left running for the new Orca to reattach: ${std.text.join(units, " ")}"
+    })
+}
+
+priv fn relaunch(mut record: Record)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let ide = record.plan.orca_ide.clone()
+    let scope = record.plan.scope.clone()
+    record.note("relaunch", true, "starting $ide open in $scope")
+    let environment: Vec<str> = []
+    for (name, value) in record.plan.launch_env.entries() { environment.push("$name=$value") }
+    let ran = call([
+        "systemd-run", "--user", "--scope", "--unit=${std.text.strip_suffix(scope, ".scope") ?? scope}", "--slice=app.slice",
+        "--collect", "--quiet", "--", ide.clone(), "open", "--json",
+    ], 120, .Some(environment))
+    let said = ran.stderr.trim().lines()
+    let last = if said.is_empty() { "" } else { ": ${said[said.len() - 1]}" }
+    record.note("relaunch", ran.status == 0, "orca-ide open exited ${ran.status}$last")
+    let patience = record.plan.options.ready_timeout
+    let deadline = std.sys.Clock.now() + patience * 1_000_000_000
+    loop {
+        let reason = match try orca_status(ide) {
+            .Ok(status) => {
+                if status.running {
+                    let pid = if status.pid is .Some(number) { "$number" } else { "?" }
+                    let version = if status.version is .Some(text) { ", version $text" } else { "" }
+                    record.note("ready", true, "Orca is running (pid $pid$version)")
+                    return
+                }
+                "not running yet"
+            },
+            .Err(failure) => failure.message.clone(),
+        }
+        if std.sys.Clock.now() >= deadline { fail kit.failed("Orca did not report running within ${patience}s ($reason)") }
+        rest(2)
+    }
+}
+
+/// The chats that are working now, or none when Orca can't say: a busy chat queues the message.
+priv fn working_now(mut record: Record) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let working: Vec<str> = []
+    let listed = try { list_agents(orca(record.plan.orca_ide, ["worktree", "ps"], "orca-ide worktree ps", 120)?)? } catch {
+        failure => {
+            record.note("resume", false, "could not re-read agent states (${failure.message}); sending anyway, a busy chat queues it")
+            return working
+        },
+    }
+    for each in listed {
+        if each.agent.state == "working" && each.agent.address is .Some(address) { working.push(address.clone()) }
+    }
+    working
+}
+
+priv fn resume(mut record: Record) needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    let options = record.plan.options.clone()
+    if !options.resume {
+        record.note("resume", true, "skipped (--no-resume)")
+        return
+    }
+    if record.plan.resume.is_empty() {
+        record.note("resume", true, "no interrupted agents to wake")
+        return
+    }
+    record.note("resume", true, "waiting ${options.settle_seconds}s for Orca to settle")
+    rest(options.settle_seconds)
+    let batch: u64 = 0
+    for group in groups(record.plan.resume, options.batch_size) {
+        batch += 1
+        if batch > 1 {
+            record.note("resume", true, "waiting ${options.pace_seconds}s before batch $batch")
+            rest(options.pace_seconds)
+        }
+        let working = working_now(mut record)
+        for agent in group { wake(mut record, agent.address.clone() ?? "", batch, working) }
+    }
+}
+
+priv fn wake(mut record: Record, address: str, batch: u64, working: Vec<str>)
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    if working.contains(address) {
+        record.woken.push(Woken { address: address.clone(), result: "skipped: already working" })
+        record.note("resume", true, "$address is already working; not waking it")
+        return
+    }
+    let sent = call_orca(record.plan.orca_ide, ["agent", "send", "--id", address.clone(), "--text", record.plan.options.message.clone()], 60)
+    let failure = match try read_result(sent.stdout, "orca-ide agent send") {
+        .Ok(_) => if sent.status == 0 { "" } else { "exit ${sent.status}" },
+        .Err(refused) => refused.message.clone(),
+    }
+    record.woken.push(Woken { address: address.clone(), result: if failure.is_empty() { "woken" } else { "failed: $failure" } })
+    record.note("resume", failure.is_empty(), "$address (batch $batch): ${if failure.is_empty() { "woken" } else { failure }}")
+}
+
+priv fn restart(mut record: Record)
+    needs { Host, std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let delay = record.plan.options.delay
+    if delay > 0 {
+        record.note("delay", true, "waiting ${delay}s before quitting Orca")
+        rest(delay)
+    }
+    quit(mut record)?
+    relaunch(mut record)?
+    resume(mut record)
+}
+
+/// Carries out a plan as the unit its command started: quits Orca, starts it again, wakes the
+/// agents and reports.
+fn work(path: str)
+    needs { Host, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    refuse_sandbox()?
+    let record = load_record(path)?
+    let unit = Host.unit(Host.pid())
+    if std.sys.Env.var_non_empty("INVOCATION_ID").is_none() || unit != .Some(record.plan.unit.clone()) {
+        fail kit.failed("the worker runs only as ${record.plan.unit}, which $TOOL starts (this is ${unit ?? "no systemd unit"})")
+    }
+    record.outcome = .Running
+    record.note("start", true, "${record.plan.unit} started")
+    match try restart(mut record) {
+        .Ok(_) => {
+            record.outcome = .Succeeded
+            let summary = record.summary()
+            record.note("done", true, summary)
+        },
+        .Err(failure) => {
+            record.outcome = .Failed
+            record.note("done", false, failure.message)
+        },
+    }
+    notify(mut record)
+    release_lock(record.plan)?
+    if record.outcome != .Succeeded { fail kit.failed(record.summary()) }
+}
