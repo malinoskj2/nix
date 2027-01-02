@@ -104,7 +104,6 @@ test "a deadline ends a program that ignores being asked, and its children" {
         defer s.close()
         let stubborn = shell("trap '' TERM; sleep 60 & echo $$! >${s.log}.pid; wait; sleep 60")
         stubborn.deadline = .Some(std.sys.Clock.now() + 500_000_000)
-        stubborn.own_group = true
         assert s.run(stubborn)?.code() == 124
         let pid = std.sys.Fs.read_text("${s.log}.pid")?
         assert is_gone(pid.trim())
@@ -145,6 +144,31 @@ test "a signal stops the landing and says when it came" {
         let cleanup = shell("echo cleaned")
         cleanup.cleanup = true
         assert s.run(cleanup)?.text() == .Some("cleaned")
+    }
+}
+
+test "a signal stops a program's children, also one that ignores being asked" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = logged()?
+        defer s.close()
+        for ending in ["sleep 60", "exit 0"] {
+            let script = "sh -c 'trap \"\" TERM; sleep 60' & echo $$! >${s.log}.pid; kill -TERM ${std.sys.Process.pid()}; $ending"
+            let result = try s.run(shell(script))
+            assert result is .Err(reason) && reason.stage == "interrupted"
+            let pid = std.sys.Fs.read_text("${s.log}.pid")?
+            assert is_gone(pid.trim())
+        }
+    }
+}
+
+test "a stopped program has its grace to end by itself" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = logged()?
+        defer s.close()
+        let slow = shell("trap 'sleep 2; echo ended >${s.log}.ended; exit' TERM; kill -TERM ${std.sys.Process.pid()}; sleep 60 & wait")
+        slow.grace_ns = 60_000_000_000
+        assert (try s.run(slow)) is .Err(_)
+        assert std.sys.Fs.read_text("${s.log}.ended")? == "ended\n"
     }
 }
 

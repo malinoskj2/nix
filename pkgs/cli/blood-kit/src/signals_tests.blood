@@ -1,0 +1,6 @@
+namespace kit
+
+test "the ignored signals are read from a process's status" {
+    assert ignored_signals("Name:\tx\nSigBlk:\t0000000000000000\nSigIgn:\t0000000000004001\nSigCgt:\t0000000000000002\n") == 0x4001
+    assert ignored_signals("Name:\tx\n") == 0
+}

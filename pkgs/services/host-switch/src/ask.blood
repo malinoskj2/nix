@@ -110,7 +110,6 @@ fn evaluate(mut s: landing.Session, commit: str, deadline: u64) -> str
 fn within(call: landing.Call, deadline: u64) -> landing.Call {
     let bounded = call.clone()
     bounded.deadline = .Some(deadline)
-    bounded.own_group = true
     bounded
 }
 
