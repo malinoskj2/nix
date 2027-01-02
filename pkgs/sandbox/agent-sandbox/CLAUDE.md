@@ -18,7 +18,7 @@ For accounts with bot-held passwords or TOTP use only `agent-vault` after Jesse 
 
 Before windows, Playwright MCP or captures read `sandbox-wayland-display` and run `sandbox-display up`. Immediately report display failures or pixman with relevant `$XDG_RUNTIME_DIR/logs` lines. Never delete runtime sockets or locks. Preview ports are LAN-visible.
 
-Before each concurrent Cargo build or test require 20 GiB free in both `/run/agent-sandbox-cgroup` and `/run/agent-cgroup`. Use `memory.max - memory.current + inactive_file` from each group's memory stats. If the parent mount is missing require 44 GiB in the sandbox group. Remove your own scratch when finished, preserve worker dependencies and shared assets, check `du -sh` and report retained additions over a few GB.
+Before each concurrent Cargo build or test run `agent-memory ready cargo`: exit 0 starts, 3 waits. If it fails otherwise require 20 GiB free in both `/run/agent-sandbox-cgroup` and `/run/agent-cgroup`. Use `memory.max - memory.current + inactive_file` from each group's memory stats. If the parent mount is missing require 44 GiB in the sandbox group. Remove your own scratch when finished, preserve worker dependencies and shared assets, check `du -sh` and report retained additions over a few GB.
 
 ## Unreal Engine
 

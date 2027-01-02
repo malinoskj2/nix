@@ -1343,11 +1343,28 @@ require('node:module').syncBuiltinESMExports()
         self.assertIn(f"type=bind,src={bridge},dst=/run/dory2,readonly", argv)
         self.assertNotIn("8744", "\n".join(argv))
 
+    def test_home_variant_reaches_the_memory_service_when_it_runs(self):
+        service = self.root / "run/agent-memory"
+        state = self.home / ".local/state/agent-memory"
+        for folder in (service, state):
+            folder.mkdir(mode=0o700, parents=True)
+        argv, _ = self.launched()
+        self.assertFalse(any("agent-memory" in value for value in argv))
+        (service / "sandbox").mkdir(mode=0o700)
+        argv, volumes = self.launched()
+        self.assertIn(f"type=bind,src={service}/sandbox,dst=/run/agent-memory,readonly", argv)
+        self.assertIn("AGENT_MEMORY_SOCKET=/run/agent-memory/agent-memory.sock", argv)
+        sources = [Path(source) for source, _ in volumes.values() if source.startswith("/")]
+        sources += [Path(value.split("src=")[1].split(",")[0]) for value in argv if value.startswith("type=bind,")]
+        for private in (service / "agent-memory.sock", state / "events.jsonl", state / "state.json"):
+            self.assertEqual([source for source in sources if source in (private, *private.parents)], [])
+
     def test_work_variant_leaves_out_the_gpu_steam_and_models(self):
-        (self.root / "run/dory2").mkdir(mode=0o700)
+        for bridge in ("dory2", "agent-memory/sandbox"):
+            (self.root / "run" / bridge).mkdir(mode=0o700, parents=True)
         argv, volumes = self.launched(env={"AGENT_SANDBOX_VARIANT": "work"})
         self.assertFalse(any("basalt-a3b" in value for value in argv))
-        self.assertFalse(any("/run/dory2" in value for value in argv))
+        self.assertFalse(any("/run/dory2" in value or "agent-memory" in value for value in argv))
         self.assertNotIn("nvidia.com/gpu=all", argv)
         self.assertFalse(any(value.startswith(("MODEL_ROOT=", "HF_HUB_CACHE=", "CUDA_")) for value in argv))
         for path in (

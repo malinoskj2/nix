@@ -1,5 +1,6 @@
 {
   agent-mail,
+  agent-memory,
   agent-github,
   agent-vault,
   agent-colab,
@@ -846,6 +847,7 @@ let
       zsh
     ]
     ++ lib.optionals full [
+      agent-memory
       antigravity-cli
       blender'
       frame-interpolation
