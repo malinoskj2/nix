@@ -27,7 +27,10 @@ in
   };
 
   config = {
-    environment.systemPackages = [ pkgs.host-switch ];
+    environment.systemPackages = [
+      pkgs.host-switch
+      pkgs.host-switch.bash
+    ];
     environment.etc."host-switch/client-timeout".text = "${toString (cfg.buildTimeout + 15 * 60)}\n";
     environment.etc."host-switch/expected-derivation-v1".text = "1\n";
 

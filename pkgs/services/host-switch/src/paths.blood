@@ -1,0 +1,9 @@
+namespace hostswitch
+
+const REPO: str = "/home/jesse/nix"
+const SERVICE: str = "/run/host-switch"
+/// Installed with a service that compares its derivation with the one a request names.
+const MARKER: str = "/etc/host-switch/expected-derivation-v1"
+const TIMEOUT_FILE: str = "/etc/host-switch/client-timeout"
+const STORE: str = "/nix/store"
+const POLL_MS: u64 = 2000

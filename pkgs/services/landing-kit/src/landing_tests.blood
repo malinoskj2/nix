@@ -1,0 +1,228 @@
+namespace landing
+
+test "a derivation is a hashed .drv name directly in the store" {
+    let letters = "0123456789abcdfghijklmnpqrsvwxyz"
+    let hash = "0c1g2h3i4j5k6l7m8n9p0q1r2s3v4w5x"
+    assert is_derivation("/nix/store/$hash-nixos-system-home-26.05.drv", "/nix/store", letters)
+    assert is_derivation("/nix/store/$hash-a+b._?=-c.drv", "/nix/store", letters)
+    for refused in [
+        "/nix/store/$hash-home", "/nix/store/$hash-.drv", "/nix/store/$hash.drv", "/nix/store/short-home.drv",
+        "/tmp/$hash-home.drv", "/nix/store/$hash-a/b.drv", "/nix/store/$hash-a b.drv", "/nix/store/$hash-a.drv\n",
+        "/nix/store/e${hash[1..32]}-home.drv", "$hash-home.drv", "",
+    ] {
+        assert !is_derivation(refused, "/nix/store", letters)
+    }
+}
+
+test "commit and request IDs are lowercase hex of their exact length" {
+    let sha = "0123456789abcdef0123456789abcdef01234567"
+    assert is_sha1(sha) && is_commit(sha) && !is_sha1("${sha}0123456789abcdef01234567")
+    assert is_commit("${sha}0123456789abcdef01234567")
+    for refused in ["", sha[0..39].clone(), sha[0..12].clone(), "$sha\n", "0123456789ABCDEF0123456789abcdef01234567"] {
+        assert !is_commit(refused)
+    }
+    assert is_uuid("00000000-0000-4000-8000-00000000000f")
+    for refused in ["", "00000000-0000-4000-8000-00000000000", "00000000-0000-4000-8000-00000000000g", "000000000000-4000-8000-00000000000f"] {
+        assert !is_uuid(refused)
+    }
+    assert is_number("1800") && !is_number("") && !is_number("-1") && !is_number("1.5")
+}
+
+@derive(cli.Command)
+@cli.Command(about: "Land a branch")
+priv struct Landing {
+    @cli.Command(positional: true, help: "The branch to land")
+    branch: Option<str>
+}
+
+test "a lone help is --help, and a refusal is one FAILED line" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.push_arg("help")
+        assert arguments<Landing>("land") { _ => "" } is .Err(0)
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("Usage: land")
+    }
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.push_arg("help")
+        std.sys.Env.Test.push_arg("--bogus")
+        assert arguments<Landing>("land") { _ => "not\none of ours" } is .Err(2)
+        assert std.sys.Stdio.Capture.stdout_text()? == "FAILED usage not one of ours\n"
+    }
+}
+
+test "messages stay on one short line" {
+    assert one_line("a\nb \n") == "a b"
+    assert without_newlines("a\nb\n\n") == "a\nb"
+    assert printable("merge \u{1b}]0;title\u{7}é\n") == "merge  ]0;title"
+    assert printable("x".repeat(3000)).len() == 1000
+}
+
+/// A session whose programs write to a log in a new private directory.
+fn logged() -> Session needs { World } fails { Stopped, std.sys.IoError, std.os.Errno } {
+    let s = Session.open("test")?
+    errdefer s.close()
+    let dir = s.private_dir("landing-tests")?
+    s.start_log("$dir/log", 384)?
+    s
+}
+
+fn shell(script: str) -> Call { call(["sh", "-c", script.clone()]) }
+
+test "a program's output, errors and exit code go where the call says" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = logged()?
+        defer s.close()
+        let both = shell("echo out; echo err >&2; exit 3")
+        both.err = .Log
+        let ended = s.run(both)?
+        assert ended.code() == 3 && ended.out == "out\n" && ended.text().is_none()
+        both.err = .Text
+        assert s.run(both)?.out == "out\nerr\n"
+        s.note("noted")
+        assert std.sys.Fs.read_text(s.log)? == "err\nnoted\n"
+        assert s.run(call(["/no/such/program"]))?.code() == 127
+        let fed = call(["cat"])
+        fed.input = "fed"
+        assert s.run(fed)?.text() == .Some("fed")
+    }
+}
+
+test "programs get the session's environment" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = logged()?
+        defer s.close()
+        s.set("LANDING_TEST", "one")
+        s.set("LANDING_TEST", "two")
+        assert s.run(shell("echo $$LANDING_TEST"))?.text() == .Some("two")
+        s.unset("LANDING_TEST")
+        assert s.run(shell("echo $${LANDING_TEST-none}"))?.text() == .Some("none")
+    }
+}
+
+test "a deadline ends a program that ignores being asked, and its children" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = logged()?
+        defer s.close()
+        let stubborn = shell("trap '' TERM; sleep 60 & echo $$! >${s.log}.pid; wait; sleep 60")
+        stubborn.deadline = .Some(std.sys.Clock.now() + 500_000_000)
+        stubborn.own_group = true
+        assert s.run(stubborn)?.code() == 124
+        let pid = std.sys.Fs.read_text("${s.log}.pid")?
+        assert is_gone(pid.trim())
+    }
+}
+
+test "what a contained program leaves running is killed" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = logged()?
+        defer s.close()
+        let leaves = shell("sleep 60 & echo $$! >${s.log}.pid")
+        leaves.contained = true
+        leaves.out = .Log
+        assert s.run(leaves)?.ok()
+        let pid = std.sys.Fs.read_text("${s.log}.pid")?
+        assert is_gone(pid.trim())
+    }
+}
+
+/// Whether a process has ended, also when nothing has reaped it yet.
+fn is_gone(pid: str) -> bool needs { World } {
+    for _ in 0..50 {
+        let stat = std.sys.Fs.read_text("/proc/$pid/stat") catch { std.sys.IoError { .. } | std.Malformed { .. } => return true }
+        if stat.contains(") Z ") { return true }
+        std.sys.Clock.sleep(std.time.millis(100))
+    }
+    false
+}
+
+test "a signal stops the landing and says when it came" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = logged()?
+        defer s.close()
+        s.progress = "pushed 1, then "
+        let result = try s.run(shell("kill -TERM ${std.sys.Process.pid()}; sleep 60"))
+        let .Err(reason) = result else { fail stopped("test", "the signal was ignored") }
+        assert reason == Stopped { stage: "interrupted", reason: "pushed 1, then stopped by SIGTERM during sh", code: 143 }
+        let cleanup = shell("echo cleaned")
+        cleanup.cleanup = true
+        assert s.run(cleanup)?.text() == .Some("cleaned")
+    }
+}
+
+test "a signal that arrives as a program succeeds still stops the landing" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = logged()?
+        defer s.close()
+        let result = try s.run(shell("kill -INT ${std.sys.Process.pid()}"))
+        let .Err(reason) = result else { fail stopped("test", "the signal was ignored") }
+        assert reason.stage == "interrupted" && reason.code == 130
+    }
+}
+
+/// Takes the lock at `path`, starts a program that outlives this call and lets go again. Answers
+/// the program's process ID.
+fn hold(mut s: Session, path: str, private: bool) -> str needs { World } fails { Stopped, std.os.Errno } {
+    let lock = Lock.create(path, 384)?
+    defer lock.close()
+    if !lock.take_now() { fail stopped("test", "$path is taken") }
+    if private { lock.keep_private() }
+    lock.describe("somebody else")
+    lock.describe("me")
+    s.run(shell("sleep 60 >/dev/null 2>&1 & echo $$!"))?.text() ?? ""
+}
+
+test "a lock is held until the programs that inherited it end" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = logged()?
+        defer s.close()
+        let path = "${s.log}.lock"
+        let heir = hold(mut s, path, false)?
+        assert std.sys.Fs.read_text(path)? == "me"
+        let lock = Lock.existing(path)?
+        defer lock.close()
+        assert !lock.take_now() && !lock.take_within(mut s, "0.1")?
+        assert s.run(call(["kill", heir]))?.ok()
+        assert lock.take_within(mut s, "5")?
+    }
+}
+
+test "a private lock is free again at once" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = logged()?
+        defer s.close()
+        let path = "${s.log}.lock"
+        let other = hold(mut s, path, true)?
+        let lock = Lock.existing(path)?
+        defer lock.close()
+        assert lock.take_now()
+        assert s.run(call(["kill", other]))?.ok()
+    }
+}
+
+test "a lock is never opened through a link" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = logged()?
+        defer s.close()
+        std.os.symlink(s.log, "${s.log}.link")?
+        match try Lock.create("${s.log}.link", 384) {
+            .Ok(lock) => {
+                lock.close()
+                fail stopped("test", "opened the link")
+            },
+            .Err(e) => assert e.code == std.os.ELOOP,
+        }
+    }
+}
+
+/// A private directory of a session that has ended, with a read-only folder in it.
+fn left_behind() -> str needs { World } fails { Stopped, std.sys.IoError } {
+    let s = Session.open("test")?
+    defer s.close()
+    let dir = s.private_dir("landing-tests")?
+    if (std.sys.Fs.stat(dir)?.mode.to_u32() & 511) != 448 { fail stopped("test", "$dir is open to others") }
+    if !s.run(shell("mkdir -p $dir/a/b && touch $dir/a/b/c && chmod 500 $dir/a/b"))?.ok() { fail stopped("test", "no folder") }
+    dir
+}
+
+test "private directories are removed, also with read-only folders in them" {
+    provide { std.sys.Host, std.os.Libc } { assert !std.sys.Fs.exists(left_behind()?)? }
+}

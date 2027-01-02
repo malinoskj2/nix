@@ -1,0 +1,83 @@
+namespace nixland
+
+const TOOL: str = "nix-land"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Merge a pinned commit into main of the nix repository, check it, push it and switch home to it.\n\nThe merge happens in a temporary clone. main is pushed through the Betterleaks push gate, then the local main moves, and host-switch and bot-sandbox-refresh run. Stale remote-tracking refs are pruned. Local main must equal origin/main, and the repository must pass git-repo-guard. Git runs without the repository's hooks or fsmonitor. host-switch is given the home derivation evaluated in the clone, and refuses to build or activate any other.\n\nOne pure evaluation validates the pinned flake's lock, output structure, and local packages, shells, apps and formatter without evaluating any host or check. One build runs only no-committed-secrets, betterleaks-allowlist, rust-lints-library and ts-lints, then home builds separately. Package tests are opt-in. The first failure stops the landing. Out-links under ~/.local/state/nix-land keep the latest builds.\n\nBuilds use up to 90% of the CPUs (at least four cores), scaled to the memory that is free, and retry once with --max-jobs 1 --cores 4 when memory runs out. Steps run only while MemAvailable and the room under agent.slice's and agent-nix.slice's memory limits are each at least 16 GiB and the room under nix-daemon.service's is at least 8 GiB.",
+    after_help: "The last line of output is LANDED <sha>, CHECKED <sha> after a dry run, or\nFAILED <stage> <reason>. The full log goes to <repo>/.tmp/nix-land/.\n\nEnvironment:\n  NIX_LAND_REPO         The repository to land in [default: /home/jesse/nix]\n  NIX_LAND_MEMORY_WAIT  Seconds a step waits for memory before the landing fails at\n                        stage memory [default: 1800]\n\nExit codes:\n  0 landed or checked, 1 failed, 2 refused command line,\n  129, 130 or 143 stopped by a signal\n\nExamples:\n  nix-land --dry-run malinoskj2/some-branch --expect 0123456789abcdef0123456789abcdef01234567\n  nix-land --from-worktree ~/orca/workspaces/nix/gannet --expect 0123456789abcdef0123456789abcdef01234567",
+)
+pub struct Args {
+    @cli.Command(positional: true, help: "The local branch to land")
+    branch: Option<str>
+    @cli.Command(value_name: "SHA", help: "The full ID of the commit to land, required. The branch, or the worktree's HEAD, must still point at it")
+    expect: Option<str>
+    @cli.Command(value_name: "PATH", help: "Land the committed HEAD of a linked worktree instead of a branch, also a detached HEAD")
+    from_worktree: Option<str>
+    @cli.Command(help: "Merge and check only: skip the push, moving main, the switch and the refresh")
+    dry_run: bool
+    @cli.Command(help: "Stop after pushing and moving main")
+    no_switch: bool
+    @cli.Command(help: "Don't restart idle bots' sandboxes after the switch")
+    no_refresh: bool
+}
+
+const NEEDS_COMMIT: str = "--expect needs one full commit ID"
+const NEEDS_PATH: str = "--from-worktree needs a path and replaces the branch argument"
+
+/// What to land, and how far to take it.
+pub struct Options {
+    source: Source
+    expected: str
+    dry_run: bool
+    switch: bool
+    refresh: bool
+}
+
+@derive(Eq, Show)
+pub enum Source { Branch { name: str }, Worktree { path: str } }
+
+pub fn main() -> u8 needs { landing.World } {
+    let parsed = landing.arguments<Args>(TOOL) { refused => wording(refused) }
+    let args = match parsed {
+        .Ok(args) => args.clone(),
+        .Err(code) => return code,
+    }
+    let options = match options(args) {
+        .Ok(options) => options.clone(),
+        .Err(message) => return landing.refuse(TOOL, message),
+    }
+    let s = landing.Session.open(TOOL) catch { e => return landing.refuse(TOOL, e.reason) }
+    let result = try land(mut s, options)
+    s.finish(result)
+}
+
+/// The messages callers know for what the parser refuses.
+fn wording(refused: cli.ParseError) -> str {
+    match refused {
+        .UnknownFlag { flag, .. } => "unknown option $flag",
+        .UnexpectedArgument { .. } => "only one branch can be landed at a time",
+        .MissingValue { flag, .. } | .Duplicate { flag, .. } => if flag == "--expect" { NEEDS_COMMIT } else { NEEDS_PATH },
+        _ => "",
+    }
+}
+
+fn options(args: Args) -> Result<Options, str> {
+    let source: Option<Source> = match (args.from_worktree, args.branch) {
+        (.Some(path), .None) if !path.is_empty() && !path.starts_with("-") => .Some(.Worktree { path: path.clone() }),
+        (.Some(_), _) => return .Err(NEEDS_PATH.clone()),
+        (.None, .Some(name)) if !name.is_empty() => .Some(.Branch { name: name.clone() }),
+        (.None, _) => .None,
+    }
+    if args.expect is .Some(sha) && !landing.is_commit(sha) { return .Err(NEEDS_COMMIT.clone()) }
+    let .Some(found) = source else { return .Err("give a branch or --from-worktree PATH") }
+    // Sandboxes can move branches, so only the pinned commit lands.
+    let .Some(expected) = args.expect else { return .Err("--expect SHA is required: pass the full commit ID") }
+    .Ok(Options {
+        source: found.clone(),
+        expected: expected.clone(),
+        dry_run: args.dry_run,
+        switch: !args.no_switch,
+        refresh: !args.no_refresh,
+    })
+}

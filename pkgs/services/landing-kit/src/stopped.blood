@@ -1,0 +1,39 @@
+namespace landing
+
+/// Why a landing stops: the stage and reason of its FAILED line, and its exit code.
+@derive(Eq, Show)
+pub struct Stopped {
+    pub stage: str
+    pub reason: str
+    pub code: u8
+}
+
+pub fn stopped(stage: str, reason: str) -> Stopped {
+    Stopped { stage: stage.clone(), reason: reason.clone(), code: 1 }
+}
+
+/// `text` on one line, as the FAILED line needs it.
+pub fn one_line(text: str) -> str {
+    without_trailing(text.replace("\n", " "), ' ')
+}
+
+/// What `$(...)` keeps of a program's output: everything but the newlines it ends with.
+pub fn without_newlines(text: str) -> str { without_trailing(text, '\n') }
+
+/// `text` as short printable ASCII, for what a sandbox wrote: names, paths and commit subjects.
+pub fn printable(text: str) -> str {
+    let out = std.text.with_capacity(PRINTABLE_BYTES)
+    for i in 0..std.num.min(text.len(), PRINTABLE_BYTES) {
+        let b = text.byte(i)
+        out.push_byte(if b >= ' ' && b <= '~' { b } else { ' ' })
+    }
+    without_trailing(out, ' ')
+}
+
+const PRINTABLE_BYTES: u64 = 1000
+
+fn without_trailing(text: str, unwanted: u8) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == unwanted { end -= 1 }
+    text[0..end].clone()
+}

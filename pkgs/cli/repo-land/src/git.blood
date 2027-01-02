@@ -1,0 +1,121 @@
+namespace repoland
+
+/// What repo-land adds to the settings every landing tool uses: no submodule is ever entered.
+const NO_SUBMODULES: [str; 5] = [
+    "submodule.recurse=false", "fetch.recurseSubmodules=false", "push.recurseSubmodules=no", "diff.ignoreSubmodules=all",
+    "status.submoduleSummary=false",
+]
+
+/// How Git runs in the private repositories: with no system or global config, so that nothing
+/// configured for the caller, such as a filter, runs on the landing's files.
+pub struct PrivateGit {
+    env: Vec<str>
+    settings: Vec<str>
+}
+
+fn PrivateGit.start(mut s: landing.Session, work: str) -> PrivateGit needs { landing.World } fails { landing.Stopped } {
+    let home = "$work/home"
+    std.sys.Fs.create_dir_mode(home, PRIVATE_DIR) catch { std.sys.IoError { .. } => fail preflight("cannot create a private directory") }
+    let settings = safe_settings()
+    for entry in [("user.name", "repo-land"), ("user.email", "repo-land@localhost")] {
+        let call = remote_git("/", ["config", "--global", "--get", entry.0.clone()])
+        call.err = .Drop
+        settings.push("${entry.0}=${s.run(call)?.text() ?? entry.1}")
+    }
+    let env = s.env.filter { entry => !entry.starts_with("HOME=") && !entry.starts_with("XDG_CONFIG_HOME=") }
+    env.push("HOME=$home")
+    env.push("XDG_CONFIG_HOME=$home")
+    env.push("GIT_CONFIG_NOSYSTEM=1")
+    env.push("GIT_CONFIG_GLOBAL=/dev/null")
+    PrivateGit { env, settings }
+}
+
+/// Git in a private repository.
+fn PrivateGit.at(git: PrivateGit, dir: str, args: Vec<str>) -> landing.Call {
+    let call = landing.git(git.settings, dir, args)
+    call.env = .Some(git.env.clone())
+    call
+}
+
+/// Git for the remote. The caller's config brings credentials, URL rewrites and the push gate.
+fn remote_git(dir: str, args: Vec<str>) -> landing.Call { landing.git(safe_settings(), dir, args) }
+
+fn safe_settings() -> Vec<str> {
+    let settings: Vec<str> = []
+    for setting in landing.SAFE_GIT { settings.push(setting.clone()) }
+    for setting in NO_SUBMODULES { settings.push(setting.clone()) }
+    settings
+}
+
+fn logged(call: landing.Call) -> landing.Call { landing.Call { out: .Log, err: .Log, ..call.clone() } }
+
+fn quiet(call: landing.Call) -> landing.Call { landing.Call { err: .Drop, ..call.clone() } }
+
+/// The landing's private directories and the Git that works in them.
+pub struct Work {
+    git: PrivateGit
+    dir: str
+    /// Where the landing is rebased and tested.
+    clone: str
+    /// A bare repository around the copied objects, once they are needed.
+    stage: str
+    imported: bool = false
+}
+
+/// Runs Git in a private repository and tells whether it worked. Its output goes to the log.
+fn Work.does(w: Work, mut s: landing.Session, dir: str, args: Vec<str>) -> bool
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    s.run(logged(w.git.at(dir, args)))?.ok()
+}
+
+/// What Git prints in a private repository, or `.None` when it fails.
+fn Work.asks(w: Work, mut s: landing.Session, dir: str, args: Vec<str>) -> Option<str>
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    s.run(w.git.at(dir, args))?.text()
+}
+
+/// Like `asks`, but a failure ends the landing at `stage`.
+fn Work.reads(w: Work, mut s: landing.Session, stage: str, dir: str, args: Vec<str>) -> str
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let .Some(text) = w.asks(mut s, dir, args)? else { fail landing.stopped(stage, "git ${args[0]} failed in a private clone") }
+    text
+}
+
+/// The commit something names in a private repository.
+fn Work.commit_at(w: Work, mut s: landing.Session, dir: str, name: str) -> Option<str>
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    s.run(quiet(w.git.at(dir, ["rev-parse", "--verify", "--quiet", "$name^{commit}"])))?.text()
+}
+
+fn Work.has_commit(w: Work, mut s: landing.Session, sha: str) -> bool needs { landing.World } fails { landing.Stopped } {
+    s.run(quiet(w.git.at(w.clone, ["cat-file", "-e", "$sha^{commit}"])))?.ok()
+}
+
+fn Work.is_ancestor(w: Work, mut s: landing.Session, dir: str, older: str, newer: str) -> bool
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    s.run(quiet(w.git.at(dir, ["merge-base", "--is-ancestor", older.clone(), newer.clone()])))?.ok()
+}
+
+/// Copies the repository's objects into the staging repository, the first time they are needed.
+fn Work.import(mut w: Work, mut s: landing.Session, repo: Repository) needs { landing.World } fails { landing.Stopped } {
+    if w.imported { return }
+    s.say("copying the objects of ${repo.path}")
+    let objects = "${w.dir}/objects"
+    copy_objects(mut s, repo, objects, LIMITS, { _ => () })?
+    let staged = w.does(mut s, "", ["init", "--quiet", "--bare", "--template=", w.stage.clone()])? && (try {
+        std.sys.Fs.remove_tree("${w.stage}/objects")?
+        std.sys.Fs.rename(objects, "${w.stage}/objects")?
+    }) is .Ok(_)
+    if !staged { fail import_failed("cannot create the staging repository") }
+    w.imported = true
+}

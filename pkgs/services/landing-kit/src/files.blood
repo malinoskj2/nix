@@ -1,0 +1,92 @@
+namespace landing
+
+const CHUNK_BYTES: u64 = 65_536
+/// What is kept of a longer line.
+const LINE_BYTES: u64 = 16_384
+
+/// What `open` needs for a file that a sandbox could have replaced with a link or a pipe.
+pub fn untrusted_read_flags() -> i32 {
+    std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.O_NONBLOCK | std.os.o_nofollow()
+}
+
+/// The text of the regular file at `path`, or `.None` when it is a link, something else, missing
+/// or over `limit` bytes.
+pub fn read_regular(path: str, limit: u64) -> Option<str> needs { World } {
+    let opened: Option<std.os.Fd> = try { std.os.open(path, untrusted_read_flags(), 0)? }
+    let .Some(fd) = move opened else { return .None }
+    defer std.os.close_quiet(move fd)
+    read_open(fd, limit)
+}
+
+/// The text of a file that is already open, under the same conditions.
+pub fn read_open(fd: std.os.Fd, limit: u64) -> Option<str> needs { World } {
+    let stat: Option<std.sys.CStat> = try { fd.fstat()? }
+    if !(stat is .Some(found)) || !is_regular(found) { return .None }
+    let buf: [u8; 4096] = [0; 4096]
+    let out: Vec<u8> = []
+    while true {
+        let got = fd.pread(mut buf, out.len()) catch { std.os.Errno { .. } => return .None }
+        if got == 0 { return .Some(std.text.from_utf8_lossy(out)) }
+        out.push_bytes(buf[0..got])
+        if out.len() > limit { return .None }
+    }
+    .None
+}
+
+pub fn is_regular(stat: std.sys.CStat) -> bool { std.sys.stat_meta(stat).kind is .File }
+
+pub fn is_dir(stat: std.sys.CStat) -> bool { std.sys.stat_meta(stat).kind is .Dir }
+
+/// The local time for a log's name, such as `20270101T093000`.
+pub fn log_stamp() -> str needs { std.sys.Clock } {
+    let now = std.time.Timestamp { ns: std.time.wall_ns() }
+    let time = std.time.local(now) catch { std.sys.IoError { .. } => std.time.utc(now) }
+    std.time.format_civil(time, "%Y%m%dT%H%M%S")
+}
+
+/// The text of a file, or nothing when it can't be read.
+pub fn read_text(path: str) -> str needs { std.sys.Fs } {
+    let bytes = std.sys.Fs.read(path) catch { std.sys.IoError { .. } => return "" }
+    std.text.from_utf8_lossy(bytes)
+}
+
+/// Gives `f` each line of a file that may be too large to hold, such as a build's log.
+pub fn for_each_line(path: str, f: |str| -> ()) needs { std.sys.Fs } {
+    let file = std.sys.Fs.open(path, .Read) catch { std.sys.IoError { .. } => return }
+    defer std.sys.Fs.close_quiet(move file)
+    let chunk = std.bytes.Bytes.with_capacity(CHUNK_BYTES)
+    let line: Vec<u8> = []
+    while true {
+        chunk.clear()
+        if (std.sys.Fs.read_some(file, mut chunk) ?? 0) == 0 { break }
+        for b in chunk.view_of() {
+            if b == '\n' {
+                f(std.text.from_utf8_lossy(line))
+                line.clear()
+            } else if line.len() < LINE_BYTES {
+                line.push_byte(b)
+            }
+        }
+    }
+    if !line.is_empty() { f(std.text.from_utf8_lossy(line)) }
+}
+
+/// Adds the contents of the file at `from` to the log.
+pub fn Session.append(s: Session, from: str) needs { std.sys.Fs } {
+    let source = std.sys.Fs.open(from, .Read) catch { std.sys.IoError { .. } => return }
+    defer std.sys.Fs.close_quiet(move source)
+    let log = std.sys.Fs.open(s.log, .Append) catch { std.sys.IoError { .. } => return }
+    defer std.sys.Fs.close_quiet(move log)
+    let chunk = std.bytes.Bytes.with_capacity(CHUNK_BYTES)
+    while true {
+        chunk.clear()
+        if (std.sys.Fs.read_some(source, mut chunk) ?? 0) == 0 { break }
+        std.sys.Fs.write_all(log, chunk) ?? ()
+    }
+}
+
+/// The last line of `text` that isn't empty.
+pub fn last_line(text: str) -> str {
+    let lines = without_newlines(text).lines()
+    if lines.is_empty() { "" } else { lines[lines.len() - 1].clone() }
+}

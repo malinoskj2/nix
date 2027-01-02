@@ -1,0 +1,8 @@
+namespace kit
+
+/// The parsed command line, for a tool that words its refusals itself. Help and a refused command
+/// line both fail, with code 0 and 2.
+pub fn parse<T: cli.Command>(name: str, args: [str]) -> T fails { cli.Usage } {
+    if missing_value<T>(name, args) is .Some(stopped) { fail stopped }
+    cli.parse_spec<T>(cli.describe<T>(name), args)?
+}

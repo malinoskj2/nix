@@ -1,0 +1,86 @@
+namespace repoland
+
+/// What a remote's URL says about where it leads.
+pub struct Address {
+    host: str
+    path: str
+}
+
+/// The address in a URL, or `.None` for a spelling that can't be compared with another: escapes,
+/// queries, fragments, dot segments, control characters, and anything SSH could read as an option.
+fn parse_url(url: str) -> Option<Address> {
+    let (authority, path) = if url.starts_with("https://") || url.starts_with("ssh://") {
+        let rest = std.text.split_once(url, "://") catch { std.NotFound { .. } => return .None }
+        let parts = std.text.split_once(rest.after, "/") catch { std.NotFound { .. } => return .None }
+        (parts.before.clone(), after_slash(parts.after))
+    } else {
+        let parts = std.text.split_once(url, ":") catch { std.NotFound { .. } => return .None }
+        if !parts.before.contains("@") { return .None }
+        (parts.before.clone(), after_slash(parts.after))
+    }
+    let host_part = authority.clone()
+    if authority.contains("@") {
+        let parts = std.text.split_once(authority, "@") catch { std.NotFound { .. } => return .None }
+        let known = if url.starts_with("https://") { is_https_user(parts.before) } else { is_ssh_user(parts.before) }
+        if !known { return .None }
+        host_part = parts.after.clone()
+    }
+    let host = host_part.clone()
+    if host_part.contains(":") {
+        let parts = std.text.split_once(host_part, ":") catch { std.NotFound { .. } => return .None }
+        if !landing.is_number(parts.after) { return .None }
+        host = parts.before.clone()
+    }
+    if is_host(host) && is_plain_path(path) { .Some(Address { host, path }) } else { .None }
+}
+
+/// A path without the slash it starts with. `normalized` takes one or none for the same path.
+fn after_slash(path: str) -> str { std.text.strip_prefix(path, "/") ?? path.clone() }
+
+fn is_https_user(text: str) -> bool {
+    landing.every_byte(text) { b => is_name_byte(b) || b == '~' || b == '+' || b == ':' || b == '-' }
+}
+
+fn is_ssh_user(text: str) -> bool {
+    !text.starts_with("-") && landing.every_byte(text) { b => is_name_byte(b) || b == '-' }
+}
+
+fn is_host(text: str) -> bool {
+    landing.every_byte(text) { b => std.text.is_ascii_alnum(b) || b == '.' || b == '-' }
+        && std.text.is_ascii_alnum(text.byte(0)) && std.text.is_ascii_alnum(text.byte(text.len() - 1))
+}
+
+fn is_plain_path(path: str) -> bool {
+    if path.is_empty() { return true }
+    let plain = landing.every_byte(path) { b => b > ' ' && b <= '~' && b != '%' && b != '?' && b != '#' && b != '\\' }
+    if !plain || "/$path".contains("//") { return false }
+    for part in path.split("/") { if part == "." || part == ".." { return false } }
+    true
+}
+
+/// Host and path alone, so that the scp, SSH and HTTPS spellings of one repository compare equal.
+/// It also takes the nix repository's own URLs, which nothing here has checked.
+fn normalized(url: str) -> str {
+    let lower = std.text.ascii_lower_str(url)
+    let split_at = if lower.contains("://") { "/" } else { ":" }
+    let rest = if lower.contains("://") { after_first(lower, "://") } else { lower }
+    let authority = rest.split(split_at)[0].clone()
+    let path = rest[authority.len()..rest.len()].clone()
+    let named = authority.split("@")
+    let host = named[named.len() - 1].split(":")[0].clone()
+    host = std.text.strip_prefix(host, "www.") ?? host
+    if host == "ssh.github.com" { host = "github.com" }
+    path = std.text.strip_prefix(path, ":") ?? path
+    loop {
+        let before = path.clone()
+        path = std.text.strip_prefix(path, "/") ?? path
+        path = std.text.strip_suffix(path, "/") ?? path
+        path = std.text.strip_suffix(path, ".git") ?? path
+        if path == before { break "$host/$path" }
+    }
+}
+
+fn after_first(text: str, separator: str) -> str {
+    let pair = std.text.split_once(text, separator) catch { std.NotFound { .. } => return "" }
+    pair.after.clone()
+}

@@ -1,0 +1,16 @@
+namespace nixland
+
+const EXECUTABLE: u16 = 73
+
+fn is_directory(path: str) -> bool needs { std.sys.Fs } { target_of(path) is .Some(stat) && stat.kind is .Dir }
+
+fn is_program(path: str) -> bool needs { std.sys.Fs } {
+    target_of(path) is .Some(stat) && stat.kind is .File && (stat.mode & EXECUTABLE) != 0
+}
+
+/// What `path` or the link there leads to.
+fn target_of(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } {
+    try { std.sys.Fs.stat(std.sys.Fs.resolve(path)?)? }
+}
+
+fn base_name(path: str) -> str { std.path.file_name(path) ?? path.clone() }

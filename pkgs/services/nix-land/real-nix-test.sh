@@ -1,7 +1,7 @@
 # shellcheck shell=bash
 # Needs a Nix daemon, so it runs by hand rather than in a build:
 #   bash pkgs/services/nix-land/real-nix-test.sh pkgs/services/nix-land/nix-land.sh pkgs/services/nix-land/structure.nix pkgs/services/nix-land/build-budget.sh
-# git-repo-guard must be on PATH. It builds only trivial /bin/sh derivations of its own fixture.
+# The first argument can also be the built nix-land program. git-repo-guard must be on PATH. It builds only trivial /bin/sh derivations of its own fixture.
 set -euo pipefail
 
 script_in=$(realpath "$1")
@@ -10,8 +10,12 @@ budget=$(realpath "${3:-$(dirname "$script_in")/build-budget.sh}")
 root=$(mktemp -d "${TMPDIR:-/tmp}/nix-land-real.XXXXXX")
 trap 'chmod -R u+w "$root"; rm -rf "$root"' EXIT
 cd "$root"
-cat "$budget" "$script_in" >"$root/nix-land-combined.sh"
-script=$root/nix-land-combined.sh
+script=$root/nix-land
+if [[ $script_in == *.sh ]]; then
+  cat "$budget" "$script_in" >"$script"
+else
+  printf 'exec %q "$@"\n' "$script_in" >"$script"
+fi
 export HOME=$root/home GIT_CONFIG_NOSYSTEM=1 TMPDIR=$root/tmp NIX_LAND_STRUCTURE=$structure
 mkdir -p "$HOME" "$TMPDIR"
 git config --global user.name test

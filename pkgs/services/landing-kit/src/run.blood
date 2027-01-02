@@ -1,0 +1,184 @@
+namespace landing
+
+const POLL_NS: u64 = 100_000_000
+const NS_PER_MS: u64 = 1_000_000
+/// How long a stopped program may take to clean up, as Git does with its lock files.
+const GRACE_NS: u64 = 1_000_000_000
+
+/// Where a program's output goes.
+@derive(Eq)
+pub enum Into {
+    /// Kept in `Ended.out`.
+    Text,
+    Log,
+    Drop,
+    Terminal,
+    /// The terminal's standard error, which leaves standard output to the last line.
+    Errors,
+    File { path: str },
+}
+
+/// A program to run.
+pub struct Call {
+    pub argv: Vec<str>
+    /// What messages call it.
+    pub name: str
+    pub cwd: str = ""
+    /// Its whole environment, in place of the session's.
+    pub env: Option<Vec<str>> = .None
+    pub input: str = ""
+    pub out: Into = .Text
+    /// `.Text` mixes errors into the output, as `2>&1` does.
+    pub err: Into = .Terminal
+    /// When to stop it, on `std.sys.Clock.now`.
+    pub deadline: Option<u64> = .None
+    /// Gives it a process group, so that stopping it at its deadline takes its children along.
+    pub own_group: bool = false
+    /// Gives it a session and no standard input, and kills whatever it leaves running. Its output
+    /// can only go to the log or a file.
+    pub contained: bool = false
+    /// Lets it finish when a signal arrives, for cleaning up after one.
+    pub cleanup: bool = false
+}
+
+pub struct Ended {
+    pub exit: std.sys.Exit
+    pub out: str = ""
+}
+
+pub fn Ended.ok(e: Ended) -> bool { e.exit is .Code(0) }
+
+/// The exit code a shell would report.
+pub fn Ended.code(e: Ended) -> i32 {
+    match e.exit {
+        .Code(code) => code.to_i32(),
+        .Signal(number) => 128 + number.to_i32(),
+        .Unknown => 1,
+    }
+}
+
+/// What the program printed, without the newlines it ended with, or `.None` when it failed.
+pub fn Ended.text(e: Ended) -> Option<str> { if e.ok() { .Some(without_newlines(e.out)) } else { .None } }
+
+/// A `Call` of `argv` under its own name.
+pub fn call(argv: Vec<str>) -> Call { Call { name: argv[0].clone(), argv: argv.clone() } }
+
+/// Runs a program to its end. A program that can't start ends with 127, as in a shell. A signal
+/// stops both the program and the landing.
+pub fn Session.run(mut s: Session, call: Call) -> Ended needs { World } fails { Stopped } {
+    let command = std.sys.argv_command(if call.out is .Errors { to_errors(call.argv) } else { call.argv.clone() })
+    command.cwd = call.cwd.clone()
+    command.env = .Some(if call.env is .Some(env) { env.clone() } else { s.env.clone() })
+    let options = std.sys.SpawnOptions {
+        stdin: if call.contained { .Null } else if call.input.is_empty() { .Inherit } else { .Pipe },
+        stdout: s.stream(call.out, .Capture),
+        stderr: s.stream(call.err, .MergeStdout),
+        own_group: call.own_group || call.contained,
+        reset_sigpipe: false,
+        detached: call.contained,
+    }
+    let child = std.sys.spawn_io(command, options) catch {
+        e => {
+            let problem = "cannot run ${call.name}: ${e.kind.message()}"
+            s.note(problem)
+            return Ended { exit: .Code(127), out: if call.err is .Text { problem } else { "" } }
+        },
+    }
+    if !call.input.is_empty() { child.write_all(call.input) ?? () }
+    child.close_stdin()
+    let ended = wait_for(mut child, s.watcher, call)
+    match ended {
+        .Exited(exit) => {
+            let out = if call.contained {
+                child.abort()
+                ""
+            } else {
+                let output = try child.close()
+                match output { .Ok(o) => o.stdout.clone(), .Err(_) => "" }
+            }
+            if !call.cleanup { s.check_signal("after ${call.name}")? }
+            Ended { exit, out }
+        },
+        .Expired => {
+            stop(move child, call)
+            Ended { exit: .Code(124) }
+        },
+        .Lost => {
+            s.note("lost track of ${call.name}; its output may be over 128 MiB")
+            stop(move child, call)
+            Ended { exit: .Unknown }
+        },
+        .Stopped(signal) => {
+            stop(move child, call)
+            fail s.interrupted(signal, "during ${call.name}")
+        },
+    }
+}
+
+@derive(Copy)
+enum Waited { Exited { exit: std.sys.Exit }, Expired, Lost, Stopped { signal: std.sys.Signal } }
+
+fn wait_for(mut child: std.sys.IoChild, watcher: std.sys.SignalWatcher, call: Call) -> Waited needs { World } {
+    while true {
+        let now = child.wait_within(POLL_NS) catch { std.sys.IoError { .. } => return .Lost }
+        if now is .Some(exit) { return .Exited(exit) }
+        if call.deadline is .Some(at) && std.sys.Clock.now() >= at { return .Expired }
+        if call.cleanup { continue }
+        let signal: Option<std.sys.Signal> = std.sys.Signals.try_recv(watcher) ?? .None
+        if signal is .Some(got) { return .Stopped(got) }
+    }
+    .Expired
+}
+
+/// Ends a program that is still running: asks it, then kills it.
+fn stop(move child: std.sys.IoChild, call: Call) needs { World } {
+    if !call.contained {
+        std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM) ?? ()
+        let _ = child.wait_within(GRACE_NS) ?? .None
+    }
+    child.abort()
+}
+
+fn to_errors(argv: Vec<str>) -> Vec<str> {
+    let wrapped: Vec<str> = ["/bin/sh", "-c", "exec \"$$@\" >&2", "sh"]
+    wrapped.append_cloned(argv)
+    wrapped
+}
+
+fn Session.stream(s: Session, into: Into, text: std.sys.Stream) -> std.sys.Stream {
+    match into {
+        .Text => text.clone(),
+        .Log => if s.log.is_empty() { .Null } else { .File { path: s.log.clone(), append: true } },
+        .Drop => .Null,
+        .Terminal | .Errors => .Inherit,
+        .File(path) => .File { path: path.clone(), append: false },
+    }
+}
+
+/// Waits `ms` milliseconds, unless a signal stops the landing first.
+pub fn Session.pause_ms(mut s: Session, ms: u64, why: str) needs { World } fails { Stopped } {
+    let until = std.sys.Clock.now() + ms * NS_PER_MS
+    while true {
+        let now = std.sys.Clock.now()
+        if now >= until { return }
+        let signal: Option<std.sys.Signal> = std.sys.Signals.wait(s.watcher, .Some(until - now)) ?? .None
+        if signal is .Some(got) { fail s.interrupted(got, why) }
+    }
+}
+
+/// Stops the landing when a signal has arrived.
+pub fn Session.check_signal(s: Session, when: str) needs { World } fails { Stopped } {
+    let signal: Option<std.sys.Signal> = std.sys.Signals.try_recv(s.watcher) ?? .None
+    if signal is .Some(got) { fail s.interrupted(got, when) }
+}
+
+fn Session.interrupted(s: Session, signal: std.sys.Signal, when: str) -> Stopped {
+    let name = match signal {
+        .Int => "SIGINT",
+        .Term => "SIGTERM",
+        .Hup => "SIGHUP",
+        .Quit | .Usr1 | .Usr2 => "a signal",
+    }
+    let code = (128 + signal.number()).to_u8()
+    Stopped { stage: "interrupted", reason: "${s.progress}stopped by $name $when", code }
+}

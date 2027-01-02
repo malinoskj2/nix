@@ -2,6 +2,8 @@
 set -euo pipefail
 
 script=$1
+# Whether the version under test copies objects with dd and mkdir, which the tests can replace.
+uses_dd=${2:-yes}
 root=$PWD
 export HOME=$root/home GIT_CONFIG_NOSYSTEM=1
 unset XDG_STATE_HOME
@@ -364,10 +366,12 @@ raced() {
   PATH=$root/race:$PATH expect 'FAILED import' proj feature --expect "$(sha feature)"
   [[ -z $(ls -A victim) && $(git -C origin.git rev-parse main) == "$(sha main)" ]]
 }
-raced dd 'if [[ $(pwd -P) == "$objects" && " $* " == *" if=zy "* ]]; then rm zy; ln -s '"$root"'/victim zy; fi' "$real_dd"
-raced dd 'if [[ $(pwd -P) == "$objects" && " $* " == *" if=zy "* ]]; then rm zy; mkfifo zy; fi' "$real_dd"
-raced mkdir 'if [[ ${!#} == */objects/zz && ! -L $objects/zz ]]; then mv "$objects/zz" "$objects/zz.d"; ln -s '"$root"'/victim "$objects/zz"; fi' "$real_mkdir"
-grep -q 'moved or is a symlink' stderr
+if [[ $uses_dd == yes ]]; then
+  raced dd 'if [[ $(pwd -P) == "$objects" && " $* " == *" if=zy "* ]]; then rm zy; ln -s '"$root"'/victim zy; fi' "$real_dd"
+  raced dd 'if [[ $(pwd -P) == "$objects" && " $* " == *" if=zy "* ]]; then rm zy; mkfifo zy; fi' "$real_dd"
+  raced mkdir 'if [[ ${!#} == */objects/zz && ! -L $objects/zz ]]; then mv "$objects/zz" "$objects/zz.d"; ln -s '"$root"'/victim "$objects/zz"; fi' "$real_mkdir"
+  grep -q 'moved or is a symlink' stderr
+fi
 
 # The nix repository lands with nix-land, under any path, clone, URL or symlink.
 rm -rf nix

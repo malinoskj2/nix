@@ -1,0 +1,96 @@
+namespace nixland
+
+const SHA: str = "0123456789abcdef0123456789abcdef01234567"
+
+fn args(branch: Option<str>, worktree: Option<str>, expect: Option<str>) -> Args {
+    Args {
+        branch: branch.clone(), expect: expect.clone(), from_worktree: worktree.clone(), dry_run: false, no_switch: false,
+        no_refresh: false,
+    }
+}
+
+fn refusal(given: Args) -> str {
+    match options(given) {
+        .Ok(_) => "",
+        .Err(message) => message,
+    }
+}
+
+test "a command line names one source and one full commit" {
+    assert refusal(args(.Some("work"), .None, .Some(SHA))) == ""
+    assert refusal(args(.None, .Some("/w"), .Some(SHA))) == ""
+    assert refusal(args(.Some("work"), .Some("/w"), .Some(SHA))) == NEEDS_PATH
+    assert refusal(args(.None, .Some("-x"), .Some(SHA))) == NEEDS_PATH
+    assert refusal(args(.None, .None, .Some(SHA))) == "give a branch or --from-worktree PATH"
+    assert refusal(args(.Some("work"), .None, .None)) == "--expect SHA is required: pass the full commit ID"
+    for short in ["abc", "0123456789ABCDEF0123456789ABCDEF01234567", "main"] {
+        assert refusal(args(.Some("work"), .None, .Some(short.clone()))) == NEEDS_COMMIT
+    }
+}
+
+fn failed_in(lines: [str]) -> Vec<str> {
+    let failed = FailedBuilds {}
+    for line in lines { failed.read(line) }
+    failed.names.clone()
+}
+
+const DRV: str = "/nix/store/00000000000000000000000000000000-"
+
+test "only derivations whose own builder failed are named" {
+    assert failed_in([
+        "error: Cannot build '${DRV}lints.drv'.", "       Reason: builder failed with exit code 1.",
+        "error: Cannot build '${DRV}parent.drv'.", "       Reason: 1 dependency failed.",
+    ]) == ["lints"]
+    assert failed_in([
+        "✘  a.drv failed after 12s (status 3: Cannot build '${DRV}a.drv'.)",
+        "✘  b.drv failed after 12s (status 10: Cannot build '${DRV}b.drv'.)",
+        "✘  c.drv (status 1: builder for '${DRV}c.drv' failed)",
+        "✘  d.drv (status 10: builder for '${DRV}d.drv' failed)",
+    ]) == ["a", "c"]
+    assert failed_in(["error: builder for '${DRV}old.drv' failed with exit code 2"]) == ["old"]
+    assert failed_in(["error: Cannot build '${DRV}x.drv'.", "other", "       Reason: builder failed"]) == []
+    assert failed_in(["error: builder for 'odd/name"]) == ["odd/name"]
+}
+
+test "running out of memory is told apart from other failures" {
+    for line in [
+        "builder (Killed)", "Killed", "got SIGKILL", "error: signal 9: gone", "std::bad_alloc",
+        "memory allocation of 4096 bytes failed", "fork: Cannot allocate memory", "java: out of memory",
+        "JavaScript heap out of memory", "Out of memory",
+    ] { assert says_out_of_memory(line) }
+    for line in [
+        "Killedness", "notKilled", "signal 90", "memory allocation of bytes failed", "ran out of memory", "",
+    ] { assert !says_out_of_memory(line) }
+}
+
+test "a build gets what memory and the processor allow" {
+    let gib = KIB_PER_GIB
+    assert budget(36 * gib, 32, 4) == Budget { jobs: 4, cores: 7 }
+    assert budget(36 * gib, 32, 1) == Budget { jobs: 1, cores: 28 }
+    assert budget(16 * gib, 32, 4) == Budget { jobs: 4, cores: 4 }
+    assert budget(10 * gib, 32, 4) == Budget { jobs: 2, cores: 5 }
+    assert budget(-gib, 32, 4) == SMALLEST
+    assert budget(64 * gib, 1, 4) == SMALLEST
+}
+
+test "a field is read only from its own line" {
+    assert field_in("MemTotal: 5 kB\nMemAvailable:   42 kB\n", "MemAvailable:") == .Some(42)
+    assert field_in("inactive_file x\n", "inactive_file") == .None
+    assert field_in("total_inactive_file 7\n", "inactive_file") == .None
+    assert whole_number("99999999999999999999") == .None
+}
+
+const LISTING: str = "{\"problems\":[],\"checks\":[\"host-home\"],\"packages\":[],\"devShells\":[],\"apps\":[],\"hosts\":[\"home\"],\"formatter\":true}"
+
+test "an incomplete listing is refused" {
+    assert Structure.parse(LISTING) is .Some(found) && found.checks == ["host-home"]
+    assert Structure.parse(std.text.replace(LISTING, "true", "1")).is_none()
+    assert Structure.parse(std.text.replace(LISTING, "\"apps\"", "\"app\"")).is_none()
+    assert Structure.parse(std.text.replace(LISTING, "[\"home\"]", "[1]")).is_none()
+    assert Structure.parse("").is_none()
+}
+
+test "a platform name has two plain parts" {
+    assert is_system("x86_64-linux")
+    for text in ["", "linux", "x86_64-linux-gnu", "-linux", "x86_64-", "X-linux", "a-b\"; x = \"c"] { assert !is_system(text) }
+}

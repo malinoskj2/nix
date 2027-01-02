@@ -1,0 +1,24 @@
+namespace landing
+
+/// The parsed command line, or the exit code after printing help or the FAILED line that refuses
+/// it. A lone `help` is `--help`, since no landing tool can use the word by itself. `word` gives a tool's own message for a refusal, or an empty one to keep the parser's.
+@inline
+pub fn arguments<T: cli.Command>(tool: str, word: cli.ParseError -> str) -> Result<T, u8> needs { std.sys.Env, std.sys.Stdio } {
+    let given = std.os.args()
+    let args: Vec<str> = if given.len() == 1 && given[0] == "help" { ["--help"] } else { given }
+    match try kit.parse<T>(tool, args) {
+        .Ok(args) => .Ok(args),
+        .Err(stop) => {
+            if stop.code == 0 { return .Err(cli.report(move stop)) }
+            let message = if stop.kind is .Error(reason) { word(reason) } else { "" }
+            .Err(refuse(tool, if message.is_empty() { kit.refusal(stop.message) } else { message }))
+        },
+    }
+}
+
+/// Prints the FAILED line of a command line the tool refuses, and answers the exit code.
+pub fn refuse(tool: str, message: str) -> u8 needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln("$tool: $message; run '$tool --help'")
+    print_line("FAILED usage $message")
+    2
+}

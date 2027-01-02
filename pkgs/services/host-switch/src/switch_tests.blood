@@ -1,0 +1,50 @@
+namespace hostswitch
+
+const SHA: str = "0123456789abcdef0123456789abcdef01234567"
+const ID: str = "00000000-0000-4000-8000-000000000001"
+const DERIVATION: str = "/nix/store/0c1g2h3i4j5k6l7m8n9p0q1r2s3v4w5x-nixos-system-home.drv"
+
+fn parsed(words: Vec<str>) -> Request fails { kit.Failed, cli.Usage } {
+    requested(cli.parse_spec<Args>(cli.describe<Args>(TOOL), words)?)?
+}
+
+test "each option asks for one thing" {
+    assert parsed(["--main"])? == .Main
+    assert parsed(["--expect", SHA.clone()])? == .Commit { sha: SHA.clone() }
+    assert parsed(["--prepare", SHA.clone(), DERIVATION.clone()])? == .Prepare { sha: SHA.clone(), derivation: DERIVATION.clone() }
+    assert parsed(["--activate-prepared", SHA.clone(), ID.clone()])? == .Activate { sha: SHA.clone(), id: ID.clone() }
+    assert parsed(["--supports-prepare"])? == .Supported
+}
+
+fn refused(words: Vec<str>) -> str {
+    match try requested(cli.parse_spec<Args>(cli.describe<Args>(TOOL), words) catch { stop => return stop.message.clone() }) {
+        .Ok(request) => "accepted $request",
+        .Err(failure) => if failure.code == 2 { failure.message.clone() } else { "exit ${failure.code}" },
+    }
+}
+
+test "nothing is asked for without exactly one option" {
+    assert refused([]).contains("nothing was switched")
+    assert refused(["--main", "--expect", SHA.clone()]).contains("nothing was switched")
+    assert refused(["--main", "--supports-prepare"]).contains("nothing was switched")
+}
+
+test "a refused value says what is wrong with it" {
+    assert refused(["--expect", "0123456"]).contains("full commit ID of 40 lowercase hex digits, not '0123456'")
+    assert refused(["--expect", "main"]).contains("not 'main'")
+    assert refused(["--prepare", SHA.clone(), "/nix/store/home.drv"]).contains("not '/nix/store/home.drv'")
+    assert refused(["--prepare", SHA.clone()]).contains("--prepare")
+    assert refused(["--activate-prepared", SHA.clone(), DERIVATION.clone()]).contains("not '$DERIVATION'")
+    assert refused(["main"]).contains("main")
+    assert refused(["--expect", SHA.clone(), "--expect", SHA.clone()]).contains("--expect")
+}
+
+test "only an answer to this request counts" {
+    assert answer_in("$ID $SHA done 0\n", ID, SHA) == .Some(.Done)
+    assert answer_in("$ID $SHA prepared 0\n", ID, SHA) == .Some(.Prepared)
+    assert answer_in("$ID $SHA failed 97\n", ID, SHA) == .Some(.Failed { code: "97" })
+    assert answer_in("$ID $SHA refused 6\n", ID, SHA) == .Some(.Refused { code: "6" })
+    for other in ["", "$ID", "$ID invalid refused 2\n", "$SHA $SHA done 0\n", "$ID $SHA building 0\n", "\n$ID $SHA done 0\n"] {
+        assert answer_in(other, ID, SHA).is_none()
+    }
+}

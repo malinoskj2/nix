@@ -1,10 +1,12 @@
 # shellcheck shell=bash
 # Needs a Nix daemon and the iets-classic nix that home runs, so it runs by hand rather than in a build:
-#   bash pkgs/services/host-switch/real-nix-test.sh
+#   bash pkgs/services/host-switch/real-nix-test.sh "$(nix build --no-link --print-out-paths '.#host-switch.workspace')"
+# That tests the Blood client, which takes blood on PATH. Without an argument it tests the Bash one.
 # The client and the service are the real ones. Only root's commands, activation among them, are stubs.
 set -euo pipefail
 
 src=$(cd -- "$(dirname -- "$0")" && pwd)
+workspace=${1:-}
 root=$(mktemp -d "${TMPDIR:-/tmp}/host-switch-real.XXXXXX")
 trap 'chmod -R u+w "$root"; rm -rf "$root"' EXIT
 export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null HOME=$root/home TMPDIR=$root/tmp
@@ -46,8 +48,16 @@ commit() {
 }
 git init --quiet --bare --initial-branch=main "$root/origin"
 
-sed -e "s|^dir=.*|dir=$root/run|" -e "s|^repo=.*|repo=$repo|" -e "s|^marker=.*|marker=$root/run/marker|" \
-  "$src/host-switch.sh" >"$root/client"
+if [[ -n $workspace ]]; then
+  cp -r --no-preserve=mode -- "$workspace" "$root/workspace"
+  sed -i -e "s|\"/home/jesse/nix\"|\"$repo\"|" -e "s|\"/run/host-switch\"|\"$root/run\"|" \
+    -e "s|\"/etc/host-switch/expected-derivation-v1\"|\"$root/run/marker\"|" "$root/workspace/host-switch/src/paths.blood"
+  (cd "$root/workspace/host-switch" && blood build -o "$root/client-program") >&2
+  printf 'exec %q "$@"\n' "$root/client-program" >"$root/client"
+else
+  sed -e "s|^dir=.*|dir=$root/run|" -e "s|^repo=.*|repo=$repo|" -e "s|^marker=.*|marker=$root/run/marker|" \
+    "$src/host-switch.sh" >"$root/client"
+fi
 {
   cat "$src/../nix-land/build-budget.sh"
   sed "s|HOME=/home/jesse |HOME=$HOME |" "$src/service.sh"

@@ -1,0 +1,91 @@
+namespace repoland
+
+const SHA: str = "0123456789abcdef0123456789abcdef01234567"
+
+fn args(repo: str, ref: str, expect: str) -> Args {
+    Args {
+        repo: .Some(repo.clone()), ref: .Some(ref.clone()), expect: .Some(expect.clone()), r#test: .None, onto: .None,
+        remote: .None, wait: .None, dry_run: false,
+    }
+}
+
+fn refusal(given: Args) -> str {
+    match options(given) {
+        .Ok(_) => "",
+        .Err(message) => message,
+    }
+}
+
+test "a command line names a repository, a ref and one full commit" {
+    let plain = options(args("/r", "work", SHA))
+    assert plain is .Ok(o) && o.onto == "main" && o.remote == "origin" && o.wait == "3600" && o.command.is_empty()
+    assert refusal(args("/r", "work", "abc")) == "--expect needs one full commit ID"
+    assert refusal(args("/r", "work", "")) == "--expect needs a value"
+    assert refusal(args("", "work", SHA)) == "give <repo>, <ref> and --expect SHA"
+    let named = args("/r", "work", SHA)
+    for bad in ["-oops", ".x", "a/b", "a b"] {
+        named.remote = .Some(bad.clone())
+        assert refusal(named) == "--remote needs a plain remote name"
+    }
+    named.remote = .Some("fork-2.x_y")
+    assert refusal(named) == ""
+    named.wait = .Some("1m")
+    assert refusal(named) == "--wait needs a number of seconds"
+    named.wait = .Some("")
+    assert refusal(named) == "--wait needs a value"
+}
+
+/// The URLs that are, or are not, accepted.
+fn among(urls: [str], accepted: bool) -> Vec<str> {
+    let found: Vec<str> = []
+    for url in urls { if parse_url(url).is_some() == accepted { found.push(url.clone()) } }
+    found
+}
+
+test "only URLs that can be compared are accepted" {
+    let password = provide { std.sys.Random.Live } {
+        std.text.to_hex(std.sys.Random.bytes(8) catch { std.os.Errno { .. } => std.Vec.zeroed_u8(8) })
+    }
+    assert among([
+        "https://github.com/a/b.git", "https://user:$password@github.com:443/a/b", "ssh://git@host.example:22/a", "git@github.com:a/b.git",
+        "git@github.com:/a/b", "https://github.com//a/b",
+    ], false) == []
+    assert among([
+        "", "/srv/repo", "file:///srv/repo", "http://github.com/a", "github.com:a/b", "https://github.com", "git@github.com.:a",
+        "git@-oProxyCommand=x:a", "ssh://-oProxyCommand=x/a", "-oProxyCommand=x@host:a", "https://a%40b@github.com/a", "https://a@b@c/d",
+        "https://github.com/a//b", "git@github.com://a", "https://github.com/%61", "https://github.com/a?b",
+        "https://github.com/a#b", "https://github.com/../a", "https://github.com/a/.", "https://github.com/a\tb", "https://github.com:/a",
+        "https://github.com:x/a", "https://github.com/é", "https://github.com/a\\b", "ext::sh -c x",
+    ], true) == []
+}
+
+test "spellings of one repository compare equal" {
+    for url in [
+        "git@github.com:Example/Nix.git", "ssh://git@ssh.github.com:443/example/nix.git", "https://www.github.com/example/nix",
+        "https://user@GitHub.com/example/nix.git/", "git@github.com:/example/nix.git/.git", "https://github.com//example/nix",
+    ] { assert normalized(url) == "github.com/example/nix" }
+    assert normalized("git@github.com:example/nix2") != "github.com/example/nix"
+    assert normalized("/srv/nix.git") != normalized("git@github.com:srv/nix")
+}
+
+test "config values are read by their exact key" {
+    let listing = "core.bare\nfalse\0remote.origin.url\nA\nB\0remote.origin.urlx\nC\0remote.up.pushurl\nD\0flag\0remote.origin.url\nE\0"
+    assert config_values(listing, "remote.origin.url") == ["A\nB", "E"]
+    assert config_values(listing, "flag") == [""]
+    assert config_values(listing, "remote.none.url").is_empty()
+    assert remote_urls(listing) == ["A\nB", "D", "E"]
+}
+
+test "a range-diff passes only when every patch is unchanged and in order" {
+    assert changed_patches("1:  aaaaaaa = 1:  bbbbbbb add b\n 2:  ccccccc = 2:  ddddddd c: = x\n", "2").is_empty()
+    assert changed_patches("1:  aaaaaaa = 1:  bbbbbbb add b\n", "2") == ["range-diff matched 1 of 2 reviewed patches"]
+    assert changed_patches("", "0").is_empty()
+    let lines: Vec<str> = [
+        "1:  aaaaaaa ! 1:  bbbbbbb change 12", "2:  aaaaaaa < -:  ------- gone", "-:  ------- > 2:  bbbbbbb new",
+        "10:  aaaaaaa =  3:  bbbbbbb moved here", "    @@ 1: not = a pair", "",
+    ]
+    assert changed_patches(std.text.join(lines, "\n"), "3") == [
+        "patch 1 (change 12) changed", "patch 2 (gone) is missing after the rebase", "the rebase added patch 2 (new)",
+        "patch 10 (moved here) moved to position 3",
+    ]
+}

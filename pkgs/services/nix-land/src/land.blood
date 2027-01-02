@@ -1,0 +1,83 @@
+namespace nixland
+
+const REPO: str = "/home/jesse/nix"
+
+/// A commit merged into main in a temporary clone.
+pub struct Merge {
+    repo: str
+    branch: str
+    /// Where main was when the landing read it.
+    base: str
+    merged: str
+    clone: str
+}
+
+fn land(mut s: landing.Session, o: Options) -> str needs { landing.World } fails { landing.Stopped } {
+    let memory = memory_settings()?
+    let repo = std.sys.Env.var_non_empty("NIX_LAND_REPO") ?? REPO
+    // The push gate's bypass belongs to the human, so it is never inherited.
+    s.unset("BETTERLEAKS_PUSH_BYPASS")
+    s.set("GIT_TERMINAL_PROMPT", "0")
+    s.set("GIT_NO_REPLACE_OBJECTS", "1")
+
+    let guard = s.run(landing.Call { err: .Text, ..landing.call(["git-repo-guard", repo.clone()]) })?
+    if !guard.ok() { fail preflight(std.text.join(landing.without_newlines(guard.out).lines(), "; ")) }
+    if !s.run(silent(git(repo, ["rev-parse", "--git-dir"])))?.ok() { fail preflight("$repo is not a git repository") }
+    if !o.dry_run && o.switch && !s.run(silent(landing.call(["host-switch", "--supports-prepare"])))?.ok() {
+        fail preflight("the installed host-switch service is missing or older than this nix-land; use the nix-land in /run/current-system/sw/bin, or --no-switch")
+    }
+    let logs = "$repo/.tmp/nix-land"
+    std.sys.Fs.make_dir_all(logs) catch { std.sys.IoError { .. } => fail preflight("cannot create $logs") }
+
+    let .Some(common) = s.run(git(repo, ["rev-parse", "--path-format=absolute", "--git-common-dir"]))?.text() else {
+        fail preflight("cannot find the git directory of $repo")
+    }
+    let lock_path = "$common/nix-land.lock"
+    let lock = landing.Lock.create(lock_path, 420) catch { std.os.Errno { .. } => fail preflight("cannot open $lock_path") }
+    defer lock.close()
+    if !lock.take_now() { fail preflight("another nix-land is running (lock $lock_path)") }
+    land_locked(mut s, o, memory, repo, logs)?
+}
+
+/// Everything from reading main to the switch, while no other landing runs.
+fn land_locked(mut s: landing.Session, o: Options, memory: Memory, repo: str, logs: str) -> str
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let source = find_source(mut s, o, repo)?
+    let log = "$logs/${landing.log_stamp()}-${std.text.replace(source.branch, "/", "_")}.log"
+    s.start_log(log, 420) catch { e => fail preflight("cannot write $log: ${e.message()}") }
+    let merge = merge_source(mut s, o, repo, source)?
+    let checks = Checks.start(mut s, memory, merge)?
+    checks.run_checks(mut s)?
+    if !o.dry_run && o.switch {
+        let result = try switch_to(mut s, mut checks, o)
+        let drop_ref = git(repo, ["update-ref", "-d", PREPARE_REF.clone(), merge.merged.clone()])
+        let _ = s.run(landing.Call { cleanup: true, ..silent(drop_ref) })?
+        return result?
+    }
+    checks.build_home(mut s)?
+    if o.dry_run {
+        s.say("dry run: not pushing ${merge.merged}")
+        return "CHECKED ${merge.merged}"
+    }
+    publish(mut s, merge)?
+    "LANDED ${merge.merged}"
+}
+
+fn preflight(reason: str) -> landing.Stopped { landing.stopped("preflight", reason) }
+
+fn git(dir: str, args: Vec<str>) -> landing.Call { landing.git(landing.SAFE_GIT, dir, args) }
+
+fn silent(call: landing.Call) -> landing.Call { landing.Call { out: .Drop, err: .Drop, ..call.clone() } }
+
+fn logged(call: landing.Call) -> landing.Call { landing.Call { out: .Log, err: .Log, ..call.clone() } }
+
+/// The commit a ref names, or `.None` when there is none.
+fn commit_at(mut s: landing.Session, dir: str, ref: str) -> Option<str> needs { landing.World } fails { landing.Stopped } {
+    s.run(git(dir, ["rev-parse", "--verify", "--quiet", "$ref^{commit}"]))?.text()
+}
+
+fn is_at(mut s: landing.Session, dir: str, ref: str, sha: str) -> bool needs { landing.World } fails { landing.Stopped } {
+    (commit_at(mut s, dir, ref)? ?? "") == sha
+}

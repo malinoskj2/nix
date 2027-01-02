@@ -77,7 +77,7 @@ priv fn has_short<T: cli.Command>(name: str, before: [str], arg: str) -> bool {
 }
 
 /// The reason in a refusal, which `cli` words as an `error:` paragraph before its tips and usage.
-priv fn refusal(message: str) -> str {
+pub fn refusal(message: str) -> str {
     let reason = message.split("\n\n")[0].clone()
     let words = std.text.join(std.text.split_whitespace(reason), " ")
     std.text.strip_prefix(words, "error: ") ?? words

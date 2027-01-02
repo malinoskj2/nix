@@ -253,6 +253,7 @@
             blood = self'.packages.blood.tests.program;
             blood-kit = self'.packages.blood-kit;
             broker-client = self'.packages.broker-client;
+            landing-kit = self'.packages.landing-kit;
             zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
             youtube-captions = self'.packages.youtube-captions.tests.unit;
             youtube-shorts = self'.packages.youtube-shorts.tests.unit;
@@ -509,6 +510,8 @@
             safe-git = self'.packages.safe-git.tests.safe-git;
             safe-git-unit = self'.packages.safe-git.tests.unit;
             nix-land = self'.packages.nix-land.tests.landing;
+            nix-land-bash = self'.packages.nix-land.tests.bash;
+            nix-land-unit = self'.packages.nix-land.tests.unit;
             host-check-mapping =
               let
                 host = hostSystem: {
@@ -549,6 +552,8 @@
                 }).success;
               pkgs.writeText "host-check-mapping" "";
             repo-land = self'.packages.repo-land.tests.landing;
+            repo-land-bash = self'.packages.repo-land.tests.bash;
+            repo-land-unit = self'.packages.repo-land.tests.unit;
             bot-sandbox-refresh = self'.packages.bot-sandbox-refresh.tests.notify;
             bot-sandbox-refresh-unit = self'.packages.bot-sandbox-refresh.tests.unit;
             orca-host-git = self'.packages.orca-ade.tests.hostGit;
@@ -558,6 +563,8 @@
           }
           // lib.optionalAttrs (self'.packages ? host-switch) {
             host-switch = self'.packages.host-switch.tests.protocol;
+            host-switch-bash = self'.packages.host-switch.tests.bash;
+            host-switch-unit = self'.packages.host-switch.tests.unit;
           };
         };
     };

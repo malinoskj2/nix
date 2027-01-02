@@ -1,0 +1,25 @@
+namespace landing
+
+/// Settings for Git in any repository a sandbox can write to. No hook, file system monitor or
+/// other program the repository names runs. The push gate is a hook in the caller's own config,
+/// which `core.hooksPath` leaves alone. Housekeeping never starts, since it would run
+/// `gc.recentObjectsHook`.
+pub const SAFE_GIT: [str; 5] = [
+    "core.hooksPath=/dev/null", "core.fsmonitor=false", "core.alternateRefsCommand=true", "gc.auto=0",
+    "maintenance.auto=false",
+]
+
+/// Git with `args` in `dir`, or in the current directory when that is empty, under `settings`.
+pub fn git(settings: [str], dir: str, args: Vec<str>) -> Call {
+    let argv: Vec<str> = ["git"]
+    for setting in settings {
+        argv.push("-c")
+        argv.push(setting.clone())
+    }
+    if !dir.is_empty() {
+        argv.push("-C")
+        argv.push(dir.clone())
+    }
+    argv.append_cloned(args)
+    Call { name: "git ${args[0]}", argv }
+}

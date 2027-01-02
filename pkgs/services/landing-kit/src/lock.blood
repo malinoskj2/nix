@@ -1,0 +1,60 @@
+namespace landing
+
+/// A lock that one landing holds at a time. Programs started meanwhile inherit it unless
+/// `keep_private` was called, so it outlives a killed landing until they end too.
+pub linear struct Lock { priv fd: std.os.Fd }
+
+/// Opens the lock file at `path`, creating it when it is missing, never through a link there.
+pub fn Lock.create(path: str, mode: u32) -> Lock needs { World } fails { std.os.Errno } {
+    Lock.open(path, std.os.O_RDWR | std.os.O_CREAT, mode)?
+}
+
+/// Opens a lock file that has to be there already and may only be readable.
+pub fn Lock.existing(path: str) -> Lock needs { World } fails { std.os.Errno } {
+    Lock.open(path, std.os.O_RDONLY, 0)?
+}
+
+fn Lock.open(path: str, flags: i32, mode: u32) -> Lock needs { World } fails { std.os.Errno } {
+    let fd = std.os.open(path, flags | std.os.o_nofollow(), mode)?
+    let lock = Lock { fd: move fd }
+    errdefer lock_closed(move lock)
+    let _ = std.os.Libc.fcntl(lock.fd.borrow().raw_fd(), std.os.F_SETFD, 0)?
+    lock
+}
+
+fn lock_closed(move lock: Lock) needs { World } { lock.close() }
+
+pub fn Lock.close(move lock: Lock) needs { World } {
+    let Lock { fd } = move lock
+    std.os.close_quiet(move fd)
+}
+
+/// Takes the lock if nobody else holds it.
+pub fn Lock.take_now(lock: Lock) -> bool needs { World } {
+    (try std.os.flock(lock.fd, .ExclusiveNonBlocking)) is .Ok(_)
+}
+
+/// Waits up to `seconds` for the lock. `flock` waits on the inherited descriptor, so that the
+/// kernel queues those waiting and a signal can still stop the landing.
+pub fn Lock.take_within(lock: Lock, mut s: Session, seconds: str) -> bool needs { World } fails { Stopped } {
+    let argv: Vec<str> = ["flock", "-x", "-w", seconds.clone(), "${lock.fd.borrow().raw_fd()}"]
+    match s.run(Call { name: "the wait for the lock", argv })?.code() {
+        0 => true,
+        1 => false,
+        code => fail stopped("queue", "cannot wait for the lock: flock exited $code"),
+    }
+}
+
+/// Keeps programs started from here on from inheriting the lock.
+pub fn Lock.keep_private(lock: Lock) needs { World } { std.sys.close_on_exec(lock.fd.borrow().raw_fd()) ?? () }
+
+/// Lets programs inherit the lock again.
+pub fn Lock.share(lock: Lock) needs { World } {
+    let _ = std.os.Libc.fcntl(lock.fd.borrow().raw_fd(), std.os.F_SETFD, 0) ?? -1
+}
+
+/// Replaces what the lock file says about who holds it.
+pub fn Lock.describe(mut lock: Lock, text: str) needs { World } {
+    std.os.ftruncate(mut lock.fd, 0) ?? ()
+    let _ = lock.fd.pwrite(text, 0) ?? 0
+}

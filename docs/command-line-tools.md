@@ -32,7 +32,8 @@ Tools in another language stay in it until they are ported.
    `tool: what failed; what to do next`.
 5. **JSON.** `--json` prints one value on stdout. A failure is
    `{"error": {"kind": "failed", "message": "…"}}` with the same exit code, where
-   `kind` is `usage` for exit 2.
+   `kind` is `usage` for exit 2. A tool whose last line on stdout is its verdict, such as
+   `LANDED <sha>` or `FAILED <stage> <reason>`, has no `--json`. It prints that line on every exit.
 6. **Names.** One name for each concept. An option that had another name keeps it
    as an alias.
 
@@ -64,6 +65,7 @@ in [`pkgs/cli/blood-kit`](../pkgs/cli/blood-kit), adds what the standard needs:
 | `kit.run<Args>(name) { args => try work(args) }` | Parses, runs, reports and picks the exit code |
 | `kit.run_for_code<Args>(name) { args => try work(args) }` | The same when `work` answers the exit code itself |
 | `kit.run_args_for_code<Args>(name, args) { args => try work(args) }` | The same with a command line the tool changed first |
+| `kit.parse<Args>(name, args)` | Only parses, for a tool that words its own refusals |
 | `fail kit.failed(message)`, `fail kit.usage(message)` | Stop with exit 1 or 2 |
 | `kit.print(text)`, `kit.print_json(value)` | Write data to stdout |
 | `kit.capture(argv, seconds)` | Run a program and take its output, with a time limit |
@@ -79,6 +81,8 @@ there.
 
 Code that only some tools share goes in a library of its own, built with
 `blood-kit.buildLibrary`. A tool names it in `libraries` and in its `deps`.
+[`landing-kit`](../pkgs/services/landing-kit) is one. It holds what `nix-land`, `repo-land` and
+`host-switch` share, such as Git's safe settings, the landing log and the lock.
 
 Blood has more packages, such as `toml`, outside its standard library. Depend on
 one with `source: .Blood` in `package.blood`, name it in `buildTool`'s `packages`
@@ -97,8 +101,9 @@ nix build '.#game-latency-check.tests.unit'
 `tests.unit` runs the tool's tests and lints, then checks help, refused options,
 exit codes and JSON errors on the built program. A tool that hands its whole
 command line to another program sets `passesArguments = true` in `buildTool`, which
-skips those last checks. Add `tests.unit` to `flake/checks.nix`, for both systems
-if `mac-vm` or `pi` installs the tool.
+skips those last checks. A tool that ends with a verdict sets `endsWithVerdict = true`,
+which checks for the `FAILED usage` line instead of the JSON errors. Add `tests.unit` to
+`flake/checks.nix`, for both systems if `mac-vm` or `pi` installs the tool.
 
 Test real processes, files and signals on the built program: pass `buildTool` a
 `tests` function that takes the tool and returns more derivations for

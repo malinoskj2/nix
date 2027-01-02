@@ -1,0 +1,98 @@
+namespace repoland
+
+const TOOL: str = "repo-land"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Land the reviewed commits of a branch on main of a repository, one landing per repository at a time.\n\nrepo-land waits for the repository's landing queue, fetches main from the remote into a private clone and rebases the commits between main and REF onto it. It refuses unless git range-diff shows every reviewed patch unchanged, then runs the test command and pushes main through the Betterleaks push gate when the repository has the remote. The reviewed range must be linear: merge commits are refused.\n\nNo local branch ever moves. The landing's objects go into REPO as a new pack and the landed commit into refs/repo-land/landed, by compare-and-swap. repo-land then prints the git merge --ff-only command that brings a local main up to date. Without the remote, landings stack on refs/repo-land/landed until the local main catches up. When the landing is already on the remote main, a rerun only writes it into REPO again.\n\nGit never runs in REPO, which sandboxes can rewrite at any time. Its config, refs and objects are read with plain file operations (regular files only, never through a symlink or blocking on a FIFO, no alternates, within size bounds) into a private repository, and Git there rehashes every object. The rebase, range-diff, test and checkout use no system or global config. The fetch and push use yours, for credentials and the push gate. The working tree is never read or written.\n\nThe remote has one URL for fetch and push: a pushurl that differs is refused. The nix repository, its clones and anything sharing its history land with nix-land, never with repo-land.",
+    after_help: "The last line of output is LANDED <sha>, CHECKED <sha> after a dry run, or\nFAILED <stage> <reason>. The full log goes to ~/.local/state/repo-land/<repo>-<id>/.\n\nEnvironment:\n  REPO_LAND_NIX_REPO  The nix repository, refused as REPO [default: /home/jesse/nix]\n\nExit codes:\n  0 landed or checked, 1 failed, 2 refused command line,\n  129, 130 or 143 stopped by a signal\n\nExamples:\n  repo-land ~/projects/tool feature --expect 0123456789abcdef0123456789abcdef01234567 --test 'npm test'\n  repo-land ~/projects/tool origin/feature --expect 0123456789abcdef0123456789abcdef01234567 --dry-run",
+)
+pub struct Args {
+    @cli.Command(positional: true, help: "The main checkout of the repository")
+    repo: Option<str>
+    @cli.Command(positional: true, help: "A local branch, a full ref name, a full commit ID or REMOTE/BRANCH")
+    ref: Option<str>
+    @cli.Command(value_name: "SHA", help: "The full ID of the reviewed commit, required. REF must still point at it")
+    expect: Option<str>
+    @cli.Command(value_name: "CMD", help: "Run CMD with bash in the rebased clone, with a minimal environment (HOME, PATH, locale, proxies, REPO_LAND_REPO). A nonzero exit fails the landing, and whatever it leaves running is killed")
+    r#test: Option<str>
+    @cli.Command(value_name: "BRANCH", help: "The branch to land on [default: main]")
+    onto: Option<str>
+    @cli.Command(value_name: "NAME", help: "The remote to fetch and push. Without it the landing stays local [default: origin]")
+    remote: Option<str>
+    @cli.Command(value_name: "SECONDS", help: "How long to wait for the queue [default: 3600]")
+    wait: Option<str>
+    @cli.Command(help: "Rebase, verify and test only: push and write nothing")
+    dry_run: bool
+}
+
+/// What to land, from where and onto what.
+pub struct Options {
+    repo: str
+    ref: str
+    expected: str
+    /// The command that tests the landing, or empty for none.
+    command: str
+    onto: str
+    remote: str
+    wait: str
+    dry_run: bool
+}
+
+pub fn main() -> u8 needs { landing.World } {
+    let parsed = landing.arguments<Args>(TOOL) { refused => wording(refused) }
+    let args = match parsed {
+        .Ok(args) => args.clone(),
+        .Err(code) => return code,
+    }
+    let options = match options(args) {
+        .Ok(options) => options.clone(),
+        .Err(message) => return landing.refuse(TOOL, message),
+    }
+    let s = landing.Session.open(TOOL) catch { e => return landing.refuse(TOOL, e.reason) }
+    let result = try land(mut s, options)
+    s.finish(result)
+}
+
+/// The messages callers know for what the parser refuses.
+fn wording(refused: cli.ParseError) -> str {
+    match refused {
+        .UnknownFlag { flag, .. } => "unknown option $flag",
+        .UnexpectedArgument { .. } => "only one ref can be landed at a time",
+        .MissingValue { flag, .. } => "$flag needs a value",
+        .Duplicate { flag, .. } if flag == "--expect" => "--expect needs one full commit ID",
+        _ => "",
+    }
+}
+
+fn options(args: Args) -> Result<Options, str> {
+    let o = Options {
+        repo: given(args.repo, ""),
+        ref: given(args.ref, ""),
+        expected: given(args.expect, ""),
+        command: given(args.r#test, ""),
+        onto: given(args.onto, "main"),
+        remote: given(args.remote, "origin"),
+        wait: given(args.wait, "3600"),
+        dry_run: args.dry_run,
+    }
+    let empty = [
+        ("--expect", args.expect.is_some() && o.expected.is_empty()), ("--test", args.r#test.is_some() && o.command.is_empty()),
+        ("--onto", o.onto.is_empty()), ("--remote", o.remote.is_empty()), ("--wait", o.wait.is_empty()),
+    ]
+    for option in empty { if option.1 { return .Err("${option.0} needs a value") } }
+    if args.expect.is_some() && !landing.is_commit(o.expected) { return .Err("--expect needs one full commit ID") }
+    if !is_remote_name(o.remote) { return .Err("--remote needs a plain remote name") }
+    if !landing.is_number(o.wait) { return .Err("--wait needs a number of seconds") }
+    if o.repo.is_empty() || o.ref.is_empty() || o.expected.is_empty() { return .Err("give <repo>, <ref> and --expect SHA") }
+    .Ok(o)
+}
+
+fn given(value: Option<str>, fallback: str) -> str { if value is .Some(text) { text.clone() } else { fallback.clone() } }
+
+/// Whether `text` can't be read as an option or a path.
+fn is_remote_name(text: str) -> bool {
+    !text.is_empty() && std.text.is_ascii_alnum(text.byte(0)) && landing.every_byte(text) { b => is_name_byte(b) || b == '-' }
+}
+
+fn is_name_byte(b: u8) -> bool { std.text.is_ascii_alnum(b) || b == '.' || b == '_' }

@@ -1,0 +1,41 @@
+namespace hostswitch
+
+/// What the service's status file says about one request.
+@derive(Eq, Show)
+pub enum Answer {
+    Done,
+    Prepared,
+    Failed { code: str },
+    Refused { code: str },
+}
+
+/// The answer to request `id` for `commit`, or `.None` while the file is about another one.
+fn answer_in(status: str, id: str, commit: str) -> Option<Answer> {
+    let words = std.text.split_whitespace(status.lines().get(0) ?? "")
+    if words.len() < 3 || words[0] != id || words[1] != commit { return .None }
+    let code = if words.len() > 3 { words[3].clone() } else { "" }
+    match words[2] {
+        "done" => .Some(.Done),
+        "prepared" => .Some(.Prepared),
+        "failed" => .Some(.Failed { code }),
+        "refused" => .Some(.Refused { code }),
+        _ => .None,
+    }
+}
+
+fn refusal(code: str, commit: str) -> str {
+    let log = "See journalctl -u host-switch.service"
+    match code {
+        "2" => "refused: malformed request",
+        "3" => "refused: $commit is not the head of main",
+        "4" => "refused: could not verify $REPO's Git config and hooks. $log",
+        "5" => "refused: cannot read main from GitHub",
+        "6" => "refused: $commit is not main on GitHub; push it first",
+        "7" => "refused: preparation for $commit is missing or stale",
+        "8" => "refused: the local preparation ref does not point at $commit",
+        "9" => "refused: the host-only repository /var/lib/host-switch/nix.git is missing or broken, so nothing was built. $log and docs/host-switch.md",
+        "10" => "refused: cannot copy $commit from $REPO with every object's hash intact, so nothing was built. $log",
+        "11" => "refused: $commit evaluates to another derivation than expected, so nothing was built. $log",
+        _ => "refused (exit $code)",
+    }
+}

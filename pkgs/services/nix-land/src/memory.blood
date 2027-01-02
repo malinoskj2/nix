@@ -1,0 +1,199 @@
+namespace nixland
+
+const KIB_PER_GIB: i64 = 1_048_576
+const DAEMON_GROUP: str = "agent.slice/agent-nix.slice/nix-daemon.service"
+const GROUPS: [str; 3] = [DAEMON_GROUP, "agent.slice/agent-nix.slice", "agent.slice"]
+const MEMORY_POLL_SECONDS: u64 = 30
+/// What the landing leaves the rest of the machine.
+const RESERVED_GIB: i64 = 12
+
+/// Where the kernel reports memory, and how long to wait for it.
+pub struct Memory {
+    meminfo: str
+    cgroups: str
+    wait_seconds: u64
+    threads: Option<str>
+    /// The cgroups already reported as missing.
+    absent: Vec<str> = []
+}
+
+/// The memory a build may use, and why to wait first when that isn't empty.
+@derive(Eq, Show)
+pub struct Room {
+    usable_kib: i64
+    short: str
+}
+
+/// How many builders to run and the cores each one gets.
+@derive(Copy, Eq, Show)
+pub struct Budget {
+    jobs: i64
+    cores: i64
+}
+
+const SMALLEST: Budget = Budget { jobs: 1, cores: 4 }
+
+fn memory_settings() -> Memory needs { landing.World } fails { landing.Stopped } {
+    let wait = std.sys.Env.var_non_empty("NIX_LAND_MEMORY_WAIT") ?? "1800"
+    if !landing.is_number(wait) { fail landing.stopped("usage", "NIX_LAND_MEMORY_WAIT must be a number of seconds") }
+    Memory {
+        meminfo: std.sys.Env.var_non_empty("NIX_LAND_MEMINFO") ?? "/proc/meminfo",
+        cgroups: std.sys.Env.var_non_empty("NIX_LAND_CGROUP_ROOT") ?? "/sys/fs/cgroup",
+        wait_seconds: std.text.parse_u64(wait) ?? std.u64.MAX,
+        threads: std.sys.Env.var_non_empty("NIX_LAND_NPROC"),
+    }
+}
+
+/// Waits until a step has the memory it needs.
+fn Memory.gate(mut m: Memory, mut s: landing.Session, what: str) -> Room
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let waited: u64 = 0
+    loop {
+        let room = m.room() catch { e => fail landing.stopped("memory", "${e.reason} before $what") }
+        if room.short.is_empty() { break room }
+        if waited >= m.wait_seconds {
+            fail landing.stopped("memory", "${room.short} before $what after waiting ${waited}s")
+        }
+        s.say("waiting for memory before $what (${room.short} now)")
+        s.pause_ms(MEMORY_POLL_SECONDS * 1000, "while waiting for memory before $what")?
+        waited += MEMORY_POLL_SECONDS
+    }
+}
+
+/// The tightest room under the machine's memory and the limits of the agents' cgroups.
+fn Memory.room(mut m: Memory) -> Room needs { landing.World } fails { landing.Stopped } {
+    let .Some(available) = field_in(landing.read_text(m.meminfo), "MemAvailable:") else {
+        fail landing.stopped("memory", "cannot read MemAvailable from ${m.meminfo}")
+    }
+    let usable = available - RESERVED_GIB * KIB_PER_GIB
+    let reasons: Vec<str> = []
+    if available < 16 * KIB_PER_GIB { reasons.push("only ${available / KIB_PER_GIB} GiB available") }
+    for group in GROUPS {
+        let dir = "${m.cgroups}/$group"
+        if !is_directory(dir) {
+            if !m.absent.contains(group) {
+                std.sys.Stdio.eprintln("no cgroup $group; its memory limit is not checked")
+                m.absent.push(group.clone())
+            }
+            continue
+        }
+        let name = base_name(group)
+        match headroom_kib(dir) {
+            .Unreadable => fail landing.stopped("memory", "cannot read the memory of $name from $dir"),
+            .Uncapped => continue,
+            .Room(kib) => {
+                usable = std.num.min(usable, kib)
+                let need = if group == DAEMON_GROUP { 8 } else { 16 }
+                if kib < need * KIB_PER_GIB {
+                    reasons.push("only ${std.num.max(kib, 0) / KIB_PER_GIB} GiB left under $name's limit, which needs $need")
+                }
+            },
+        }
+    }
+    Room { usable_kib: usable, short: std.text.join(reasons, " and ") }
+}
+
+@derive(Copy, Eq, Show)
+enum Headroom { Unreadable, Uncapped, Room { kib: i64 } }
+
+/// The room under a cgroup's limit, the lower of `memory.high` and `memory.max` that is set. The
+/// inactive page cache counts as room, since the kernel can reclaim it.
+fn headroom_kib(dir: str) -> Headroom needs { landing.World } {
+    let high = landing.without_newlines(landing.read_text("$dir/memory.high"))
+    let max = landing.without_newlines(landing.read_text("$dir/memory.max"))
+    let limit: Option<i64> = .None
+    for text in [high, max] {
+        if text == "max" { continue }
+        let .Some(bytes) = whole_number(text) else { return .Unreadable }
+        limit = .Some(if limit is .Some(lower) { std.num.min(lower, bytes) } else { bytes })
+    }
+    let .Some(cap) = limit else { return .Uncapped }
+    let .Some(current) = whole_number(landing.without_newlines(landing.read_text("$dir/memory.current"))) else { return .Unreadable }
+    let .Some(inactive) = field_in(landing.read_text("$dir/memory.stat"), "inactive_file") else { return .Unreadable }
+    .Room { kib: (cap - current).saturating_add(inactive) / 1024 }
+}
+
+/// One core for each usable GiB, up to 90% of the CPU threads and never under 4, divided among
+/// at most `job_limit` builders.
+fn budget(usable_kib: i64, threads: i64, job_limit: i64) -> Budget {
+    let ceiling = std.num.max(threads * 90 / 100, 4)
+    let total = std.num.max(std.num.min(usable_kib / KIB_PER_GIB, ceiling), 4)
+    let jobs = std.num.min(std.num.max(total / 4, 1), job_limit)
+    Budget { jobs, cores: total / jobs }
+}
+
+fn Memory.budget(m: Memory, room: Room, job_limit: i64) -> Budget needs { landing.World } {
+    let threads = if m.threads is .Some(given) { positive_number(given) ?? 4 } else { std.os.cpu_count().to_i64() }
+    budget(room.usable_kib, std.num.min(threads, MOST_THREADS), job_limit)
+}
+
+const MOST_THREADS: i64 = 1_000_000
+
+/// How often the kernel has killed something in the Nix daemon's cgroup for memory.
+fn Memory.oom_kills(m: Memory) -> Option<i64> needs { landing.World } {
+    let events = landing.read_text("${m.cgroups}/$DAEMON_GROUP/memory.events")
+    let counts: Vec<i64> = []
+    for key in ["oom_kill", "oom_group_kill"] {
+        if field_in(events, key) is .Some(count) { counts.push(count) }
+    }
+    if counts.is_empty() { return .None }
+    .Some(counts.fold(0) { sum, count => sum.saturating_add(count) })
+}
+
+/// Whether a build that failed ran out of memory, by the kernel's count since `before` or by what
+/// it wrote to `errors`.
+fn Memory.ran_out(m: Memory, before: Option<i64>, errors: str) -> bool needs { landing.World } {
+    if before is .Some(earlier) && m.oom_kills() is .Some(now) && now > earlier { return true }
+    let found = false
+    landing.for_each_line(errors) { line => if says_out_of_memory(line) { found = true } }
+    found
+}
+
+fn says_out_of_memory(line: str) -> bool {
+    for word in ["Killed", "SIGKILL", "signal 9"] { if has_word(line, word) { return true } }
+    if line.contains("bad_alloc") || says_allocation_failed(line) { return true }
+    let lower = std.text.ascii_lower_str(line)
+    lower.contains("cannot allocate memory") || lower.contains(": out of memory") || lower.contains("heap out of memory")
+        || lower.starts_with("out of memory")
+}
+
+/// Whether `word` is in `line` after a space, a colon, an opening parenthesis or nothing, and
+/// before anything but a letter or digit.
+fn has_word(line: str, word: str) -> bool {
+    let from: u64 = 0
+    while true {
+        let at = std.text.find_from(line, word, from) catch { std.NotFound { .. } => return false }
+        let end = at + word.len()
+        let starts = at == 0 || std.text.is_ascii_space(line.byte(at - 1)) || line.byte(at - 1) == ':' || line.byte(at - 1) == '('
+        if starts && (end == line.len() || !std.text.is_ascii_alnum(line.byte(end))) { return true }
+        from = end
+    }
+    false
+}
+
+fn says_allocation_failed(line: str) -> bool {
+    let parts = line.split("memory allocation of ")
+    for i in 1..parts.len() {
+        let digits = parts[i].skip_bytes(0) { b => std.text.is_ascii_digit(b) }
+        if digits > 0 && parts[i][digits..parts[i].len()].starts_with(" bytes failed") { return true }
+    }
+    false
+}
+
+/// The number after `key` on the line that starts with it.
+fn field_in(text: str, key: str) -> Option<i64> {
+    for line in text.lines() {
+        let words = std.text.split_whitespace(line)
+        if words.len() > 1 && words[0] == key && landing.is_number(words[1]) { return whole_number(words[1]) }
+    }
+    .None
+}
+
+fn whole_number(text: str) -> Option<i64> {
+    if !landing.is_number(text) { return .None }
+    try { std.text.parse_i64(text)? }
+}
+
+fn positive_number(text: str) -> Option<i64> { if text.starts_with("0") { .None } else { whole_number(text) } }

@@ -118,7 +118,10 @@ Write our command-line tools in Blood, and scripts that do one straightforward t
 Follow [`docs/command-line-tools.md`](docs/command-line-tools.md), which has the standard every
 tool meets, the shared library and the Nix builder (`pkgs/cli/blood-kit`). Use `curl`, `ssh`,
 `sops` and similar for anything secret or encrypted, never Blood's own encryption or TLS.
-Existing tools keep their language until they are ported.
+Existing tools keep their language until they are ported. `nix-land`, `repo-land` and `host-switch`
+are ported, and their Bash versions stay installed as `nix-land-bash`, `repo-land-bash` and
+`host-switch-bash` (each package's `bash` attribute) until the new ones have landed real work
+several times. Change a rule in both versions until then.
 
 ### Tasks
 
@@ -133,8 +136,9 @@ Workers skip the full suite and `nix flake check` for landing. Optionally run on
 an individual test that directly covers the change, for example
 `nix build '.#packages.x86_64-linux.nix-land.tests.landing'`.
 Prefer evaluating or building the affected host before applying it. Only
-Tohru switches hosts (`users/jesse/claude/rules/host-switch.md`). Hosts are applied with `nh os switch`, and `media` only from
-another host, with `--target-host` (`docs/bootstrap.md`). No host needs
+Tohru switches hosts (`users/jesse/claude/rules/host-switch.md`). `home` is switched by `nix-land` or
+`host-switch`, and the other hosts are applied with `nh os switch`, `media` only from another host,
+with `--target-host` (`docs/bootstrap.md`). No host needs
 `--impure`. Don't copy secrets into the repository.
 
 Tohru, the Orca bot started in `/home/jesse/.orca/bots/tohru`, merges finished
@@ -146,7 +150,7 @@ Automated checks still apply. To land a branch, Tohru runs `nix-land <branch> --
 `FAILED <stage> <reason>`). Live `nix-land` runs only `no-committed-secrets`, `betterleaks-allowlist`,
 `rust-lints-library` and `ts-lints`, then builds `home`
 before pushing, so a separate pre-land `--dry-run` is optional. To switch by hand, Tohru commits on `main`, pushes it, builds the
-host, then runs `host-switch`. Each landing validates flake structure and local outputs in one pure
+host, then runs `host-switch --main`. Each landing validates flake structure and local outputs in one pure
 evaluation, batches the four checks in one build, and builds `home` separately (never evaluating
 multiple hosts at once), scaling cores dynamically up to ~90% of CPU with automatic fallback to
 `--max-jobs 1 --cores 4` on cgroup OOM.

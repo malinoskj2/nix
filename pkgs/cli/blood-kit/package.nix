@@ -94,6 +94,9 @@ let
       runtimeEnv ? { },
       libraries ? [ ],
       passesArguments ? false,
+      # Callers read how it ended from the last line of stdout, so a refused command line prints
+      # `FAILED usage <reason>` there instead of a JSON error.
+      endsWithVerdict ? false,
       # Blood's own packages that package.blood takes with `source: .Blood`.
       packages ? [ ],
       # More checks for passthru.tests, given the built tool.
@@ -146,7 +149,9 @@ let
                 ];
                 buildPhase = ''
                   ${testPhase}
-                  ${lib.optionalString (!passesArguments) "bash ${./standard.sh} ${lib.getExe tool}"}
+                  ${lib.optionalString (!passesArguments) ''
+                    bash ${./standard.sh} ${lib.getExe tool} ${lib.optionalString endsWithVerdict "verdict"}
+                  ''}
                 '';
                 installPhase = ''touch "$out"'';
               }

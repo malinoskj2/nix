@@ -187,6 +187,7 @@
           "host-switch"
           "htop-vim-navigation"
           "item-close"
+          "landing-kit"
           "laravel-boost-mcp"
           "last30days"
           "local-models"

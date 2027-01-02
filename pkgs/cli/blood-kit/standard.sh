@@ -2,7 +2,7 @@
 # The parts of the command-line standard that hold for every tool, checked on the built program.
 set -euo pipefail
 
-tool=$1
+tool=$1 errors=${2:-json}
 name=${tool##*/}
 
 fail() {
@@ -24,8 +24,13 @@ for flag in --help -h; do
 done
 
 run --no-such-option
-[[ $status == 2 && ! -s out ]] || fail 'must refuse an unknown option with exit 2 and nothing on stdout'
+[[ $status == 2 ]] || fail 'must refuse an unknown option with exit 2'
 grep -q "^$name: " err || fail 'must start an error with its own name'
+if [[ $errors == verdict ]]; then
+  [[ $(<out) == 'FAILED usage unknown option --no-such-option' ]] || fail 'must say why in one FAILED line on stdout'
+  exit
+fi
+[[ ! -s out ]] || fail 'must print nothing on stdout when it refuses an unknown option'
 
 run --no-such-option --json
 [[ $status == 2 && ! -s err ]] || fail 'must refuse an unknown option in JSON with exit 2'

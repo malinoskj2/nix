@@ -1,0 +1,109 @@
+namespace nixland
+
+const REFRESHER: str = "bot-sandbox-refresh"
+
+/// Prepares home, publishes main, then switches to exactly what was prepared.
+fn switch_to(mut s: landing.Session, mut checks: Checks, o: Options) -> str needs { landing.World } fails { landing.Stopped } {
+    let merge = checks.merge.clone()
+    let merged = merge.merged.clone()
+    let id = checks.prepare_home(mut s)?
+    publish(mut s, merge)?
+
+    // The service refuses a commit that is no longer the head of main.
+    if !is_at(mut s, merge.repo, "refs/heads/main", merged)? {
+        fail landing.stopped("switch", "main moved past $merged before the switch; nothing was switched")
+    }
+    s.say("host-switch")
+    let switch = s.run(landing.Call { err: .Text, ..landing.call(["host-switch", "--activate-prepared", merged.clone(), id]) })?
+    let said = landing.without_newlines(switch.out)
+    s.note(said)
+    if !switch.ok() { fail landing.stopped("switch", "host-switch failed for $merged: ${landing.last_line(said)}") }
+    if !said.lines().contains("host-switch: switched to $merged") {
+        fail landing.stopped("switch", "host-switch did not report switching $merged: ${landing.last_line(said)}")
+    }
+    s.progress = "switched to $merged, then "
+    if o.refresh { refresh(mut s) }
+    "LANDED $merged"
+}
+
+/// Restarts idle bots' sandboxes with the command the switch has just installed, which knows the
+/// new sandbox image. The landing is done by now, so a failure is only reported.
+fn refresh(mut s: landing.Session) needs { landing.World } {
+    let installed = "/run/current-system/sw/bin/$REFRESHER"
+    let command = if is_program(installed) { installed } else { REFRESHER.clone() }
+    let problem = match try s.run(landing.Call { out: .Errors, ..landing.call([command, "--yes"]) }) {
+        .Ok(ended) => if ended.ok() { return } else { "reported a problem" },
+        .Err(_) => "was stopped",
+    }
+    s.say("$REFRESHER $problem; the landing itself succeeded")
+}
+
+/// Pushes the merged commit through the push gate and moves the local main to it.
+fn publish(mut s: landing.Session, merge: Merge) needs { landing.World } fails { landing.Stopped } {
+    let Merge { repo, branch, base, merged, clone } = merge.clone()
+    if !is_at(mut s, clone, "HEAD", merged)? {
+        fail check_failed("the clone's HEAD moved during the checks; it is no longer $merged")
+    }
+    let checked_out = main_worktree(mut s, repo)?
+    if !is_at(mut s, repo, "refs/heads/main", base)? {
+        fail update_failed("local main moved during the checks; run nix-land again")
+    }
+
+    if s.run(git(repo, ["config", "--get", "hook.betterleaks-push-gate.event"]))?.text().is_none() {
+        fail landing.stopped("push", "the Betterleaks push gate is not configured for this git")
+    }
+    let .Some(origin) = s.run(git(repo, ["remote", "get-url", "--push", "origin"]))?.text() else {
+        fail landing.stopped("push", "no origin remote")
+    }
+    s.say("pushing $merged to origin/main")
+    s.progress = "$merged may have reached origin/main; "
+    if !s.run(logged(git(clone, ["push", origin, "$merged:refs/heads/main"])))?.ok() {
+        s.progress = ""
+        fail landing.stopped("push", "git push was refused (Betterleaks or the remote); see the log")
+    }
+    s.progress = "pushed $merged, then "
+
+    let moved = s.run(logged(git(clone, ["update-ref", "refs/heads/main", merged.clone()])))?.ok()
+        && s.run(logged(git(repo, ["fetch", "--quiet", "--no-tags", clone, "refs/heads/main"])))?.ok()
+        && is_at(mut s, repo, "FETCH_HEAD", merged)?
+    if !moved { fail update_failed("pushed $merged, but cannot fetch it into $repo") }
+
+    if checked_out {
+        if !is_at(mut s, repo, "refs/heads/main", base)? {
+            fail update_failed("pushed $merged, but local main moved during the push")
+        }
+        if !s.run(logged(git(repo, ["merge", "--ff-only", "--quiet", merged.clone()])))?.ok() {
+            fail update_failed("pushed $merged, but cannot fast-forward main in $repo")
+        }
+    } else {
+        let update: Vec<str> = ["update-ref", "-m", "nix-land: merge $branch", "refs/heads/main", merged.clone(), base]
+        if !s.run(git(repo, update))?.ok() { fail update_failed("pushed $merged, but local main moved during the landing") }
+    }
+    if !is_at(mut s, repo, "refs/heads/main", merged)? {
+        fail update_failed("main is not $merged after the update; something else moved it")
+    }
+}
+
+fn update_failed(reason: str) -> landing.Stopped { landing.stopped("update-main", reason) }
+
+/// Whether the repository itself has main checked out. Any other worktree's path comes from a file
+/// a sandbox can write, so main must not be checked out there.
+fn main_worktree(mut s: landing.Session, repo: str) -> bool needs { landing.World } fails { landing.Stopped } {
+    let .Some(listing) = s.run(git(repo, ["worktree", "list", "--porcelain"]))?.text() else {
+        fail update_failed("cannot list the worktrees of $repo")
+    }
+    let path = ""
+    let holders: Vec<str> = []
+    for line in listing.lines() {
+        if line.starts_with("worktree ") { path = line["worktree ".len()..line.len()].clone() }
+        if line == "branch refs/heads/main" { holders.push(path.clone()) }
+    }
+    if holders.is_empty() { return false }
+    let holder = std.text.join(holders, " ")
+    if holder != repo { fail update_failed("main is checked out in $holder, not $repo") }
+    let .Some(changes) = s.run(git(repo, ["status", "--porcelain", "--untracked-files=no"]))?.text() else {
+        fail update_failed("cannot read the state of $repo")
+    }
+    if !changes.is_empty() { fail update_failed("main is checked out with uncommitted changes in $repo") }
+    true
+}

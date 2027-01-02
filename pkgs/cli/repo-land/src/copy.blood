@@ -1,0 +1,153 @@
+namespace repoland
+
+const COPY_BYTES: u64 = 65_536
+const PRIVATE_FILE: u32 = 384
+const PRIVATE_DIR: u32 = 448
+
+/// How much of a repository is copied at most.
+@derive(Copy)
+pub struct Limits {
+    files: u64
+    bytes: u64
+}
+
+const LIMITS: Limits = Limits { files: 2_000_000, bytes: 34_359_738_368 }
+
+/// A directory of objects and the files in it.
+struct Folder {
+    path: str
+    files: Vec<str> = []
+}
+
+/// Copies a repository's objects into the new directory `into` with plain file operations. Only
+/// directories and regular files with one link are taken, no alternates, within `limits`. A swap
+/// in the repository meanwhile can only fail the copy, and never writes outside `into`. Git
+/// rehashes every object when the clone fetches them from there. `before` is told each path just
+/// before it is opened.
+fn copy_objects(mut s: landing.Session, repo: Repository, into: str, limits: Limits, before: |str| -> ())
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let place = "${repo.git_dir}/objects"
+    let objects = repo.folder("objects") catch { std.os.Errno { .. } => fail import_failed("$place is not a plain directory") }
+    defer objects.close_quiet()
+    for name in ALTERNATES { if is_there(objects, name) { fail borrows(place) } }
+    let folders = list_folders(mut s, objects, place, limits)?
+
+    std.sys.Fs.create_dir_mode(into, PRIVATE_DIR) catch { std.sys.IoError { .. } => fail import_failed("cannot create the staging directory") }
+    let copied: u64 = 0
+    for folder in folders {
+        before(folder.path)
+        let from = open_folder(objects, folder.path) catch { std.os.Errno { .. } => fail moved(place) }
+        defer from.close_quiet()
+        let to = "$into/${folder.path}"
+        if !folder.path.is_empty() {
+            std.sys.Fs.create_dir_mode(to, PRIVATE_DIR) catch { std.sys.IoError { .. } => fail changed(place) }
+        }
+        for name in folder.files {
+            s.check_signal("while copying the objects")?
+            before(joined(folder.path, name))
+            copied += copy_file(from, name, "$to/$name", limits.bytes - copied) catch {
+                Uncopied.Changed => fail changed(place),
+                Uncopied.Linked => fail not_plain(place, joined(folder.path, name)),
+                Uncopied.TooLarge => fail import_failed("$place is too large to copy (over ${limits.bytes} bytes)"),
+            }
+        }
+    }
+    for name in ALTERNATES { if std.os.exists("$into/$name") ?? true { fail borrows(place) } }
+}
+
+const ALTERNATES: [str; 2] = ["info/alternates", "info/http-alternates"]
+
+/// Every directory of objects, each after the one that holds it.
+fn list_folders(mut s: landing.Session, objects: std.os.DirFd, place: str, limits: Limits) -> Vec<Folder>
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let folders: Vec<Folder> = [Folder { path: "" }]
+    let (files, bytes): (u64, u64) = (0, 0)
+    let i: u64 = 0
+    while i < folders.len() {
+        s.check_signal("while listing the objects")?
+        let path = folders[i].path.clone()
+        let dir = open_folder(objects, path) catch { std.os.Errno { .. } => fail moved(place) }
+        defer dir.close_quiet()
+        let entries = dir.list_dir() catch { std.os.Errno { .. } => fail import_failed("cannot list $place") }
+        for entry in entries {
+            files += 1
+            let inner = joined(path, entry.name)
+            let stat = dir.fstatat(entry.name, std.os.AT_SYMLINK_NOFOLLOW) catch { std.os.Errno { .. } => fail changed(place) }
+            if landing.is_dir(stat) {
+                folders.push(Folder { path: inner })
+            } else if is_plain(stat) {
+                folders[i].files.push(entry.name.clone())
+                bytes = bytes.saturating_add(std.num.max(std.sys.stat_size(stat), 0).to_u64())
+            } else {
+                fail not_plain(place, inner)
+            }
+        }
+        if files > limits.files || bytes > limits.bytes {
+            fail import_failed("$place is too large to copy (over $files files, $bytes bytes)")
+        }
+        i += 1
+    }
+    folders
+}
+
+fn is_plain(stat: std.sys.CStat) -> bool { landing.is_regular(stat) && std.sys.stat_nlink(stat) == 1 }
+
+fn joined(folder: str, name: str) -> str { if folder.is_empty() { name.clone() } else { "$folder/$name" } }
+
+fn open_folder(objects: std.os.DirFd, path: str) -> std.os.DirFd needs { landing.World } fails { std.os.Errno } {
+    if path.is_empty() { return objects.open_dir_at_nofollow(".")? }
+    open_below(objects, path.split("/"))?
+}
+
+@derive(Copy, Eq, Show)
+enum Uncopied { Changed, Linked, TooLarge }
+
+/// Copies one file to a new one and answers its size. A file that grows meanwhile stops at `limit`.
+fn copy_file(from: std.os.DirFd, name: str, to: str, limit: u64) -> u64 needs { landing.World } fails { Uncopied } {
+    let source = from.open_at_bytes(name, landing.untrusted_read_flags(), 0) catch { std.os.Errno { .. } => fail Uncopied.Changed }
+    defer std.os.close_quiet(move source)
+    let stat = source.fstat() catch { std.os.Errno { .. } => fail Uncopied.Changed }
+    if !landing.is_regular(stat) { fail Uncopied.Changed }
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow()
+    let target = std.os.open(to, flags, PRIVATE_FILE) catch { std.os.Errno { .. } => fail Uncopied.Changed }
+    defer std.os.close_quiet(move target)
+    let size = copy_bytes(source, target, limit) catch { std.os.Errno { .. } => fail Uncopied.Changed }
+    if size > limit { fail Uncopied.TooLarge }
+    let after = source.fstat() catch { std.os.Errno { .. } => fail Uncopied.Changed }
+    if std.sys.stat_nlink(after) != 1 { fail Uncopied.Linked }
+    size
+}
+
+/// Copies what `from` holds, at most one buffer past `limit`.
+fn copy_bytes(from: std.os.Fd, to: std.os.Fd, limit: u64) -> u64 needs { landing.World } fails { std.os.Errno } {
+    let buf: [u8; 65536] = [0; 65536]
+    let size: u64 = 0
+    while size <= limit {
+        let got = from.pread(mut buf, size)?
+        if got == 0 { break }
+        write_all(to, buf[0..got], size)?
+        size += got
+    }
+    size
+}
+
+fn write_all(to: std.os.Fd, bytes: [u8], offset: u64) needs { landing.World } fails { std.os.Errno } {
+    let done: u64 = 0
+    while done < bytes.len() { done += to.pwrite(bytes[done..bytes.len()], offset + done)? }
+}
+
+fn borrows(place: str) -> landing.Stopped { import_failed("$place borrows objects through alternates, which repo-land refuses") }
+
+fn moved(place: str) -> landing.Stopped { import_failed("a directory in $place moved or is a symlink") }
+
+fn changed(place: str) -> landing.Stopped {
+    import_failed("a file in $place changed while it was copied; run repo-land again")
+}
+
+fn not_plain(place: str, path: str) -> landing.Stopped {
+    import_failed("$place holds a symlink, hard link or special file, such as $path; git repack -a -d there replaces hard-linked objects")
+}
