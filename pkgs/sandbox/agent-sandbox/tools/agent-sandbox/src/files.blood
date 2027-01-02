@@ -67,6 +67,19 @@ fn read(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
     std.text.from_utf8_lossy(bytes.view_of())
 }
 
+/// The most that is read of a file a sandbox can write. Claude's and Codex's own are far smaller.
+const WRITABLE_BYTES: u64 = 16_777_216
+
+/// The text of a file that a sandbox can write. Only a regular file of a sane size is read, and a
+/// link to one of the host's files is refused.
+fn read_writable(path: str) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let bytes = std.sys.Fs.read_regular_bounded_nofollow(path, WRITABLE_BYTES) catch {
+        std.sys.IoError { kind: .Invalid, .. } => fail kit.failed("$path isn't a regular file of at most 16 MiB"),
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $path: ${kind.message()}"),
+    }
+    std.text.from_utf8_lossy(bytes.view_of())
+}
+
 /// The lines of a host setting, or none without the file.
 fn read_lines(path: str) -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {
     if has_content(path) { read(path)?.lines() } else { [] }

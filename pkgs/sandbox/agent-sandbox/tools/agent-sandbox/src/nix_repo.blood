@@ -67,8 +67,7 @@ fn own_prefix(git: str, folder: str, home: str) -> Option<str> needs { std.sys.F
 
 /// The first line of a regular file that isn't a link.
 priv fn first_line(path: str) -> Option<str> needs { std.sys.Fs } {
-    if is_link(path) || !is_file(path) { return .None }
-    let text = read(path) catch { kit.Failed { .. } => return .None }
+    let text = read_writable(path) catch { kit.Failed { .. } => return .None }
     if text.contains("\n") { .Some(text.split("\n")[0].clone()) } else { .None }
 }
 

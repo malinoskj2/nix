@@ -60,11 +60,12 @@ priv fn Launch.instruct_claude_account(mut launch: Launch, account: str) needs {
     launch.mount("$managed:/etc/claude-code/CLAUDE.md:ro")
 }
 
-priv fn same_file(one: str, other: str) -> bool needs { std.sys.Fs } {
+fn same_file(one: str, other: str) -> bool needs { std.sys.Fs } {
     if !is_file(one) || !is_file(other) { return false }
     let left = std.sys.Fs.read(one) catch { std.sys.IoError { .. } => return false }
-    let right = std.sys.Fs.read(other) catch { std.sys.IoError { .. } => return false }
-    left == right
+    // A sandbox can write the account's file, so no more of it is read than could match.
+    let right = std.sys.Fs.read_regular_bounded(other, left.len()) catch { std.sys.IoError { .. } => return false }
+    std.bytes.eq(left.view_of(), right.view_of())
 }
 
 /// A rule's text after its frontmatter and the blank lines below that.

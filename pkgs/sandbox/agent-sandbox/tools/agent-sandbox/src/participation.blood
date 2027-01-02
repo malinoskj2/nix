@@ -109,7 +109,7 @@ priv fn Launch.copy_claude_login(launch: Launch, home: str)
     // The sync above skips a home whose lock is busy, which may still hold a refresh token.
     sync_login(home, 10)?
     let shared = "${launch.home}/.claude.json"
-    let known = if is_link(shared) || !is_file(shared) { "" } else { read(shared)? }
+    let known = if is_link(shared) || !is_file(shared) { "" } else { read_writable(shared)? }
     std.sys.write_text("$home/.claude.json", "${std.json.encode(onboarding(known))}\n") catch {
         std.sys.IoError { kind, .. } => fail kit.failed("cannot write $home/.claude.json: ${kind.message()}"),
     }
