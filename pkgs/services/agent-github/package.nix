@@ -118,7 +118,7 @@ let
       curl
       openssl
     ];
-    runtimeEnv.AGENT_GITHUB_MANIFESTS = ./manifests;
+    runtimeEnv.AGENT_GITHUB_MANIFESTS = "${./manifests}";
   };
 in
 symlinkJoin {

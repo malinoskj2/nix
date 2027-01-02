@@ -52,6 +52,7 @@
         agent-sandbox-credential-units = "its closure holds the whole sandbox image, too large for a runner";
         agent-memory-vm = "it fills a virtual machine's 12 GB of memory";
         orca-host-git = "it runs bubblewrap, and Ubuntu's AppArmor policy can refuse unprivileged user namespaces";
+        secrets-install-parity = "it runs bubblewrap too";
       };
       unknownNotHosted = lib.subtractLists (lib.attrNames self'.checks) (lib.attrNames notHosted);
       hostCheckNames = map (name: "host-${name}") (lib.attrNames self.nixosConfigurations);
