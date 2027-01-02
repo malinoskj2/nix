@@ -1,0 +1,115 @@
+namespace repoland
+
+const OTHER: str = "89abcdef0123456789abcdef0123456789abcdef"
+
+/// A `.git` directory with one branch, and objects in `zz/a`, `zz/b` and `top`.
+fn fixture(mut s: landing.Session) -> str needs { landing.World } fails { std.sys.IoError, std.os.Errno } {
+    let dir = s.private_dir("repo-land-tests")?
+    for folder in ["repo/.git/objects/zz", "repo/.git/refs/heads/team", "elsewhere"] { std.sys.Fs.make_dir_all("$dir/$folder")? }
+    for file in [("objects/zz/a", "one"), ("objects/zz/b", "two"), ("objects/top", "three"), ("refs/heads/team/work", "$SHA\n")] {
+        std.os.save_atomic("$dir/repo/.git/${file.0}", file.1)?
+    }
+    dir
+}
+
+fn shell(mut s: landing.Session, script: str) needs { landing.World } fails { landing.Stopped } {
+    assert s.run(landing.call(["sh", "-c", script.clone()]))?.ok()
+}
+
+test "refs are read from plain files only" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = landing.Session.open("test")?
+        defer s.close()
+        let dir = fixture(mut s)?
+        let git = "$dir/repo/.git"
+        let repo = Repository.open("$dir/repo")?
+        defer repo.close()
+        assert repo.ref_at("refs/heads/team/work") == .Commit { sha: SHA.clone() }
+        assert repo.ref_at("refs/heads/none") == .Missing && repo.ref_at("refs/none/none") == .Missing
+        shell(mut s, "printf '# pack-refs\\n$OTHER refs/heads/old\\n$OTHER refs/heads/team/work\\nbad refs/heads/bad\\n' >$git/packed-refs")?
+        assert repo.ref_at("refs/heads/old") == .Commit { sha: OTHER.clone() }
+        assert repo.ref_at("refs/heads/team/work") == .Commit { sha: SHA.clone() }
+        assert repo.ref_at("old") == .Unreadable && repo.ref_at("refs/heads/bad") == .Unreadable
+        shell(mut s, "cd $git/refs/heads && echo 'ref: refs/heads/old' >symbolic && ln -s team/work link && ln -s team folder && mkfifo pipe && mkdir empty && head -c 5000 /dev/zero >large")?
+        for name in ["symbolic", "link", "folder/work", "pipe", "empty", "large", "../heads/team/work", "team//work"] {
+            assert repo.ref_at("refs/heads/$name") == .Unreadable
+        }
+    }
+}
+
+test "a repository is the directory that was opened, whatever its path leads to later" {
+    provide { std.sys.Host, std.os.Libc } {
+        let s = landing.Session.open("test")?
+        defer s.close()
+        let dir = fixture(mut s)?
+        let repo = Repository.open("$dir/repo")?
+        defer repo.close()
+        shell(mut s, "mkdir -p $dir/elsewhere/.git/refs && mv $dir/repo $dir/moved && ln -s $dir/elsewhere $dir/repo")?
+        assert repo.ref_at("refs/heads/team/work") == .Commit { sha: SHA.clone() }
+        move_landed(repo, "", SHA)?
+        assert landing.read_text("$dir/moved/.git/$LANDED_REF") == "$SHA\n" && !(std.os.exists("$dir/elsewhere/.git/refs/repo-land")?)
+        assert (try move_landed(repo, OTHER, SHA)) is .Err(.Moved)
+        assert !(std.os.exists("$dir/moved/.git/$LANDED_REF.lock")?)
+        shell(mut s, "touch $dir/moved/.git/$LANDED_REF.lock")?
+        assert (try move_landed(repo, SHA, OTHER)) is .Err(.Locked)
+        let linked: Option<bool> = try {
+            let other = Repository.open("$dir/repo")?
+            other.close()
+            true
+        }
+        assert linked.is_none()
+    }
+}
+
+/// Copies a fresh fixture's objects while `script` runs just before `at` is opened, and answers the
+/// import's failure. Whatever happens, nothing may reach the directory the links lead to.
+fn copy_while(at: str, script: str, limits: Limits) -> str
+    needs { landing.World }
+    fails { landing.Stopped, std.sys.IoError, std.os.Errno }
+{
+    let s = landing.Session.open("test")?
+    defer s.close()
+    let dir = fixture(mut s)?
+    let repo = Repository.open("$dir/repo")?
+    defer repo.close()
+    let swap = std.sys.argv_command(["sh", "-c", "cd $dir/repo/.git/objects && $script"])
+    let result = try copy_objects(mut s, repo, "$dir/copy", limits, { path =>
+        if path == at { let _ = std.sys.Process.run_status(swap) ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" } }
+    })
+    assert std.sys.Fs.list("$dir/elsewhere")?.is_empty()
+    match result {
+        .Ok(_) => "${landing.read_text("$dir/copy/zz/a")}${landing.read_text("$dir/copy/zz/b")}${landing.read_text("$dir/copy/top")}",
+        .Err(e) => std.text.replace(e.reason, "$dir/repo/.git/", ""),
+    }
+}
+
+test "objects are copied whole" {
+    provide { std.sys.Host, std.os.Libc } {
+        assert copy_while("none", "", LIMITS)? == "onetwothree"
+        assert copy_while("none", "", Limits { files: 4, bytes: 11 })? == "onetwothree"
+    }
+}
+
+test "a swap during the copy only fails it" {
+    provide { std.sys.Host, std.os.Libc } {
+        let changed = "a file in objects changed while it was copied; run repo-land again"
+        let moved = "a directory in objects moved or is a symlink"
+        assert copy_while("top", "rm top; ln -s ../../../elsewhere top", LIMITS)? == changed
+        assert copy_while("top", "rm top; ln -s zz/a top", LIMITS)? == changed
+        assert copy_while("top", "rm top; mkfifo top", LIMITS)? == changed
+        assert copy_while("top", "rm top", LIMITS)? == changed
+        assert copy_while("top", "rm top; mkdir top", LIMITS)? == changed
+        assert copy_while("zz", "mv zz yy; ln -s ../../../elsewhere zz", LIMITS)? == moved
+        assert copy_while("zz", "mv zz yy; ln -s yy zz", LIMITS)? == moved
+        assert copy_while("zz/b", "mv zz yy; ln -s ../../../elsewhere zz", LIMITS)? == "onetwothree"
+        assert copy_while("top", "ln top hard", LIMITS)?.contains("such as top")
+        assert copy_while("top", "echo more >>top", Limits { files: 4, bytes: 11 })?.contains("too large")
+    }
+}
+
+test "objects over the limits are refused before anything is copied" {
+    provide { std.sys.Host, std.os.Libc } {
+        assert copy_while("", "touch ../../../elsewhere/copied", Limits { files: 3, bytes: 11 })?.contains("over 4 files, 11 bytes")
+        assert copy_while("", "touch ../../../elsewhere/copied", Limits { files: 4, bytes: 10 })?.contains("over 4 files, 11 bytes")
+    }
+}

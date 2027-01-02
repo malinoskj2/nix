@@ -1,0 +1,118 @@
+namespace repoland
+
+const REF_BYTES: u64 = 4096
+const PACKED_REFS_BYTES: u64 = 268_435_456
+const CONFIG_BYTES: u64 = 1_048_576
+
+/// A repository that a sandbox can rewrite at any time. Git never runs in it. Everything is
+/// reached from the `.git` directory opened at the start and never through a link, so whatever
+/// is renamed or swapped later, nothing outside that directory is read or written.
+pub linear struct Repository {
+    path: str
+    git_dir: str
+    priv dir: std.os.DirFd
+}
+
+fn Repository.open(path: str) -> Repository needs { landing.World } fails { std.os.Errno } {
+    let git_dir = "$path/.git"
+    let root = std.os.DirFd.open_dir("/")?
+    defer root.close_quiet()
+    let parts = git_dir.split("/")
+    Repository { path: path.clone(), git_dir, dir: open_below(root, parts[1..parts.len()])? }
+}
+
+fn Repository.close(move repo: Repository) needs { landing.World } {
+    let Repository { dir, .. } = move repo
+    dir.close_quiet()
+}
+
+/// Opens a directory one name at a time, so that no name on the way can be a link.
+fn open_below(from: std.os.DirFd, parts: [str]) -> std.os.DirFd needs { landing.World } fails { std.os.Errno } {
+    if parts.len() == 0 { return from.open_dir_at_nofollow(".")? }
+    if parts[0].is_empty() || parts[0] == "." || parts[0] == ".." { fail std.os.Errno { code: std.os.ELOOP } }
+    let next = from.open_dir_at_nofollow(parts[0])?
+    if parts.len() == 1 { return move next }
+    defer next.close_quiet()
+    open_below(next, parts[1..parts.len()])?
+}
+
+/// Opens a directory inside `.git`, or `.git` itself for an empty name.
+fn Repository.folder(repo: Repository, name: str) -> std.os.DirFd needs { landing.World } fails { std.os.Errno } {
+    if name.is_empty() { return repo.dir.open_dir_at_nofollow(".")? }
+    open_below(repo.dir, name.split("/"))?
+}
+
+/// The device and inode of `.git`, which name the repository whatever its path is.
+fn Repository.id(repo: Repository) -> str needs { landing.World } fails { std.os.Errno } {
+    let stat = repo.dir.fstatat(".", std.os.AT_SYMLINK_NOFOLLOW)?
+    "${std.sys.stat_dev(stat)}-${std.sys.stat_ino(stat)}"
+}
+
+/// Whether anything at all has that name in `.git`, also something that can't be examined.
+fn Repository.has(repo: Repository, name: str) -> bool needs { landing.World } { is_there(repo.dir, name) }
+
+fn is_there(dir: std.os.DirFd, name: str) -> bool needs { landing.World } {
+    let found = try dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)
+    !(found is .Err(e)) || e.code != std.os.ENOENT
+}
+
+/// The text of a regular file in `dir`.
+fn read_in(dir: std.os.DirFd, name: str, limit: u64) -> Option<str> needs { landing.World } {
+    let opened: Option<std.os.Fd> = try { dir.open_at_bytes(name, landing.untrusted_read_flags(), 0)? }
+    let .Some(fd) = move opened else { return .None }
+    defer std.os.close_quiet(move fd)
+    landing.read_open(fd, limit)
+}
+
+/// The config's text, empty when there is none.
+fn Repository.config(repo: Repository) -> Option<str> needs { landing.World } {
+    if repo.has("config") { read_in(repo.dir, "config", CONFIG_BYTES) } else { .Some("") }
+}
+
+/// What a full ref name leads to.
+@derive(Eq, Show)
+pub enum RefAt {
+    Commit { sha: str },
+    Missing,
+    /// A link, a symbolic ref, or nothing that could be an object ID.
+    Unreadable,
+}
+
+fn Repository.ref_at(repo: Repository, name: str) -> RefAt needs { landing.World } {
+    let pair = std.text.rsplit_once(name, "/") catch { std.NotFound { .. } => return .Unreadable }
+    match try repo.folder(pair.before) {
+        .Ok(dir) => {
+            let loose = loose_ref(dir, pair.after)
+            dir.close_quiet()
+            if loose != .Missing { return loose }
+        },
+        .Err(e) => if e.code != std.os.ENOENT { return .Unreadable },
+    }
+    if !repo.has("packed-refs") { return .Missing }
+    let .Some(packed) = read_in(repo.dir, "packed-refs", PACKED_REFS_BYTES) else { return .Unreadable }
+    for line in packed.lines() {
+        if line.ends_with(" $name") { return commit_or_unreadable(line[0..line.len() - name.len() - 1].clone()) }
+    }
+    .Missing
+}
+
+fn loose_ref(dir: std.os.DirFd, name: str) -> RefAt needs { landing.World } {
+    if name.is_empty() || !is_there(dir, name) { return .Missing }
+    let .Some(text) = read_in(dir, name, REF_BYTES) else { return .Unreadable }
+    commit_or_unreadable(landing.without_newlines(text))
+}
+
+fn commit_or_unreadable(text: str) -> RefAt {
+    if landing.is_commit(text) { .Commit { sha: text.clone() } } else { .Unreadable }
+}
+
+/// The commit a ref names, or `.None` when there is no such ref.
+fn Repository.commit_at(repo: Repository, name: str) -> Option<str> needs { landing.World } fails { landing.Stopped } {
+    match repo.ref_at(name) {
+        .Commit(sha) => .Some(sha.clone()),
+        .Missing => .None,
+        .Unreadable => fail import_failed("$name in ${repo.path} is a symlink, a symbolic ref or unreadable"),
+    }
+}
+
+fn import_failed(reason: str) -> landing.Stopped { landing.stopped("import", reason) }

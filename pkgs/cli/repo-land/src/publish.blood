@@ -1,0 +1,186 @@
+namespace repoland
+
+const PACK_FILE: u32 = 420
+
+/// Where a landing goes and how a rerun finds it again.
+pub struct Publisher {
+    onto: str
+    /// The remote's name, or empty when the landing stays local.
+    remote: str
+    /// Where the repository's own main was when the landing read it.
+    local: str
+    record: str
+}
+
+fn push_failed(reason: str) -> landing.Stopped { landing.stopped("push", reason) }
+
+/// The commit an earlier landing of the reviewed one left on the remote main, whether a rebase
+/// changed its ID or not.
+fn landed_before(mut s: landing.Session, work: Work, p: Publisher, reviewed: str, base: str) -> Option<str>
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let recorded = landing.without_newlines(landing.read_regular(p.record, REF_BYTES) ?? "")
+    for sha in [recorded, reviewed.clone()] {
+        if landing.is_commit(sha) && work.is_ancestor(mut s, work.clone, sha, base)? { return .Some(sha.clone()) }
+    }
+    .None
+}
+
+/// Copies the landing into a clone the test never saw. The fetch rehashes every object, and the
+/// committed tree is checked out for the push gate.
+fn fresh_clone(mut s: landing.Session, work: Work, commits: [str]) -> str needs { landing.World } fails { landing.Stopped } {
+    let fresh = "${work.dir}/push"
+    let names = ["refs/land/base", "refs/land/local", "refs/land/landed"]
+    let landed = commits[2].clone()
+    let fetch: Vec<str> = ["fetch", "--quiet", "--no-tags", "--", work.clone.clone()]
+    for i in 0..3 { fetch.push("${commits[i]}:${names[i]}") }
+    let copied = work.does(mut s, "", ["init", "--quiet", "--template=", fresh.clone()])? && work.does(mut s, fresh, fetch)?
+    for i in 0..3 { copied = copied && (work.commit_at(mut s, fresh, names[i])? ?? "") == commits[i] }
+    if !copied || !work.does(mut s, fresh, ["checkout", "--quiet", "--detach", landed.clone()])? {
+        fail push_failed("cannot copy $landed into a fresh clone; see the log")
+    }
+    fresh
+}
+
+/// Pushes the landing through the push gate. The push is never forced, so a remote main that moved
+/// since the fetch refuses it.
+fn push(mut s: landing.Session, p: Publisher, remote: Remote, landed: str, base: str, fresh: str)
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    for key in ["event", "command"] {
+        if !s.run(remote_git(fresh, ["config", "--get", "hook.betterleaks-push-gate.$key"]))?.ok() {
+            fail push_failed("the Betterleaks push gate is not configured for this git")
+        }
+    }
+    let place = "${remote.name}/${p.onto}"
+    s.say("pushing $landed to $place")
+    s.progress = "$landed may have reached $place; "
+    if !s.run(logged(remote_git(fresh, ["push", "--", remote.url.clone(), "$landed:refs/heads/${p.onto}"])))?.ok() {
+        s.progress = ""
+        let list = remote_git(fresh, ["ls-remote", "--", remote.url.clone(), "refs/heads/${p.onto}"])
+        list.err = .Log
+        let now = (s.run(list)?.text() ?? "").split("\t")[0].clone()
+        if !now.is_empty() && now != base { fail push_failed("$place moved to $now since the fetch; run repo-land again") }
+        fail push_failed("git push was refused (Betterleaks or the remote); see the log")
+    }
+    s.progress = "pushed $landed to $place, then "
+    if !save_record(p.record, landed) { s.say("pushed, but could not record the landing in ${p.record}") }
+}
+
+fn save_record(path: str, sha: str) -> bool needs { landing.World } {
+    let folder = std.path.parent(path) ?? ""
+    let saved: Option<bool> = try {
+        for dir in [std.path.parent(folder) ?? "", folder] { private_folder(dir)? }
+        std.os.save_atomic(path, "$sha\n")?
+        true
+    }
+    saved.is_some()
+}
+
+/// Writes the landing into the repository, tells how to bring its main up to date, and answers the
+/// last line.
+fn Publisher.finish(p: Publisher, mut s: landing.Session, work: Work, repo: Repository, landed: str, clone: str) -> str
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    match p.write_back(mut s, work, repo, landed, clone)? {
+        .None => s.say("landed as $landed, in $LANDED_REF of ${repo.path}"),
+        .Some(problem) => {
+            if p.remote.is_empty() { fail push_failed("$landed cannot reach ${repo.path}: $problem") }
+            s.say("landed on ${p.remote}/${p.onto}, but $problem; git fetch ${p.remote} brings it")
+        },
+    }
+    if work.is_ancestor(mut s, clone, p.local, landed)? {
+        s.say("to bring the local ${p.onto} up to date, run git merge --ff-only $landed with ${p.onto} checked out")
+    } else {
+        s.say("the local ${p.onto} (${p.local}) is not an ancestor of $landed; reconcile it with $landed")
+    }
+    "LANDED $landed"
+}
+
+/// Puts the landing into the repository as new files only: a pack with the objects it lacks, then
+/// `refs/repo-land/landed`. No branch moves, so no work tree changes under anyone. Answers why it
+/// could not, if so.
+fn Publisher.write_back(p: Publisher, mut s: landing.Session, work: Work, repo: Repository, landed: str, clone: str) -> Option<str>
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let packs = "${work.dir}/pack"
+    std.sys.Fs.make_dir_all(packs) catch { std.sys.IoError { .. } => return .Some("cannot create $packs") }
+    let pack = work.git.at(clone, ["pack-objects", "--revs", "--quiet", "$packs/pack"])
+    pack.input = "$landed\n^${p.local}\n"
+    pack.err = .Log
+    let .Some(name) = s.run(pack)?.text() else { return .Some("cannot pack $landed; see the log") }
+    if !landing.is_hex(name) || (try install_pack(repo, packs, name)) is .Err(_) {
+        return .Some("cannot write its objects into ${repo.git_dir}/objects/pack")
+    }
+    let old = match repo.ref_at(LANDED_REF) {
+        .Commit(sha) => sha.clone(),
+        .Missing => "",
+        .Unreadable => return .Some("$LANDED_REF in ${repo.path} is a symlink or unreadable"),
+    }
+    if !old.is_empty() && work.is_ancestor(mut s, clone, landed, old)? { return .None }
+    match try move_landed(repo, old, landed) {
+        .Ok(_) => .None,
+        .Err(.Locked) => .Some("$LANDED_REF is locked in ${repo.path}"),
+        .Err(.Moved) => .Some("$LANDED_REF moved in ${repo.path} during the landing"),
+        .Err(.Unwritable) => .Some("cannot write $LANDED_REF in ${repo.path}"),
+    }
+}
+
+fn install_pack(repo: Repository, packs: str, name: str) needs { landing.World } fails { std.os.Errno } {
+    let dir = repo.folder("objects/pack")?
+    defer dir.close_quiet()
+    for ending in ["pack", "idx"] {
+        let file = "pack-$name.$ending"
+        if is_there(dir, file) { continue }
+        let part = ".tmp-repo-land-${landing.random_suffix()?}.$ending"
+        let source = std.os.open("$packs/$file", landing.untrusted_read_flags(), 0)?
+        defer std.os.close_quiet(move source)
+        let moved = try {
+            let target = create_in(dir, part)?
+            defer std.os.close_quiet(move target)
+            let _ = copy_bytes(source, target, LIMITS.bytes)?
+            dir.rename_at_bytes(part, dir, file)?
+        }
+        if moved is .Err(e) {
+            dir.unlink_at(part, 0) ?? ()
+            fail e
+        }
+    }
+}
+
+/// Creates a file that wasn't there.
+fn create_in(dir: std.os.DirFd, name: str) -> std.os.Fd needs { landing.World } fails { std.os.Errno } {
+    dir.open_at_bytes(name, std.os.O_WRONLY | std.os.O_CREAT | std.os.O_EXCL | std.os.o_nofollow(), PACK_FILE)?
+}
+
+@derive(Copy, Eq, Show)
+enum Unmoved { Locked, Moved, Unwritable }
+
+/// Moves `refs/repo-land/landed` from `old` to `new` under Git's own lock file.
+fn move_landed(repo: Repository, old: str, new: str) needs { landing.World } fails { Unmoved } {
+    let refs = repo.folder("refs") catch { std.os.Errno { .. } => fail Unmoved.Unwritable }
+    defer refs.close_quiet()
+    refs.mkdir_at_bytes("repo-land", 493) ?? ()
+    let dir = refs.open_dir_at_nofollow("repo-land") catch { std.os.Errno { .. } => fail Unmoved.Unwritable }
+    defer dir.close_quiet()
+    let lock = create_in(dir, "landed.lock") catch { std.os.Errno { .. } => fail Unmoved.Locked }
+    defer std.os.close_quiet(move lock)
+    let current = match repo.ref_at(LANDED_REF) {
+        .Commit(sha) => sha.clone(),
+        .Missing => "",
+        .Unreadable => "unreadable",
+    }
+    let moved = try {
+        if current != old { fail Unmoved.Moved }
+        write_all(lock, "$new\n", 0) catch { std.os.Errno { .. } => fail Unmoved.Unwritable }
+        dir.rename_at_bytes("landed.lock", dir, "landed") catch { std.os.Errno { .. } => fail Unmoved.Unwritable }
+    }
+    if moved is .Err(e) {
+        dir.unlink_at("landed.lock", 0) ?? ()
+        fail e
+    }
+}

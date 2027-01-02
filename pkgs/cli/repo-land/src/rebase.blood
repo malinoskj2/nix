@@ -1,0 +1,130 @@
+namespace repoland
+
+const SHOWN_CHANGES: u64 = 5
+
+/// Rebases the reviewed commits onto `base` in the clone and answers the landing's commit. Every
+/// patch has to come through identical: same message, author and diff, context lines included,
+/// in the same order.
+fn rebase_reviewed(mut s: landing.Session, o: Options, work: Work, base: str) -> str
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let clone = work.clone.clone()
+    let Options { ref, expected, onto, .. } = o.clone()
+    let .Some(fork) = work.asks(mut s, clone, ["merge-base", "refs/land/base", "refs/land/reviewed"])? else {
+        fail rebase_failed("$ref shares no history with $onto")
+    }
+    // Rebase and range-diff both skip merges, so content that lives only in a merge would vanish.
+    let merges = work.reads(mut s, "rebase", clone, ["rev-list", "--merges", "$fork..$expected"])?.lines()
+    if !merges.is_empty() {
+        let first = merges[0].clone()
+        let subject = work.subject(mut s, first)?
+        fail rebase_failed("the reviewed range holds ${merges.len()} merge commit(s), such as ${first[0..12]} ($subject); make $ref linear on $onto and review it again")
+    }
+    let reviewed = work.reads(mut s, "rebase", clone, ["rev-list", "--count", "$fork..$expected"])?
+    let behind = work.reads(mut s, "rebase", clone, ["rev-list", "--count", "$fork..$base"])?
+    s.say("$ref at ${expected[0..12]}: $reviewed reviewed commit(s), $behind commit(s) behind $onto at ${base[0..12]}")
+
+    if !work.does(mut s, clone, ["switch", "--quiet", "-c", "land", expected.clone()])? {
+        fail rebase_failed("cannot check out the reviewed commit")
+    }
+    let rebase = work.git.at(clone, [
+        "-c", "rebase.autoSquash=false", "-c", "rebase.updateRefs=false", "rebase", "--onto", base.clone(), fork.clone(), "land",
+    ])
+    rebase.name = "git rebase"
+    if !s.run(logged(rebase))?.ok() { fail conflict(mut s, work, ref, onto)? }
+    let .Some(landed) = work.commit_at(mut s, clone, "HEAD")? else { fail rebase_failed("cannot read the rebased commit") }
+
+    let ranges: Vec<str> = ["$fork..$expected", "$base..$landed"]
+    let compare = ["range-diff", "--no-color", "--no-dual-color"]
+    let summary: Vec<str> = [compare[0].clone(), compare[1].clone(), compare[2].clone(), "-s"]
+    summary.append_cloned(ranges)
+    let call = work.git.at(clone, summary)
+    call.err = .Log
+    let .Some(pairs) = s.run(call)?.text() else { fail landing.stopped("range-diff", "git range-diff failed; see the log") }
+    let full: Vec<str> = [compare[0].clone(), compare[1].clone(), compare[2].clone()]
+    full.append_cloned(ranges)
+    let _ = work.does(mut s, clone, full)?
+    let changes = changed_patches(pairs, reviewed)
+    if !changes.is_empty() {
+        changes.truncate(SHOWN_CHANGES)
+        fail landing.stopped("range-diff", "${std.text.join(changes, "; ")}; the rebased branch needs another review")
+    }
+    s.say("range-diff: all $reviewed patch(es) unchanged on ${base[0..12]}")
+    landed
+}
+
+fn rebase_failed(reason: str) -> landing.Stopped { landing.stopped("rebase", reason) }
+
+fn Work.subject(w: Work, mut s: landing.Session, sha: str) -> str needs { landing.World } fails { landing.Stopped } {
+    w.asks(mut s, w.clone, ["log", "-1", "--format=%s", sha.clone()])? ?? ""
+}
+
+/// Why the rebase stopped.
+fn conflict(mut s: landing.Session, work: Work, ref: str, onto: str) -> landing.Stopped
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let .Some(stopped) = work.commit_at(mut s, work.clone, "REBASE_HEAD")? else {
+        return rebase_failed("git rebase failed; see the log")
+    }
+    let files = (work.asks(mut s, work.clone, ["diff", "--name-only", "--diff-filter=U"])? ?? "").lines()
+    files.truncate(10)
+    let places = if files.is_empty() { "" } else { " in: ${std.text.join(files, ",")}" }
+    let subject = work.subject(mut s, stopped)?
+    rebase_failed("reviewed commit ${stopped[0..12]} ($subject) conflicts with $onto$places; rebase $ref on $onto and review it again")
+}
+
+/// One line of a range-diff summary: a patch's place before and after, and how the two compare.
+struct Pair {
+    before: str
+    mark: u8
+    after: str
+    subject: str
+}
+
+/// What differs between the reviewed patches and the rebased ones, or nothing when all `reviewed`
+/// of them came through unchanged and in order.
+fn changed_patches(summary: str, reviewed: str) -> Vec<str> {
+    let changes: Vec<str> = []
+    let same: u64 = 0
+    for line in summary.lines() {
+        let .Some(pair) = parse_pair(line) else { continue }
+        let Pair { before, mark, after, subject } = pair.clone()
+        if mark == '=' && before == after {
+            same += 1
+            continue
+        }
+        changes.push(match mark {
+            '<' => "patch $before ($subject) is missing after the rebase",
+            '>' => "the rebase added patch $after ($subject)",
+            '=' => "patch $before ($subject) moved to position $after",
+            _ => "patch $before ($subject) changed",
+        })
+    }
+    if changes.is_empty() && "$same" != reviewed { changes.push("range-diff matched $same of $reviewed reviewed patches") }
+    changes
+}
+
+/// Reads a line such as `1:  0123abc ! 2:  4567def subject`.
+fn parse_pair(line: str) -> Option<Pair> {
+    let fields = std.text.splitn(line.trim_start(), " ", 2)
+    let words: Vec<str> = []
+    while words.len() < 5 {
+        if fields.len() != 2 { return .None }
+        if !fields[0].is_empty() { words.push(fields[0].clone()) }
+        fields = if words.len() == 5 { [fields[1].clone()] } else { std.text.splitn(fields[1].trim_start(), " ", 2) }
+    }
+    let .Some(before) = place_in(words[0]) else { return .None }
+    let .Some(after) = place_in(words[3]) else { return .None }
+    if words[2].len() != 1 || !"=!<>".contains(words[2]) || !is_patch_id(words[1]) || !is_patch_id(words[4]) { return .None }
+    .Some(Pair { before, mark: words[2].byte(0), after, subject: fields[0].clone() })
+}
+
+/// The number before a colon, or a dash for a patch that isn't there.
+fn place_in(word: str) -> Option<str> {
+    let place = std.text.strip_suffix(word, ":") ?? ""
+    if place == "-" || landing.is_number(place) { .Some(place) } else { .None }
+}
+
+fn is_patch_id(word: str) -> bool { landing.every_byte(word) { b => b == '-' || landing.is_hex(std.text.from_scalar(b.to_u32())) } }

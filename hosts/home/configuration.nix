@@ -377,6 +377,7 @@ in
     nix-land.bash
     orca-restart
     repo-land
+    repo-land.bash
     switch-and-reset-sandboxes
     libva-utils
 

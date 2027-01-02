@@ -1,0 +1,193 @@
+namespace repoland
+
+/// The one URL a landing fetches from and pushes to, so that it sits on what was checked.
+pub struct Remote {
+    name: str
+    url: str
+}
+
+/// The values a key has in a config that Git listed with NUL bytes between entries.
+fn config_values(listing: str, key: str) -> Vec<str> {
+    let values: Vec<str> = []
+    for entry in listing.split("\0") {
+        if entry == key { values.push("") }
+        if entry.starts_with("$key\n") { values.push(entry[key.len() + 1..entry.len()].clone()) }
+    }
+    values
+}
+
+/// Reads the repository's config, which is copied out and parsed but never applied, and refuses a
+/// repository that can't be read with plain file operations.
+fn find_remote(mut s: landing.Session, o: Options, work: Work, repo: Repository, nix_repo: str) -> Option<Remote>
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let place = "${repo.git_dir}/config"
+    let .Some(text) = repo.config() else { fail import_failed("$place is not a readable regular file") }
+    let copy = "${work.dir}/config"
+    std.os.save_atomic(copy, text) catch { std.os.Errno { .. } => fail import_failed("cannot copy $place") }
+    let .Some(config) = list_config(mut s, work, copy)? else { fail import_failed("cannot parse $place") }
+    let plain_format = config_values(config, "extensions.objectformat").all { v => std.text.ascii_lower_str(v) == "sha1" }
+        && config_values(config, "extensions.refstorage").all { v => v == "files" }
+    if !plain_format { fail import_failed("${repo.path} uses another object or ref format, which repo-land cannot read") }
+    if repo.has("shallow") { fail import_failed("${repo.path} is a shallow clone; fetch its full history first") }
+
+    let name = o.remote.clone()
+    let urls = config_values(config, "remote.$name.url")
+    if urls.is_empty() {
+        s.say("no remote $name: landing locally without a push")
+        return .None
+    }
+    let push_urls = config_values(config, "remote.$name.pushurl")
+    if urls.len() > 1 || push_urls.len() > 1 { fail preflight("$name has more than one URL") }
+    let url = urls[0].clone()
+    for other in push_urls {
+        if other != url { fail preflight("$name pushes to $other but fetches from $url; remove its pushurl") }
+    }
+    if parse_url(url).is_none() { fail preflight("$name has an unexpected kind of URL") }
+    let nix_config = "$nix_repo/.git/config"
+    if std.os.exists(nix_config) ?? true {
+        let .Some(nix) = list_config(mut s, work, nix_config)? else { fail preflight("cannot read the remotes of $nix_repo") }
+        for known in remote_urls(nix) {
+            if normalized(known) == normalized(url) {
+                fail preflight("$name points at the nix repository ($url); it lands with nix-land")
+            }
+        }
+    }
+    .Some(Remote { name, url })
+}
+
+fn list_config(mut s: landing.Session, work: Work, path: str) -> Option<str> needs { landing.World } fails { landing.Stopped } {
+    work.asks(mut s, "/", ["config", "--file", path.clone(), "--no-includes", "--null", "--list"])?
+}
+
+/// Every URL of every remote in a config.
+fn remote_urls(listing: str) -> Vec<str> {
+    let urls: Vec<str> = []
+    for entry in listing.split("\0") {
+        let key = entry.split("\n")[0]
+        let is_url = key.starts_with("remote.") && (key.ends_with(".url") || key.ends_with(".pushurl"))
+        if is_url && key.len() < entry.len() { urls.push(entry[key.len() + 1..entry.len()].clone()) }
+    }
+    urls
+}
+
+/// The branch that `REMOTE/BRANCH` names, or `.None` for a ref of the repository itself.
+fn remote_branch(o: Options, remote: Option<Remote>) -> Option<str> {
+    if remote is .Some(known) && o.ref.starts_with("${known.name}/") {
+        .Some(o.ref[known.name.len() + 1..o.ref.len()].clone())
+    } else {
+        .None
+    }
+}
+
+/// Brings the commit to land on into the clone as `refs/land/base`: the remote's main, or without
+/// a remote the last landing when it is ahead of the local main.
+fn fetch_base(mut s: landing.Session, o: Options, mut work: Work, repo: Repository, remote: Option<Remote>, local: str) -> str
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    if !work.does(mut s, "", ["init", "--quiet", "--template=", work.clone.clone()])? { fail preflight("cannot create the clone") }
+    let .Some(known) = remote else { return local_base(mut s, o, mut work, repo, local)? }
+    let place = "${known.name}/${o.onto}"
+    let fetch: Vec<str> = ["fetch", "--quiet", "--no-tags", "--", known.url.clone(), "+refs/heads/${o.onto}:refs/land/base"]
+    let also = ""
+    if remote_branch(o, remote) is .Some(branch) {
+        if !s.run(work.git.at("/", ["check-ref-format", "refs/heads/$branch"]))?.ok() {
+            fail landing.stopped("usage", "${o.ref} is not a branch of ${known.name}")
+        }
+        fetch.push("+refs/heads/$branch:refs/land/ref")
+        also = " or $branch"
+    }
+    s.say("fetching ${known.name}")
+    if !s.run(logged(remote_git(work.clone, fetch)))?.ok() {
+        fail landing.stopped("fetch", "git fetch ${known.name} failed, or it has no ${o.onto}$also; see the log")
+    }
+    let .Some(base) = work.commit_at(mut s, work.clone, "refs/land/base")? else {
+        fail landing.stopped("fetch", "${known.name} has no ${o.onto}")
+    }
+    // The local main may lag the remote, but the landing would publish commits nobody pushed.
+    if !work.has_commit(mut s, local)? || !work.is_ancestor(mut s, work.clone, local, base)? {
+        fail preflight("local ${o.onto} ($local) has commits that are not on $place ($base); reconcile them first")
+    }
+    base
+}
+
+fn local_base(mut s: landing.Session, o: Options, mut work: Work, repo: Repository, local: str) -> str
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    work.import(mut s, repo)?
+    let base = local.clone()
+    if repo.commit_at(LANDED_REF)? is .Some(last) && work.is_ancestor(mut s, work.stage, local, last)? { base = last.clone() }
+    if !work.does(mut s, work.stage, ["update-ref", "refs/land/base", base.clone()])? {
+        fail import_failed("local ${o.onto} ($local) is not in the objects of ${repo.path}")
+    }
+    if !work.does(mut s, work.clone, ["fetch", "--quiet", "--no-tags", "--", work.stage.clone(), "refs/land/base:refs/land/base"])? {
+        fail import_failed("cannot copy local ${o.onto} from ${repo.path}; see the log")
+    }
+    base
+}
+
+/// Brings the reviewed commit into the clone as `refs/land/reviewed`, and refuses a ref that is no
+/// longer at it.
+fn fetch_reviewed(mut s: landing.Session, o: Options, mut work: Work, repo: Repository, remote: Option<Remote>)
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let found = if remote_branch(o, remote).is_some() {
+        work.commit_at(mut s, work.clone, "refs/land/ref")?
+    } else {
+        let named = repo.commit_at(if o.ref.starts_with("refs/") { o.ref.clone() } else { "refs/heads/${o.ref}" })?
+        if named.is_none() && landing.is_commit(o.ref) { named = .Some(o.ref.clone()) }
+        named
+    }
+    let .Some(sha) = found else { fail preflight("cannot resolve ${o.ref} to a commit") }
+    let expected = o.expected.clone()
+    if sha == expected && work.has_commit(mut s, expected)? {
+        if !work.does(mut s, work.clone, ["update-ref", "refs/land/reviewed", expected.clone()])? {
+            fail preflight("cannot record $expected in the clone")
+        }
+    } else {
+        work.import(mut s, repo)?
+        let .Some(commit) = work.commit_at(mut s, work.stage, sha)? else {
+            fail import_failed("${o.ref} ($sha) is not a commit in the objects of ${repo.path}")
+        }
+        if commit != expected { fail preflight("expected reviewed commit $expected, found $commit at ${o.ref}") }
+        if !work.does(mut s, work.stage, ["update-ref", "refs/land/reviewed", expected.clone()])? {
+            fail import_failed("cannot record $expected in the staging repository")
+        }
+        let fetch: Vec<str> = ["fetch", "--quiet", "--no-tags", "--", work.stage.clone(), "refs/land/reviewed:refs/land/reviewed"]
+        if !work.does(mut s, work.clone, fetch)? {
+            fail import_failed("the objects of ${repo.path} do not hold $expected and its history, or are corrupt; see the log")
+        }
+    }
+    if (work.commit_at(mut s, work.clone, "refs/land/reviewed")? ?? "") != expected {
+        fail preflight("the clone does not hold the reviewed commit")
+    }
+}
+
+/// Refuses a second clone of the nix repository, which shares its history under any path or URL.
+fn refuse_nix_history(mut s: landing.Session, work: Work, repo: Repository, nix_repo: str)
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let git_dir = "$nix_repo/.git"
+    if !(std.os.exists(git_dir) ?? true) { return }
+    let guard = s.run(landing.Call { err: .Text, ..landing.call(["git-repo-guard", nix_repo.clone()]) })?
+    if !guard.ok() { fail preflight("cannot check against $nix_repo: ${joined_lines(guard.out)}") }
+    let list = work.git.at("/", [
+        "--git-dir=$git_dir", "-c", "safe.directory=$nix_repo", "rev-list", "--max-parents=0", "refs/heads/main",
+    ])
+    list.name = "git rev-list"
+    list.err = .Log
+    let .Some(nix_roots) = s.run(list)?.text() else { fail preflight("cannot read the root commits of $nix_repo") }
+    let roots = work.reads(mut s, "preflight", work.clone, ["rev-list", "--max-parents=0", "refs/land/base", "refs/land/reviewed"])?
+    for root in roots.lines() {
+        if nix_roots.lines().contains(root) {
+            fail preflight("${repo.path} shares history with the nix repository; it lands with nix-land")
+        }
+    }
+}
+
+fn joined_lines(text: str) -> str { std.text.join(landing.without_newlines(text).lines(), "; ") }

@@ -1,0 +1,134 @@
+namespace repoland
+
+const NIX_REPO: str = "/home/jesse/nix"
+const LANDED_REF: str = "refs/repo-land/landed"
+
+fn preflight(reason: str) -> landing.Stopped { landing.stopped("preflight", reason) }
+
+fn land(mut s: landing.Session, o: Options) -> str needs { landing.World } fails { landing.Stopped } {
+    s.quotes_sandbox = true
+    // Git sees only what is set here: no repository, index, object directory or config from the
+    // caller's environment, and never a bypass of the push gate.
+    s.env = s.env.filter { entry => !entry.starts_with("GIT_") }
+    s.unset("BETTERLEAKS_PUSH_BYPASS")
+    for name in ["GIT_NO_REPLACE_OBJECTS", "GIT_LFS_SKIP_SMUDGE"] { s.set(name, "1") }
+    s.set("GIT_TERMINAL_PROMPT", "0")
+
+    let dir = s.private_dir(TOOL) catch { std.sys.IoError { .. } => fail preflight("cannot create a private directory") }
+    let work = Work { git: PrivateGit.start(mut s, dir)?, clone: "$dir/clone", stage: "$dir/stage", dir }
+    let path = existing(o.repo) catch { std.sys.IoError { .. } => fail preflight("repository path does not exist") }
+    let nix_repo = std.sys.Fs.resolve(std.sys.Env.var_non_empty("REPO_LAND_NIX_REPO") ?? NIX_REPO) catch {
+        e => fail preflight("cannot resolve the nix repository ${e.path}"),
+    }
+    if path == nix_repo || is_same(path, nix_repo) || is_same("$path/.git", "$nix_repo/.git") {
+        fail preflight("$path is the nix repository; it lands with nix-land")
+    }
+    let repo = Repository.open(path) catch { std.os.Errno { .. } => fail import_failed("$path/.git is not a plain directory") }
+    defer repo.close()
+    if !s.run(work.git.at("/", ["check-ref-format", "refs/heads/${o.onto}"]))?.ok() {
+        fail landing.stopped("usage", "--onto ${o.onto} is not a branch name")
+    }
+
+    let logs = start_log(mut s, repo, o.ref)?
+    let lock = landing.Lock.create(logs.lock, PRIVATE_FILE) catch { std.os.Errno { .. } => fail queue_failed("cannot open ${logs.lock}") }
+    defer lock.close()
+    if !lock.take_now() {
+        let holder = landing.read_regular(logs.lock, REF_BYTES) ?? ""
+        s.say("queued behind: ${holder[0..holder.floor_char_boundary(300)]}")
+        if !lock.take_within(mut s, o.wait)? { fail queue_failed("another landing still held ${logs.lock} after ${o.wait}s") }
+    }
+    lock.describe("${o.ref} pid ${std.os.current_pid()} since ${landing.log_stamp()}\n")
+    land_queued(mut s, o, mut work, repo, lock, nix_repo, logs.dir)?
+}
+
+fn queue_failed(reason: str) -> landing.Stopped { landing.stopped("queue", reason) }
+
+/// The absolute path of something that exists.
+fn existing(path: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let full = std.sys.Fs.resolve(path)?
+    let _ = std.sys.Fs.stat(full)?
+    full
+}
+
+/// Whether two paths lead to one file or directory.
+fn is_same(a: str, b: str) -> bool needs { landing.World } {
+    let same: Option<bool> = try {
+        let (one, other) = (std.os.stat_bytes(a)?, std.os.stat_bytes(b)?)
+        std.sys.stat_dev(one) == std.sys.stat_dev(other) && std.sys.stat_ino(one) == std.sys.stat_ino(other)
+    }
+    same ?? false
+}
+
+/// A repository's logs and its lock. They stay in a private directory outside it, since
+/// sandboxes write the repository.
+struct Logs {
+    dir: str
+    lock: str
+}
+
+fn start_log(mut s: landing.Session, repo: Repository, ref: str) -> Logs needs { landing.World } fails { landing.Stopped } {
+    let id = repo.id() catch { std.os.Errno { .. } => fail preflight("cannot stat ${repo.git_dir}") }
+    let home = std.sys.Env.var_non_empty("HOME") ?? ""
+    let state = "${std.sys.Env.var_non_empty("XDG_STATE_HOME") ?? "$home/.local/state"}/$TOOL"
+    let dir = "$state/${std.path.file_name(repo.path) ?? "root"}-$id"
+    for folder in [state.clone(), dir.clone()] {
+        private_folder(folder) catch { _ => fail preflight("cannot create $dir") }
+    }
+    let log = "$dir/${landing.log_stamp()}-${std.os.current_pid()}-${std.text.replace(ref, "/", "_")}.log"
+    s.start_log(log, PRIVATE_FILE) catch { std.os.Errno { .. } => fail preflight("cannot create $log") }
+    Logs { dir, lock: "$state/$id.lock" }
+}
+
+fn private_folder(path: str) needs { landing.World } fails { std.sys.IoError, std.os.Errno } {
+    std.sys.Fs.make_dir_all(path)?
+    let dir = std.os.DirFd.open_dir_nofollow(path)?
+    defer dir.close_quiet()
+    std.os.fchmod(dir.raw_fd(), PRIVATE_DIR)?
+}
+
+/// Everything from reading the repository to writing the landing back, while no other landing of
+/// this repository runs.
+fn land_queued(
+    mut s: landing.Session, o: Options, mut work: Work, repo: Repository, lock: landing.Lock, nix_repo: str, logs: str,
+) -> str
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let remote = find_remote(mut s, o, work, repo, nix_repo)?
+    let .Some(local) = repo.commit_at("refs/heads/${o.onto}")? else { fail preflight("no local ${o.onto}") }
+    let base = fetch_base(mut s, o, mut work, repo, remote, local)?
+    fetch_reviewed(mut s, o, mut work, repo, remote)?
+    refuse_nix_history(mut s, work, repo, nix_repo)?
+
+    let scope = if remote is .Some(known) { known.url.clone() } else { "local" }
+    let p = Publisher {
+        onto: o.onto.clone(),
+        remote: if remote is .Some(known) { known.name.clone() } else { "" },
+        local,
+        record: "$logs/landed/${std.enc.hex_32(std.crypto.sha256("$scope\n${o.onto}\n"))[0..16]}/${o.expected}",
+    }
+    if landed_before(mut s, work, p, o.expected, base)? is .Some(earlier) {
+        if work.is_ancestor(mut s, work.clone, earlier, p.local)? {
+            s.say("${o.ref} already landed as $earlier")
+            return "LANDED $earlier"
+        }
+        let place = "${o.remote}/${o.onto} as $earlier"
+        if o.dry_run {
+            s.say("dry run: ${o.ref} already landed on $place; local ${o.onto} is behind")
+            return "CHECKED $earlier"
+        }
+        s.say("${o.ref} already landed on $place")
+        return p.finish(mut s, work, repo, earlier, work.clone)?
+    }
+
+    let landed = rebase_reviewed(mut s, o, work, base)?
+    if !o.command.is_empty() { run_test(mut s, o.command, work, repo, lock)? }
+    if o.dry_run {
+        s.say("dry run: not landing $landed")
+        return "CHECKED $landed"
+    }
+    if !o.command.is_empty() { check_after_test(mut s, work, landed)? }
+    let fresh = fresh_clone(mut s, work, [base.clone(), p.local.clone(), landed.clone()])?
+    if remote is .Some(known) { push(mut s, p, known, landed, base, fresh)? }
+    p.finish(mut s, work, repo, landed, fresh)?
+}

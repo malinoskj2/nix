@@ -549,6 +549,8 @@
                 }).success;
               pkgs.writeText "host-check-mapping" "";
             repo-land = self'.packages.repo-land.tests.landing;
+            repo-land-bash = self'.packages.repo-land.tests.bash;
+            repo-land-unit = self'.packages.repo-land.tests.unit;
             bot-sandbox-refresh = self'.packages.bot-sandbox-refresh.tests.notify;
             bot-sandbox-refresh-unit = self'.packages.bot-sandbox-refresh.tests.unit;
             orca-host-git = self'.packages.orca-ade.tests.hostGit;

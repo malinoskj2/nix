@@ -1,0 +1,53 @@
+namespace repoland
+
+/// What a test command gets of the caller's environment, which holds secrets.
+const TEST_VARIABLES: [str; 23] = [
+    "HOME", "PATH", "USER", "LOGNAME", "SHELL", "LANG", "LANGUAGE", "LC_ALL", "LC_CTYPE", "TERM", "TZ", "TMPDIR", "NIX_PATH",
+    "NIX_SSL_CERT_FILE", "SSL_CERT_FILE", "http_proxy", "https_proxy", "all_proxy", "no_proxy", "HTTP_PROXY", "HTTPS_PROXY",
+    "ALL_PROXY", "NO_PROXY",
+]
+const LAST_LINE_BYTES: u64 = 200
+
+/// Runs the test command in the rebased clone. It doesn't inherit the lock, and whatever it leaves
+/// running is killed, so that nothing of it can hold the queue.
+fn run_test(mut s: landing.Session, command: str, work: Work, repo: Repository, lock: landing.Lock)
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    s.say("testing: $command (log: ${s.log})")
+    let env: Vec<str> = ["REPO_LAND_REPO=${repo.path}"]
+    for name in TEST_VARIABLES {
+        for entry in s.env { if entry.starts_with("$name=") { env.push(entry.clone()) } }
+    }
+    let output = "${work.dir}/test.log"
+    let call = landing.Call {
+        argv: ["bash", "-c", command.clone()],
+        name: "the test command",
+        cwd: work.clone.clone(),
+        env: .Some(env),
+        out: .File { path: output.clone() },
+        err: .Text,
+        contained: true,
+    }
+    lock.keep_private()
+    let ended = try s.run(call)
+    lock.share()
+    s.append(output)
+    let status = ended?
+    if status.ok() { return }
+    let last = ""
+    landing.for_each_line(output) { line => last = line.clone() }
+    let said = if last.is_empty() { "" } else { ": ${last[0..last.floor_char_boundary(LAST_LINE_BYTES)]}" }
+    fail landing.stopped("test", "test command exited ${status.code()}$said")
+}
+
+/// Refuses a clone that the test turned into something else than the landing.
+fn check_after_test(mut s: landing.Session, work: Work, landed: str) needs { landing.World } fails { landing.Stopped } {
+    let clone = work.clone.clone()
+    let guard = s.run(landing.Call { err: .Text, ..landing.call(["git-repo-guard", clone.clone()]) })?
+    if !guard.ok() { fail landing.stopped("test", "the test changed the clone's Git config or hooks: ${joined_lines(guard.out)}") }
+    if (work.commit_at(mut s, clone, "HEAD")? ?? "") != landed { fail landing.stopped("test", "the test moved the clone off the landing") }
+    let replaced = work.reads(mut s, "test", clone, ["for-each-ref", "refs/replace"])?
+    let added = !replaced.is_empty() || (std.os.exists("$clone/.git/info/grafts") ?? true) || (std.os.exists("$clone/.git/shallow") ?? true)
+    if added { fail landing.stopped("test", "the test added replace refs, grafts or a shallow file to the clone") }
+}
