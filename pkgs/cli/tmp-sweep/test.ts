@@ -451,7 +451,7 @@ test("archives an entry of thousands of files, each as its bytes hash", () => {
   });
   const s = sweep(f);
   assert.equal(s.status, 0, s.output.slice(-2000));
-  assert.ok(!exists(f, "many"));
+  assert.ok(!exists(f, "many"), s.output.slice(-2000));
   const manifest = fs.readdirSync(archiveDir(f)).find((n) => n.endsWith(".manifest.tsv"));
   const rows = fs.readFileSync(path.join(archiveDir(f), manifest ?? ""), "utf8").split("\n").filter((l) => l && !l.startsWith("#"));
   const files = rows.map((l) => l.split("\t")).filter((c) => c[2] === "file");

@@ -5,22 +5,20 @@
 }:
 let
   # A script's process is named after its file, so these show up as `claude`, `game` and `train`.
-  hog = pkgs.writeTextFile {
-    name = "hog.py";
-    text = ''
-      import signal, sys, time
+  hogCode = ''
+    import signal, sys, time
 
-      limit, rate = int(sys.argv[1]), int(sys.argv[2])
-      if "deaf" in sys.argv:
-          signal.signal(signal.SIGTERM, signal.SIG_IGN)
-      held = []
-      while len(held) < limit:
-          held.append(bytearray(b"x") * (1 << 20))
-          if len(held) % 50 == 0:
-              time.sleep(50 / rate)
-      time.sleep(10000)
-    '';
-  };
+    limit, rate = int(sys.argv[1]), int(sys.argv[2])
+    if "deaf" in sys.argv:
+        signal.signal(signal.SIGTERM, signal.SIG_IGN)
+    held = []
+    while len(held) < limit:
+        held.append(bytearray(b"x") * (1 << 20))
+        if len(held) % 50 == 0:
+            time.sleep(50 / rate)
+    time.sleep(10000)
+  '';
+  hog = pkgs.writeText "hog.py" hogCode;
   python = lib.getExe pkgs.python3Minimal;
   named =
     name:
@@ -28,7 +26,7 @@ let
       inherit name;
       executable = true;
       destination = "/bin/${name}";
-      text = "#!${python}\n" + builtins.readFile hog;
+      text = "#!${python}\n" + hogCode;
     };
   claude = pkgs.writeTextFile {
     name = "claude";
