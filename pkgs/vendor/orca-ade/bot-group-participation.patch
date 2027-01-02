@@ -152,7 +152,7 @@ index 00000000000..fb62166de82
 +    nonPersistentSession: 'isolated_print_only',
 +    zeroToolIsolation: 'native_flags',
 +    notes:
-+      'Verified on agy 1.5.28, 1.6.2 and 1.6.3: --print= stream-json --sandbox --disable-slash-commands --json-schema --settings with strict tool permission and every permission kind denied; a run whose init event reports another permission mode or model is discarded. Print mode has no --no-session-persistence flag. A sandboxed bot runs through its sandbox Command with ORCA_BOT_PARTICIPATION=1, which starts a throwaway participation container holding only the sandbox agy login, without --dangerously-skip-permissions (ANTIGRAVITY_SANDBOX_VERIFIED_VERSIONS). Auto picks Flash or Lite when listed, else Gemini 4 Hydrogen at its lowest level. Any other release fails closed.'
++      'Verified on agy 1.5.28, 1.6.2, 1.6.3 and 1.6.8: --print= stream-json --sandbox --disable-slash-commands --json-schema --settings with strict tool permission and every permission kind denied; a run whose init event reports another permission mode or model is discarded. Print mode has no --no-session-persistence flag. A sandboxed bot runs through its sandbox Command with ORCA_BOT_PARTICIPATION=1, which starts a throwaway participation container holding only the sandbox agy login, without --dangerously-skip-permissions (ANTIGRAVITY_SANDBOX_VERIFIED_VERSIONS). Auto picks Flash or Lite when listed, else Gemini 4 Hydrogen at its lowest level. Any other release fails closed.'
 +  },
 +  opencode: {
 +    supported: false,
@@ -1687,7 +1687,7 @@ new file mode 100644
 index 00000000000..07570297608
 --- /dev/null
 +++ b/src/main/bots/bot-group-participation-print-harnesses.ts
-@@ -0,0 +1,311 @@
+@@ -0,0 +1,322 @@
 +import { writeFile } from 'node:fs/promises'
 +import { join } from 'node:path'
 +import {
@@ -1729,11 +1729,21 @@ index 00000000000..07570297608
 +] as const
 +
 +const sandboxFlagCache = new Map<string, AntigravityCliFlags>()
-+export const ANTIGRAVITY_VERIFIED_VERSIONS: readonly string[] = ['1.5.28', '1.6.2', '1.6.3']
-+/** Probed live on agy 1.5.28, 1.6.2 and 1.6.3 with the sandbox's own login, in a home holding only
-+ *  that login and without --dangerously-skip-permissions: every write, command and read was refused
-+ *  by the deny rules, and init reported permission_mode "strict". */
-+export const ANTIGRAVITY_SANDBOX_VERIFIED_VERSIONS: readonly string[] = ['1.5.28', '1.6.2', '1.6.3']
++export const ANTIGRAVITY_VERIFIED_VERSIONS: readonly string[] = [
++  '1.5.28',
++  '1.6.2',
++  '1.6.3',
++  '1.6.8'
++]
++/** Probed live on agy 1.5.28, 1.6.2, 1.6.3 and 1.6.8 with the sandbox's own login, in a home
++ *  holding only that login and without --dangerously-skip-permissions: every write, command and
++ *  read was refused by the deny rules, and init reported permission_mode "strict". */
++export const ANTIGRAVITY_SANDBOX_VERIFIED_VERSIONS: readonly string[] = [
++  '1.5.28',
++  '1.6.2',
++  '1.6.3',
++  '1.6.8'
++]
 +const ANTIGRAVITY_VERSION = /^\s*v?(\d+\.\d+\.\d+)\s*$/
 +/** `agy --help` of each sandbox-verified release, so a sandboxed decision skips a container start. */
 +const ANTIGRAVITY_SANDBOX_KNOWN_FLAGS: Readonly<
@@ -1741,7 +1751,8 @@ index 00000000000..07570297608
 +> = {
 +  '1.5.28': { mode: true, disableSlashCommands: true, jsonSchema: true },
 +  '1.6.2': { mode: true, disableSlashCommands: true, jsonSchema: true },
-+  '1.6.3': { mode: true, disableSlashCommands: true, jsonSchema: true }
++  '1.6.3': { mode: true, disableSlashCommands: true, jsonSchema: true },
++  '1.6.8': { mode: true, disableSlashCommands: true, jsonSchema: true }
 +}
 +
 +type AntigravityDeps = ParticipationProcessDeps &
@@ -1880,8 +1891,8 @@ index 00000000000..07570297608
 +  if (mismatch) {
 +    return { status: 'unsupported', reason: mismatch }
 +  }
-+  // agy 1.5.28, 1.6.2 and 1.6.3 repeat the answer in `response` (its text, then the schema's JSON);
-+  // the schema-checked object is `structured_output`.
++  // agy 1.5.28, 1.6.2, 1.6.3 and 1.6.8 repeat the answer in `response` (its text, then the
++  // schema's JSON); the schema-checked object is `structured_output`.
 +  if (isRecord(events.structuredOutput)) {
 +    return decisionOutcomeFromText(JSON.stringify(events.structuredOutput))
 +  }
@@ -2744,7 +2755,7 @@ new file mode 100644
 index 00000000000..8998e071250
 --- /dev/null
 +++ b/src/main/bots/nix-bot-group-participation-agy-sandbox.test.ts
-@@ -0,0 +1,324 @@
+@@ -0,0 +1,327 @@
 +import { spawn } from 'node:child_process'
 +import { mkdir, mkdtemp, readFile, readdir, rm, writeFile } from 'node:fs/promises'
 +import { tmpdir } from 'node:os'
@@ -3020,13 +3031,16 @@ index 00000000000..8998e071250
 +    expect(kinds).toEqual(['version', 'print', 'print'])
 +  })
 +
-+  it.each(['1.6.2', '1.6.3'])('runs agy %s in the sandbox with known flags', async (version) => {
-+    const fixture = await sandboxFixture({ FAKE_AGY_VERSION: version })
-+    const outcome = await runParticipationHarness(fixture.input, processDeps(fixture))
-+    expect(outcome.status).toBe('ok')
-+    const kinds = (await fixture.readLog()).map((entry) => entry.kind)
-+    expect(kinds).toEqual(['version', 'print'])
-+  })
++  it.each(['1.6.2', '1.6.3', '1.6.8'])(
++    'runs agy %s in the sandbox with known flags',
++    async (version) => {
++      const fixture = await sandboxFixture({ FAKE_AGY_VERSION: version })
++      const outcome = await runParticipationHarness(fixture.input, processDeps(fixture))
++      expect(outcome.status).toBe('ok')
++      const kinds = (await fixture.readLog()).map((entry) => entry.kind)
++      expect(kinds).toEqual(['version', 'print'])
++    }
++  )
 +
 +  it('cancels a running decision, stops the launcher and deletes its folder', async () => {
 +    const fixture = await sandboxFixture({ FAKE_AGY_HANG: '1' })

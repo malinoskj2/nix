@@ -263,8 +263,8 @@ off; host Antigravity in print mode with a strict, deny-all `--settings`. Each r
 temporary folder with Orca's hooks off, and the prompt carries the room as fenced, untrusted text
 and only the bot's public name and role, never its home's `SOUL.md`, memory or other files. Any
 failure, timeout, malformed answer or unsupported route is a `pass`. Antigravity runs only on the
-agy releases in `ANTIGRAVITY_VERIFIED_VERSIONS` (1.5.28, 1.6.2 and 1.6.3), probed with `--version`
-once per command; another release passes. A run whose stream's `init` event reports another
+agy releases in `ANTIGRAVITY_VERIFIED_VERSIONS` (1.5.28, 1.6.2, 1.6.3 and 1.6.8), probed with
+`--version` once per command; another release passes. A run whose stream's `init` event reports another
 `permission_mode` than `strict`, or another model than the one asked for, is discarded, and the
 answer is read from the result's `structured_output`, since those releases repeat it in `response`.
 Auto picks a Flash or Lite model when the account lists one; consumer agy sign-ins list none, so it

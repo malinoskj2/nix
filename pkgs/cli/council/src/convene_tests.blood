@@ -95,12 +95,11 @@ test "a member asked for twice runs once" {
     }
 }
 
-test "agy without a login fails at once, without its sign-in address" {
+test "agy without a login says how to sign in" {
     provide { std.tasks.PoolTasks, std.sys.SystemEnv, std.sys.SystemFs, std.sys.SystemProcess, std.sys.Clock.Live, std.sys.Random.Live, std.sys.ProcSys } {
-        let ran = run([sh("agy", "printf '%s\\n  https://accounts.example/secret\\n' '$SIGN_IN_PROMPT' >&2; exec sleep 30")], ["--members", "gemini"])?
+        let ran = run([sh("agy", "printf '%s\\n' '$SIGNED_OUT Run agy login.' >&2; printf '%s\\n' '{\"event\":\"result\",\"result\":{\"status\":\"ERROR\",\"error\":\"authentication failed or timed out\"}}'; exit 1")], ["--members", "gemini"])?
         assert ran.code == 4
         assert ran.stdout.contains("agy is not signed in; run `agy` on the host")
-        assert !ran.stdout.contains("accounts.example")
     }
 }
 

@@ -514,7 +514,9 @@ Treat a bump as a hardware change and test it on the device.
   `<version>/manifest.json`. Drop the override once `nixpkgs-unstable` catches
   up. Orca reads agy's hook payloads and transcripts, so check that an agy
   session in a sandbox shows working and done in Orca's sidebar and resumes
-  in a sandbox after Orca restarts.
+  in a sandbox after Orca restarts. Orca's Natural rooms use agy only on
+  releases it lists, so check and add the new one as
+  [`bot-group-participation.patch`](updating-orca.md#bot-group-participationpatch) says.
 - **Grok Build.** The host and the sandbox take `grok` from
   `nixpkgs-unstable`, with its self-updater off, so it moves with that input.
   Each release can add a setting that sends data or shares state. Compare the new

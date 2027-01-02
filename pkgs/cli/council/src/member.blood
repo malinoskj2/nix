@@ -71,7 +71,8 @@ pub fn ask(member: Member, request: Request) -> Outcome
     let stream = "${request.folder}/${member.name()}.jsonl"
     let timer = std.time.Timer.start()
     let launched = launch(member, request, .{ answer: answer.clone(), log: log.clone(), stream: stream.clone() })
-    let status = if member == .Gemini { settle_gemini(launched, stream, answer, request.timeout_s) } else { launched }
+    let status = if member == .Gemini && launched != "ok" && is_signed_out(log) { NOT_SIGNED_IN }
+        else if member == .Gemini { settle_gemini(launched, stream, answer, request.timeout_s) } else { launched }
     if status == "ok" && (text_if_any(answer) ?? "").trim() == "" { status = "failed: empty answer" }
     let log_tail = if status == "ok" || status == NOT_SIGNED_IN { "" } else { last_of(log) }
     Outcome { member, status, seconds: (timer.elapsed_ms() + 500) / 1000, answer, log, log_tail }
@@ -93,7 +94,7 @@ priv fn launch(member: Member, request: Request, files: Files) -> str
         let .Some(child) = start(words, out, files.log, request.host)? else { return "failed: $exe not found on PATH" }
         // The pid reads 0 once the child is reaped, and 0 would signal the council's own group.
         let leader = child.pid()
-        let watched = try watch(mut child, member, request, files)
+        let watched = try watch(mut child, member, request)
         stop_group(mut child, leader)
         std.sys.IoChild.abort(move child)
         watched?
@@ -133,22 +134,17 @@ priv fn start(words: Vec<str>, out: str, log: str, host: Host) -> Option<std.sys
     .None
 }
 
-priv fn watch(mut child: std.sys.IoChild, member: Member, request: Request, files: Files) -> str
-    needs { std.sys.Clock, std.sys.Fs, std.sys.Process }
+priv fn watch(mut child: std.sys.IoChild, member: Member, request: Request) -> str
+    needs { std.sys.Clock, std.sys.Process }
     fails { std.sys.IoError }
 {
     let timer = std.time.Timer.start()
     let input = if member == .Gemini { [] } else { std.bytes.of_str(request.prompt) }
     let sent: u64 = 0
-    let looked_ms: u64 = 0
     loop {
         sent = feed(mut child, input.view_of(), sent)?
         if child.wait_within(SLICE_NS)? is .Some(exit) { return status_of(exit) }
         let elapsed = timer.elapsed_ms()
-        if member == .Gemini && elapsed >= looked_ms + 500 {
-            looked_ms = elapsed
-            if awaits_sign_in(files.log, files.stream) { return NOT_SIGNED_IN }
-        }
         if elapsed / 1000 >= request.timeout_s { return timed_out(request.timeout_s) }
     }
 }

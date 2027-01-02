@@ -15,7 +15,7 @@ hidden: true
 You review code and answer design questions read-only, from the repository and the context you are given.
 "
 
-const SIGN_IN_PROMPT: str = "Authentication required. Please visit the URL to log in:"
+const SIGNED_OUT: str = "Error: authentication required."
 const NOT_SIGNED_IN: str = "failed: agy is not signed in; run `agy` on the host and sign in (a sandbox copies the login when it starts)"
 
 /// The longest prompt that goes on agy's command line.
@@ -70,8 +70,9 @@ priv fn publish(part: str, path: str) -> bool needs { std.sys.Fs } fails { std.s
     false
 }
 
-fn awaits_sign_in(log: str, stream: str) -> bool needs { std.sys.Fs } {
-    (text_if_any(stream) ?? "") == "" && (text_if_any(log) ?? "").split("\n").contains(SIGN_IN_PROMPT)
+fn is_signed_out(log: str) -> bool needs { std.sys.Fs } {
+    for line in (text_if_any(log) ?? "").split("\n") { if line.starts_with(SIGNED_OUT) { return true } }
+    false
 }
 
 /// What agy's events say so far.
