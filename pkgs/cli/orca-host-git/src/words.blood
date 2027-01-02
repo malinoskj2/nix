@@ -1,0 +1,118 @@
+namespace hostgit
+
+/// Why the wrapper ends: its exit code, and what to say first.
+@derive(Eq, Show)
+pub struct Stop { code: u8, message: str = "" }
+
+fn Stop.say(stop: Stop) needs { std.sys.Stdio } { if !stop.message.is_empty() { std.sys.Stdio.eprintln(stop.message) } }
+
+fn refusal(message: str) -> Stop { Stop { code: 128, message: "fatal: orca-host-git: $message" } }
+
+/// A program that is missing gives the exit code a shell gives it.
+fn unstartable(program: std.bytes.Bytes, problem: str) -> Stop {
+    Stop { code: 127, message: "fatal: orca-host-git: can't start ${text(program)}: $problem" }
+}
+
+/// Ends with a child's own exit code, which has said what was wrong.
+fn passed_on(code: u8) -> Stop { Stop { code } }
+
+/// A word as text to compare. One that isn't UTF-8 equals nothing the wrapper knows, and is still
+/// handed on as it came.
+fn text(word: std.bytes.Bytes) -> str { std.text.from_utf8_lossy(word.view_of()) }
+
+/// A path the wrapper has to look at itself.
+fn path_of(word: std.bytes.Bytes) -> str fails { Stop } {
+    std.text.from_utf8_slice(word.view_of()) catch { std.Malformed { .. } => fail refusal("the path ${text(word)} isn't UTF-8") }
+}
+
+fn word(text: str) -> std.bytes.Bytes { std.bytes.Bytes.from_vec(std.bytes.of_str(text)) }
+
+fn words(texts: [str]) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    for item in texts { out.push(word(item)) }
+    out
+}
+
+fn add_texts(mut to: Vec<std.bytes.Bytes>, texts: [str]) { for item in texts { to.push(word(item)) } }
+
+fn add(mut to: Vec<std.bytes.Bytes>, more: [std.bytes.Bytes]) { for item in more { to.push(item.clone()) } }
+
+fn one_of(text: str, known: [str]) -> bool {
+    for item in known { if text == item { return true } }
+    false
+}
+
+/// Whether `text` is one of `options` with its value after the `=`.
+fn joined(text: str, options: [str]) -> bool {
+    for option in options { if text.starts_with("$option=") { return true } }
+    false
+}
+
+fn has_word(args: [std.bytes.Bytes], wanted: str) -> bool {
+    for arg in args { if text(arg) == wanted { return true } }
+    false
+}
+
+/// The word after the one at `at`, which takes a value.
+fn value_after(args: [std.bytes.Bytes], at: u64) -> std.bytes.Bytes fails { Stop } {
+    if at + 1 >= args.len() { fail refusal("${text(args[at])} needs a value") }
+    args[at + 1].clone()
+}
+
+/// A variable of the environment the wrapper was started with, or changed.
+pub struct Environment { priv entries: Vec<std.sys.EnvEntryBytes> }
+
+fn Environment.current() -> Environment needs { std.sys.Env } { Environment { entries: std.sys.Env.vars_bytes() } }
+
+fn Environment.of(pairs: [(str, str)]) -> Environment {
+    let environment = Environment { entries: [] }
+    for (name, value) in pairs { environment.set(name, value) }
+    environment
+}
+
+fn Environment.bytes(environment: Environment, name: str) -> Option<std.bytes.Bytes> {
+    for entry in environment.entries { if text(entry.key) == name { return .Some(entry.value.clone()) } }
+    .None
+}
+
+/// The variable's value, or nothing when it is unset or empty.
+fn Environment.get(environment: Environment, name: str) -> Option<str> {
+    if environment.bytes(name) is .Some(value) && !value.is_empty() { .Some(text(value)) } else { .None }
+}
+
+fn Environment.unset(mut environment: Environment, name: str) { environment.entries.retain { entry => text(entry.key) != name } }
+
+fn Environment.set(mut environment: Environment, name: str, value: str) {
+    environment.unset(name)
+    environment.entries.push(std.sys.EnvEntryBytes { key: word(name), value: word(value) })
+}
+
+fn Environment.with(environment: Environment, pairs: [(str, str)]) -> Environment {
+    let changed = environment.clone()
+    for (name, value) in pairs { changed.set(name, value) }
+    changed
+}
+
+fn Environment.lines(environment: Environment) -> Vec<std.bytes.Bytes> {
+    let out: Vec<std.bytes.Bytes> = []
+    for entry in environment.entries {
+        let line = entry.key.clone()
+        line.push_byte('=')
+        line.push_bytes(entry.value.view_of())
+        out.push(move line)
+    }
+    out
+}
+
+/// The lines for a program whose environment has to be text.
+fn Environment.texts(environment: Environment) -> Vec<str> {
+    let out: Vec<str> = []
+    for line in environment.lines() { out.push(text(line)) }
+    out
+}
+
+fn Environment.map(environment: Environment) -> std.sys.EnvMap fails { Stop } {
+    std.sys.EnvMap.from_entries_in(.Exact, environment.entries.clone()) catch {
+        std.Malformed { .. } => fail refusal("the environment holds a variable without a name"),
+    }
+}

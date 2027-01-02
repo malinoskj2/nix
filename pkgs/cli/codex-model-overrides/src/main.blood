@@ -1,0 +1,31 @@
+namespace overrides
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Print the -c options that give a Codex launch its model's own settings, each word ended by a NUL.\n\nThe model is the one Codex will pick: -m, then -c model=, then the --profile file, then config.toml. App servers get nothing, since their clients pick a model per thread.",
+    after_help: "Exit codes:\n  0 success, also when there is nothing to add; 1 failure; 2 refused command line\n\nExample:\n  codex-model-overrides --settings models.json -- exec -m gpt-6.3-astra hi",
+)
+pub struct Args {
+    @cli.Command(value_name: "FILE", help: "JSON object of Codex settings by model name")
+    settings: str
+    @cli.Command(positional: true, value_name: "WORD", help: "Codex's own arguments, after --")
+    words: Vec<str>
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    kit.run<Args>("codex-model-overrides") { args => try print_overrides(args) }
+}
+
+fn print_overrides(args: Args) needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    let launch = read_launch(args.words)
+    if launch.subcommand == "app-server" || launch.subcommand == "mcp-server" { return }
+    let text = std.sys.Fs.read_text(args.settings) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read ${args.settings}: ${kind.message()}"),
+        std.Malformed { .. } => fail kit.failed("${args.settings} isn't text"),
+    }
+    let settings = std.json.decode<Map<str, Map<str, std.json.Value>>>(text) catch {
+        _ => fail kit.failed("${args.settings} isn't a JSON object of settings by model"),
+    }
+    let own = settings.lookup(chosen_model(launch)) ?? return
+    for entry in own.entries() { kit.print("-c\0${entry.0}=${entry.1.encode()}\0")? }
+}

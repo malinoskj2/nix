@@ -1,0 +1,69 @@
+namespace sbox
+
+const TERM: i32 = 15
+
+/// The editor, game and server write logs, caches and settings into the game directory, which
+/// stays shared and read-only: each process gets its own overlay on it.
+fn run_overlaid(sdk: Sdk, program: str, words: [str], environment: std.sys.EnvMap) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio } fails { kit.Failed }
+{
+    let cache_binds = prepare_cache(sdk, words)?
+    let keep = setting("SBOX_OVERLAY").is_some()
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup]) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("${sdk.tool}: cannot watch for signals: ${kind.message()}"),
+    }
+    let ended = try {
+        let layer = setting("SBOX_OVERLAY") ?? kit.capture(["mktemp", "-d", "${std.sys.temp_dir()}/sbox-overlay.XXXXXX"], 30)?.trim()
+        let ended = try run_on_layer(sdk, program, words, environment, cache_binds, layer, signals)
+        if !keep { remove_layer(layer) }
+        ended?
+    }
+    std.sys.Signals.close(move signals) ?? ()
+    ended?
+}
+
+priv fn run_on_layer(
+    sdk: Sdk, program: str, words: [str], environment: std.sys.EnvMap, cache_binds: [str], layer: str, signals: std.sys.SignalWatcher,
+) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Signals } fails { kit.Failed } {
+    for part in ["upper", "work"] {
+        std.sys.Fs.make_dir_all("$layer/$part") catch {
+            std.sys.IoError { kind, .. } => fail kit.failed("${sdk.tool}: cannot make $layer/$part: ${kind.message()}"),
+        }
+    }
+    let argv: Vec<str> = [
+        "bwrap", "--dev-bind", "/", "/", "--overlay-src", sdk.game.clone(), "--overlay", "$layer/upper", "$layer/work", sdk.game.clone(),
+    ]
+    for word in cache_binds { argv.push(word.clone()) }
+    for word in ["--die-with-parent", "--", program.clone()] { argv.push(word.clone()) }
+    for word in words { argv.push(word.clone()) }
+    let command = std.sys.argv_command(argv)
+    command.env = .Some([
+        "${std.text.from_utf8_lossy(entry.key.view_of())}=${std.text.from_utf8_lossy(entry.value.view_of())}"
+        for entry in environment.entries_bytes()
+    ])
+    let child = std.sys.spawn_io(command, .{
+        stdin: .Null, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+    }) catch { std.sys.IoError { kind, .. } => fail kit.failed("${sdk.tool}: cannot run bwrap: ${kind.message()}") }
+    loop {
+        let waited: Option<Option<std.sys.Exit>> = try child.wait_within(200_000_000)
+        if !(waited is .Some(.None)) { break }
+        if (std.sys.Signals.try_recv(signals) ?? .None) is .Some(_) {
+            std.sys.Process.kill(child.pid().to_u64(), TERM) ?? ()
+        }
+    }
+    let ended = child.close_exit() catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("${sdk.tool}: lost track of $program: ${kind.message()}"),
+    }
+    match ended {
+        .Code(code) => code,
+        .Signal(number) => if number < 128 { 128 + number } else { 255 },
+        .Unknown => 1,
+    }
+}
+
+/// Overlayfs leaves its work directory unreadable.
+priv fn remove_layer(layer: str) needs { std.sys.Process, std.sys.Stdio } {
+    for command in [["chmod", "-R", "u+rwx", layer.clone()], ["rm", "-rf", "--", layer.clone()]] {
+        if (try kit.capture(command.to_vec(), 600)) is .Err(problem) { std.sys.Stdio.eprintln("sbox-launch: ${problem.message}") }
+    }
+}

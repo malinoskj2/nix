@@ -1,0 +1,12 @@
+namespace hostgit
+
+const GIT: str = "@git@"
+const BWRAP: str = "@bwrap@"
+const MOUNTS: str = "@mounts@"
+const SEED: str = "@seed@"
+const PRE_PUSH_DIR: str = "@prepush@"
+const REF_GUARD: str = "@refguard@"
+const SETPRIV: str = "@setpriv@"
+const SOCAT: str = "@socat@"
+const SSH: str = "@ssh@"
+const UNSHARE: str = "@unshare@"

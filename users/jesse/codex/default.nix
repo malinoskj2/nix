@@ -88,8 +88,7 @@ let
     text = ''
       CODEX=${lib.getExe codex}
     ''
-    + codexModelConfig.shellFunction
-    + builtins.readFile ../../../pkgs/sandbox/agent-sandbox/codex-model.sh
+    + codexModelConfig.wrapperText { inherit (pkgs) codex-model-overrides writeText; }
     + builtins.readFile ../../../pkgs/sandbox/agent-sandbox/codex-tui-log.sh
     + ''
       exec "$CODEX" "$@"

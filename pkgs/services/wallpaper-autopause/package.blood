@@ -1,0 +1,6 @@
+Package {
+    name: "wallpaper-autopause"
+    entry: "autopause.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Scheduler, .Stdio]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+}

@@ -1,0 +1,6 @@
+Package {
+    name: "betterleaks-pre-push"
+    entry: "gate.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Stdio]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+}

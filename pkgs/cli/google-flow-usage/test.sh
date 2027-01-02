@@ -58,6 +58,16 @@ expect() {
   printf 'ok %s\n%s\n' "$name" "$output"
 }
 
+json() {
+  local name="$1" want_status="$2" filter="$3" output status=0
+  output="$(bash -euo pipefail "$script" --json 2>"$work/stderr")" || status=$?
+  if [[ "$status" != "$want_status" ]] || ! jq -e "$filter" <<<"$output" >/dev/null; then
+    printf 'FAIL %s: exit %s\n%s\n' "$name" "$status" "$output"
+    exit 1
+  fi
+  printf 'ok %s\n' "$name"
+}
+
 reset=$((EPOCHSECONDS + 5 * 86400 + 90))
 printf 'Cookie: SID=s3cret; __Secure-OSID="s3cret"\n' >"$work/cookie"
 
@@ -71,6 +81,9 @@ if grep -q 's3cret\|tok=' "$work/argv"; then
   exit 1
 fi
 
+json pro-json 0 ".period == \"monthly\" and .left == 1034 and .limit == 1050 and .used == 16
+  and .top_up == 0 and .plan_code == 2 and (.resets_at | fromdate) == $reset"
+
 credits "[1250,1,2,2,200,1050,[$reset]]"
 expect top-up 0 'at least 0 used  1050 left' 'top-up   200 left'
 credits "[40,3,8,3,null,40,[$reset]]"
@@ -79,6 +92,7 @@ credits "[null,3,8,3,null,null,[$reset]]"
 expect empty 0 'daily    50 used  0 left'
 credits '[24000,2,10,2,null,24000]'
 expect ultra 0 'used unknown  24000 left  limit unknown  reset unknown' '10000 or 25000'
+json ultra-json 0 '.used == null and .limit == null and .resets_at == null and .left == 24000'
 credits "[5000,1,2,2,null,5000,[$reset]]"
 expect above-allowance 0 'used unknown  5000 left  limit unknown'
 credits '{"credits":3}'
@@ -100,3 +114,15 @@ printf 'not a cookie' >"$work/cookie"
 expect bad-secret 1 "isn't a one-line Cookie header"
 rm "$work/cookie"
 expect no-secret 1 'secret add google-flow-cookie' 'secret unlock'
+json no-secret-json 1 '.error.kind == "failed" and (.error.message | contains("secret add"))'
+grep -q '^google-flow-usage: no google-flow-cookie secret' "$work/stderr"
+
+rm "$work/argv"
+bash -euo pipefail "$script" --help | grep -q '^Usage: google-flow-usage'
+status=0
+bash -euo pipefail "$script" --jsn 2>"$work/stderr" || status=$?
+[[ "$status" == 2 ]]
+if [[ -e "$work/argv" ]]; then
+  echo 'FAIL help or a refusal sent a request'
+  exit 1
+fi

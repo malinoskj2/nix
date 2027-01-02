@@ -164,6 +164,8 @@
             media-inspect = self'.packages.media-inspect.tests.redaction;
             reddit-answers = self'.packages.reddit-answers.tests.cli;
             reddit-read = self'.packages.reddit-read.tests.read;
+            ai-usage = self'.packages.ai-usage.tests.responses;
+            google-flow-usage = self'.packages.google-flow-usage.tests.responses;
             h1-reports = self'.packages.h1-reports.tests.unit;
             venice-e2ee = self'.packages.venice-e2ee.tests.unit;
             web-mcp = self'.packages.web-mcp.tests.lifecycle;
@@ -177,6 +179,9 @@
             nix-health = self'.packages.nix-health.tests.sweep;
             game-stream = self'.packages.game-stream.tests.unit;
             betterleaks-allowlist = self'.packages.betterleaks-push-gate.tests.allowlist;
+            betterleaks-push-gate = self'.packages.betterleaks-push-gate.tests.unit;
+            codex-model-overrides = self'.packages.codex-model-overrides.tests.unit;
+            gh-write-check = self'.packages.gh-write-check.tests.unit;
             rust-deny-template =
               pkgs.runCommand "rust-deny-template"
                 {
@@ -247,12 +252,18 @@
           }
           // lib.optionalAttrs (system == "x86_64-linux") {
             game-latency-check = self'.packages.game-latency-check.tests.unit;
+            sbox-launch = self'.packages.sbox-tools.tests.unit;
             sbox-tools = self'.packages.sbox-tools.tests.cache;
+            wallpaper-autopause = self'.packages.wallpaper-autopause.tests.unit;
             basalt-a3b = self'.packages.basalt-a3b.tests.profile;
             basalt-a3b-ffmpeg = self'.packages.basalt-a3b.tests.ffmpeg;
             basalt-a3b-media = self'.packages.basalt-a3b.tests.media;
             dory2 = self'.packages.dory2.tests.bridge;
             secrets-eval = import ../hosts/common/optional/secret-store-eval-test.nix { inherit inputs pkgs; };
+            secrets-install = self'.packages.secrets-install.tests.unit;
+            secrets-install-parity = import ../hosts/common/optional/secret-store-install-test.nix {
+              inherit pkgs;
+            };
             gflow-cli = self'.packages.gflow-cli.tests.settings;
             gflow-cli-lease = self'.packages.gflow-cli.tests.lease;
             soulseek-rs = self'.packages.soulseek-rs.tests.watchdog;
@@ -519,6 +530,7 @@
             repo-land = self'.packages.repo-land.tests.landing;
             bot-sandbox-refresh = self'.packages.bot-sandbox-refresh.tests.notify;
             orca-host-git = self'.packages.orca-ade.tests.hostGit;
+            orca-host-git-unit = self'.packages.orca-host-git.tests.unit;
             sandbox-display = self'.packages.agent-sandbox.displayTests;
             sandbox-steam = self'.packages.agent-sandbox.steamTests;
           }

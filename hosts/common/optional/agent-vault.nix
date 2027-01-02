@@ -32,9 +32,17 @@ let
     name = "agent-vault-view";
     runtimeInputs = [ pkgs.tigervnc ];
     text = ''
+      case ''${1:-} in
+        -h | --help)
+          echo 'Usage: agent-vault-view BOT'
+          echo
+          echo "Opens the named bot's vault browser, to finish a sign-in by hand. Example: agent-vault-view kanna"
+          exit
+          ;;
+      esac
       if [[ $# != 1 || ! $1 =~ ^[a-z][a-z0-9-]{0,31}$ ]]; then
-        echo 'Usage: agent-vault-view BOT' >&2
-        exit 1
+        echo "agent-vault-view: give one bot's name; see agent-vault-view --help" >&2
+        exit 2
       fi
       exec vncviewer "${browserDir}/views/$1.vnc"
     '';

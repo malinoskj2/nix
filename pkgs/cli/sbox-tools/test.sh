@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-script=$(realpath "$1")
+launch=$(realpath "$1")
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
 
@@ -10,11 +10,11 @@ printf '#!%s\necho "%s"\n' "$BASH" "$BASH" >"$work/bin/patchelf"
 cp "$work/bin/bwrap" "$work/sdk/game/bin/managed/sbox-cli"
 chmod +x "$work/bin/"* "$work/sdk/game/bin/managed/sbox-cli"
 
-export PATH=$work/bin:$PATH SBOX_ROOT=$work/sdk SBOX_CACHE=$work/cache SBOX_TOOL=sbox SBOX_LIBRARY_PATH=
+export PATH=$work/bin:$PATH SBOX_ROOT=$work/sdk SBOX_CACHE=$work/cache
 archives=$SBOX_CACHE/borealisoffline/archives
 
 start_game() {
-  bash -euo pipefail "$script" "$@"
+  "$launch" --tool sbox -- "$@"
 }
 
 entry() {

@@ -85,7 +85,7 @@ for (const fixture of cases) {
       assert.deepEqual(collection.errors, []);
 
       const result = await run(argv, () => collection);
-      assert.equal(result.status, fixture.pages > 0 ? 0 : 2);
+      assert.equal(result.status, fixture.pages > 0 ? 0 : 1);
       assert.match(result.stdout, new RegExp(`"stop_reason": "${fixture.reason}"`, "u"));
       assert.equal(await readFile(join(output, "results.json"), "utf8"), result.stdout);
       assert.equal(
@@ -155,7 +155,7 @@ await test("a 429 stops collection with partial results while an earlier 200 bod
         "--profile", join(folder, "profile"), "--output-dir", output,
       ], async (options) => collect(options, browser));
       assert.deepEqual(requests, ["complete", "pending", "blocked"]);
-      assert.equal(result.status, 2);
+      assert.equal(result.status, 1);
       assert.equal(result.stderr, "");
       assert.match(result.stdout, /"stop_reason": "http_429"/u);
       assert.match(result.stdout, /"responses": 1/u);

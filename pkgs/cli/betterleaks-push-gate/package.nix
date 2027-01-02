@@ -1,12 +1,13 @@
 {
+  bash,
   betterleaks,
+  blood-kit,
   callPackage,
   coreutils,
-  findutils,
   gh,
+  gh-write-check,
   git,
   git-lfs,
-  gnugrep,
   lib,
   symlinkJoin,
   writeShellApplication,
@@ -47,22 +48,35 @@ let
         mainProgram = bin;
       };
     };
-in
-writeShellApplication {
-  name = "betterleaks-pre-push";
-  runtimeInputs = [
-    betterleaks
-    coreutils
-    findutils
-    git
-    git-lfs
-    gnugrep
-  ];
-  text = lib.replaceString "@config@" "${config}" (builtins.readFile ./pre-push.sh);
 
-  passthru = {
+  gateWith =
+    lfs:
+    (blood-kit.buildTool {
+      pname = "betterleaks-pre-push";
+      directory = ./.;
+      description = "Git pre-push hook that refuses commits Betterleaks flags as secrets";
+      runtimeInputs = [
+        bash
+        betterleaks
+        coreutils
+        git
+      ]
+      ++ lfs;
+    }).overrideAttrs
+      {
+        postPatch = "substituteInPlace src/scan.blood --replace-fail @config@ ${config}";
+      };
+  gate = gateWith [ git-lfs ];
+in
+gate.overrideAttrs (old: {
+  passthru = old.passthru // {
     inherit betterleaks config;
-    tests.allowlist = callPackage ./tests.nix { inherit betterleaks config; };
+    tests = old.passthru.tests // {
+      allowlist = callPackage ./tests.nix {
+        inherit gate;
+        gateNoLfs = gateWith [ ];
+      };
+    };
     git = wrap {
       package = git;
       bin = "git";
@@ -72,9 +86,7 @@ writeShellApplication {
       package = gh;
       bin = "gh";
       script = ./gh.sh;
-      replacements.grep = lib.getExe gnugrep;
+      replacements.check = lib.getExe gh-write-check;
     };
   };
-
-  meta.description = "Git pre-push hook that refuses commits Betterleaks flags as secrets";
-}
+})

@@ -1,9 +1,23 @@
 #!/usr/bin/env bash
 
+case ${1:-} in
+  -h | --help)
+    echo 'Usage: nvdec-check'
+    echo
+    echo 'Decodes a test clip on the GPU with ffmpeg and PyAV. Exits 1 and says what is missing if that fails.'
+    exit
+    ;;
+esac
+if (($#)); then
+  echo "nvdec-check: takes no arguments, got $1; see nvdec-check --help" >&2
+  exit 2
+fi
+
 work=$(mktemp -d)
 trap 'rm -rf -- "$work"' EXIT
 
 fail() {
+  exec >&2
   echo "nvdec-check: FAIL: $1"
   for device in /dev/nvidiactl /dev/nvidia0 /dev/nvidia-uvm; do
     [[ -c $device ]] || echo "  missing $device: the sandbox started without the GPU (--no-gpu or no CDI spec)"

@@ -85,6 +85,7 @@ let
       runtimeInputs ? [ ],
       runtimeEnv ? { },
       libraries ? [ ],
+      passesArguments ? false,
     }:
     let
       wrapping =
@@ -132,7 +133,7 @@ let
               ];
               buildPhase = ''
                 ${testPhase}
-                bash ${./standard.sh} ${lib.getExe tool}
+                ${lib.optionalString (!passesArguments) "bash ${./standard.sh} ${lib.getExe tool}"}
               '';
               installPhase = ''touch "$out"'';
             }

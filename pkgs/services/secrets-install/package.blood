@@ -1,0 +1,6 @@
+Package {
+    name: "secrets-install"
+    entry: "deploy.main"
+    caps: [.Env, .Fs, .Process, .Stdio]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+}

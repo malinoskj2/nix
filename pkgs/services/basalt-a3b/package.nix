@@ -70,6 +70,18 @@ writeShellApplication {
         unstable.opencode
       ];
       text = ''
+        case ''${1:-} in
+          -h | --help)
+            echo 'Usage: basalt-a3b-verify OUTPUT_DIRECTORY'
+            echo
+            echo 'Runs the installed service through real requests and a 15-minute idle unload, and writes the evidence to OUTPUT_DIRECTORY.'
+            exit
+            ;;
+        esac
+        if [[ $# != 1 || -z $1 || $1 == -* ]]; then
+          echo 'basalt-a3b-verify: give one OUTPUT_DIRECTORY; see basalt-a3b-verify --help' >&2
+          exit 2
+        fi
         export PATH="$PATH:/run/opengl-driver/bin:/usr/bin"
         exec ${lib.getExe nodejs-slim_24} ${runtime}/verify.mjs "$1" ${./opencode.json}
       '';

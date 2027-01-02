@@ -1,0 +1,47 @@
+namespace hostgit
+
+fn listing(entries: [str]) -> Vec<u8> {
+    let out = std.bytes.Bytes.new()
+    for entry in entries { out.push_bytes(std.bytes.of_str("global\0$entry\0").view_of()) }
+    out.view_of().to_vec()
+}
+
+test "every program Git could start is pinned to its trusted value or its default" {
+    let trusted = read_trusted(listing(["core.sshcommand\nssh -i key", "gpg.program\nmine", "core.askpass"]))?
+    let set = std.text.join(trusted.overrides(), " ")
+    assert set.contains("-c core.sshCommand=ssh -i key")
+    assert set.contains("-c gpg.program=mine")
+    assert set.contains("-c gpg.ssh.program=ssh-keygen")
+    assert set.contains("-c core.askPass= ")
+}
+
+test "trusted credential helpers return after the list is emptied" {
+    let trusted = read_trusted(listing(["credential.helper\none", "credential.https://X.example.helper\ntwo"]))?
+    assert std.text.join(trusted.overrides(), " ").ends_with(
+        "-c credential.helper= -c credential.helper=one -c credential.https://X.example.helper=two",
+    )
+}
+
+test "only trusted pre-push hooks that are on run, in order" {
+    let trusted = read_trusted(listing([
+        "hook.B.event\npre-push", "hook.B.command\nb", "hook.a.event\npre-push", "hook.a.command\na", "hook.a.event\npre-push",
+        "hook.off.event\npre-push", "hook.off.command\nx", "hook.off.enabled\nfalse", "hook.c.event\npre-commit", "hook.c.command\nc",
+        "hook.empty.event\npre-push",
+    ]))?
+    assert trusted.pre_push_commands() == ["b", "a"].to_vec()
+}
+
+test "no hook runs outside the jail unless it is trusted" {
+    let plain = std.text.join(read_trusted([])?.host_overrides(), " ")
+    assert plain.contains("-c core.hooksPath=/dev/null")
+    assert plain.contains("-c hook.reference-transaction.enabled=false")
+    let own = read_trusted(listing(["core.hookspath\n~/hooks"]))?
+    assert std.text.join(own.host_overrides(), " ").contains("-c core.hooksPath=~/hooks")
+    assert own.path("core.hookspath", "/home/me") == .Some("/home/me/hooks")
+}
+
+test "the ssh variant follows the command's name" {
+    assert ssh_variant_of("/usr/bin/ssh -v") == .Some("ssh")
+    assert ssh_variant_of("TortoisePlink.exe") == .Some("tortoiseplink")
+    assert ssh_variant_of("my-ssh") == .None
+}

@@ -1,0 +1,34 @@
+namespace sbox
+
+const DAY: i64 = 86_400_000_000_000
+const NOW: std.time.Timestamp = std.time.Timestamp { ns: 1_800_000_000_000_000_000 }
+
+priv fn entry(path: str, bytes: u64, days: i64) -> Entry {
+    Entry { path: path.clone(), bytes, modified: std.time.Timestamp { ns: NOW.ns - days * DAY } }
+}
+
+test "old entries, dead temporary files and the oldest over the cap go" {
+    let entries = [
+        entry("/c/a.slangcache", 60, 3), entry("/c/b", 60, 1), entry("/c/old", 1, 31), entry("/c/month", 1, 30),
+        entry("/c/x.tmp", 1, 2), entry("/c/new.tmp", 1, 0),
+    ]
+    assert to_trim(entries.to_vec(), NOW, 1000) == ["/c/old", "/c/x.tmp"]
+    assert to_trim(entries.to_vec(), NOW, 100) == ["/c/old", "/c/x.tmp", "/c/a.slangcache", "/c/a.slangcache.runtime", "/c/month"]
+}
+
+test "the project comes from an argument first and its hidden copies hold no shaders in use" {
+    provide { std.sys.MemFs } {
+        for folder in ["/p/Assets/deep", "/p/.tmp/copy", "/p/node_modules/x", "/other"] { std.sys.Fs.make_dir_all(folder)? }
+        for file in ["/p/game.sbproj", "/p/Assets/deep/rock.shader", "/p/.tmp/copy/moss.shader", "/p/node_modules/x/a.shader"] {
+            std.sys.write_text(file, "")?
+        }
+        assert project_folder(["+game", "/p/game.sbproj"]) == .Some("/p")
+        assert project_folder(["/other", "/p"]) == .Some("/p")
+        assert project_folder(["/other"]) == .None
+        assert project_shaders("/p") == ["/p/Assets/deep/rock.shader"]
+    }
+}
+
+test "a shader is named by the upper-case hash of its compiled path" {
+    assert sha256("") == "E3B0C44298FC1C149AFBF4C8996FB92427AE41E4649B934CA495991B7852B855"
+}

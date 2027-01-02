@@ -23,7 +23,7 @@ stdin. `core.hooksPath` doesn't turn the scan off. The agent sandbox mounts `~/.
 `/nix/store`, so the same hook applies there.
 
 For each ref the push updates, the hook
-([`pkgs/cli/betterleaks-push-gate/pre-push.sh`](../pkgs/cli/betterleaks-push-gate/pre-push.sh))
+([`pkgs/cli/betterleaks-push-gate/src`](../pkgs/cli/betterleaks-push-gate/src))
 scans:
 
 - an update: the commits between the remote's old commit and the new one;
@@ -100,8 +100,8 @@ refused. Agents are told never to use it.
 `gh` pushes commits by running `git push` from `PATH`, so `gh pr create --push`,
 `gh repo create --push` and `gh skills publish` go through the hook. Some
 commands write to a repository through the API instead, which no local hook
-sees. The `gh` on `PATH` is a wrapper ([`gh.sh`](../pkgs/cli/betterleaks-push-gate/gh.sh))
-that refuses them:
+sees. The `gh` on `PATH` is a wrapper that first runs
+[`gh-write-check`](../pkgs/cli/gh-write-check), which refuses them:
 
 - `gh repo sync`, whose remote mode moves a fork's branch through the
   merge-upstream and git refs APIs;
@@ -109,7 +109,7 @@ that refuses them:
   `git/trees`, `git/commits`, `git/tags`, `git/refs`, `contents/` and
   `merge-upstream`;
 - `gh api graphql` with a `createCommitOnBranch` mutation, or with a query on
-  stdin that the wrapper can't read.
+  stdin or in a pipe, which can't be read without taking it from `gh`.
 
 Push with git and use `gh` for the pull request. The wrapper doesn't cover
 gists, release assets, `gh codespace cp`, extensions or `gh` aliases that

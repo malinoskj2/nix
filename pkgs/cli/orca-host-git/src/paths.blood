@@ -1,0 +1,96 @@
+namespace hostgit
+
+/// Whether `path` is `directory` or below it.
+fn inside(path: str, directory: str) -> bool { directory == "/" || path == directory || path.starts_with("$directory/") }
+
+/// A directory's path without symlinks, if it is one.
+fn physical(path: str) -> Option<str> needs { std.sys.Fs } {
+    let resolved: Option<str> = try std.sys.Fs.resolve(path)
+    let found = resolved?
+    if is_directory(found) { .Some(found) } else { .None }
+}
+
+/// Whether a directory stands at `path` itself, rather than a symlink to one.
+fn is_directory(path: str) -> bool needs { std.sys.Fs } {
+    (try std.sys.Fs.lstat(path)) is .Ok(found) && found.kind is .Dir
+}
+
+/// Whether anything stands at `path`, following symlinks.
+fn exists(path: str) -> bool needs { std.sys.Fs } {
+    let resolved: Option<str> = try std.sys.Fs.resolve(path)
+    resolved is .Some(found) && (std.sys.Fs.exists(found) ?? false)
+}
+
+fn absolute(path: str, directory: str) -> str { if path.starts_with("/") { path.clone() } else { "$directory/$path" } }
+
+/// The directory holding `path`, as the shell's `${path%/*}` gives it.
+fn parent(path: str) -> str {
+    let slash: Option<u64> = try std.text.rfind(path, "/")
+    if slash is .Some(at) { path[0..at].clone() } else { path.clone() }
+}
+
+/// The repository a command would use, as Git names it: canonical paths, and the work tree unless
+/// it is bare or the command runs inside the Git directory.
+@derive(Eq, Show)
+pub struct Repository { gitdir: str, common: str, top: Option<str> }
+
+/// Reads what `git rev-parse` printed, or nothing outside a repository.
+fn read_repository(printed: str) -> Option<Repository> fails { Stop } {
+    let whole = trim_newlines(printed)
+    let lines = whole.split("\n")
+    if lines.len() < 3 { return .None }
+    // A path with a newline in it would shift the rest.
+    let is_work_tree = lines.len() == 4 && lines[2] == "true"
+    if !is_work_tree && !(lines.len() <= 4 && lines[2] == "false") { fail refusal("can't read the repository's paths") }
+    .Some(Repository {
+        gitdir: lines[0].clone(),
+        common: lines[1].clone(),
+        top: if is_work_tree { .Some(lines[3].clone()) } else { .None },
+    })
+}
+
+fn trim_newlines(printed: str) -> str {
+    let end = printed.len()
+    while end > 0 && printed.byte(end - 1) == '\n' { end = end - 1 }
+    printed[0..end].clone()
+}
+
+/// Repository files choose these paths, so only the work tree Orca chose and the administrative
+/// directories that belong to it may be exposed to the repository's own programs: its .git, a
+/// superproject's .git, or the Git directory that lists it under worktrees/.
+fn Repository.owns(repository: Repository, path: str, cwd: str) -> bool {
+    if repository.top is .Some(top) && inside(path, top) { return true }
+    let anchor = repository.top.clone() ?? cwd.clone()
+    while !anchor.is_empty() {
+        if inside(path, if anchor == "/" { "/.git" } else { "$anchor/.git" }) { return true }
+        if anchor == "/" { break }
+        anchor = parent(anchor)
+        if anchor.is_empty() { anchor = "/" }
+    }
+    parent(repository.gitdir) == "${repository.common}/worktrees" && repository.common.ends_with(".git")
+        && (path == repository.gitdir || path == repository.common)
+}
+
+/// The work tree Git would use without repository config: the caller's --work-tree, the caller's
+/// directory with an explicit Git directory, or the nearest directory with a .git.
+fn work_root(globals: [std.bytes.Bytes], environment: Environment, cwd: str) -> Option<str> needs { std.sys.Fs } {
+    let tree = environment.get("GIT_WORK_TREE")
+    let named = environment.get("GIT_DIR").is_some()
+    let at: u64 = 0
+    while at < globals.len() {
+        let option = text(globals[at])
+        let value = if option == "--work-tree" { text(globals[at + 1]) } else { std.text.strip_prefix(option, "--work-tree=") ?? "" }
+        if !value.is_empty() { tree = .Some(value) }
+        if option == "--git-dir" || option.starts_with("--git-dir=") { named = true }
+        at = at + if one_of(option, PROGRAM_OPTIONS) { 2 } else { 1 }
+    }
+    if tree is .Some(path) { return physical(absolute(path, cwd)) }
+    if named { return .Some(cwd.clone()) }
+    let directory = cwd.clone()
+    while !exists("$directory/.git") {
+        if directory == "/" || directory.is_empty() { return .None }
+        directory = parent(directory)
+        if directory.is_empty() { directory = "/" }
+    }
+    .Some(directory)
+}

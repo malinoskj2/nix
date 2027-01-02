@@ -1,0 +1,23 @@
+namespace ghcheck
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Refuse a gh command line that writes commits to a GitHub repository without git, where the Betterleaks pre-push scan can't see them.\n\nThe gh wrapper runs it before gh. It refuses `gh repo sync`, `gh api` writes to git objects, refs, contents and merge-upstream, and GraphQL that creates commits or can't be read.",
+    after_help: "Exit codes:\n  0 allowed, 1 refused, 2 refused command line\n\nExample:\n  gh-write-check -- api repos/o/r/git/refs -f sha=1",
+)
+pub struct Args {
+    @cli.Command(positional: true, value_name: "WORD", help: "gh's own arguments, after --")
+    words: Vec<str>
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    kit.run<Args>("gh-write-check") { args => try check(args) }
+}
+
+fn check(args: Args) needs { std.sys.Fs } fails { kit.Failed } {
+    if write_in(args.words) is .Some(what) {
+        fail kit.failed(
+            "gh $what is disabled: it writes to a GitHub repository without git, so the Betterleaks pre-push scan cannot check it. Push with plain git instead (git fetch, git merge, git push).",
+        )
+    }
+}

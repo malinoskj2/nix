@@ -1,30 +1,21 @@
 {
+  blood-kit,
   coreutils,
   glib,
   hyprland,
-  jq,
-  lib,
-  socat,
   systemd,
   wallpaper-randomize,
-  writeShellApplication,
 }:
-
 # tohru-wallpaper comes from the session's Tohru package on PATH.
-writeShellApplication {
-  name = "wallpaper-autopause";
+blood-kit.buildTool {
+  pname = "wallpaper-autopause";
+  directory = ./.;
+  description = "Pause video wallpapers on occupied workspaces and the lock screen";
   runtimeInputs = [
     coreutils
     glib
     hyprland
-    jq
-    socat
     systemd
     wallpaper-randomize
   ];
-  text = builtins.readFile ./wallpaper-autopause.sh;
-  meta = {
-    description = "Pause video wallpapers on occupied workspaces and the lock screen";
-    platforms = lib.platforms.linux;
-  };
 }

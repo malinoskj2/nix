@@ -1,0 +1,140 @@
+namespace deploy
+
+const CURRENT: str = "/run/secrets"
+const CLASSIFY: str = r#"include "app-env"; [app_env($present; $registry; [$manifest[0].secrets[] | .key, .name])]"#
+
+@derive(std.Json)
+pub struct Variable { name: str, skip: Option<str>, app: Option<str>, profile: Option<str>, var: Option<str> }
+
+/// sops keeps key names in plaintext, so this finds the declared secrets missing from the file
+/// without decrypting it, and deploys the rest.
+fn install(config: Config, manifest: str, declared: Manifest)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed }
+{
+    let keys = kit.capture(["yq", "-o", "json", "keys", config.file.clone()], 60)?
+    let present = decoded<Vec<str>>("the key list of ${config.file}", keys)?
+    let variables = app_env(config, keys, present)?
+    let missing = [s.clone() for s in declared.in_file(config.file) if !present.contains(s.key)]
+    if !missing.is_empty() {
+        let names = std.text.join([s.name.clone() for s in missing], " ")
+        std.sys.Stdio.eprintln(
+            "secrets-install: ${config.file} lacks $names; only they stay undeployed, and their consumers stopped",
+        )
+        withdraw(missing)?
+    }
+    run_installer(config.installer, deployable(config, manifest, present, variables)?)?
+    let current = std.sys.Fs.resolve(CURRENT) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot find the deployed secrets at $CURRENT: ${kind.message()}"),
+    }
+    // Earlier generations would keep variables removed since.
+    withdraw_app_env(.Some(current.clone()))?
+    if config.app_env_owner is .Some(owner) { hand_over("$current/app-env", owner)? }
+}
+
+priv fn undecrypted(reason: str) -> str needs { std.sys.Stdio } {
+    std.sys.Stdio.eprintln(reason.trim())
+    std.sys.Stdio.eprintln(
+        "secrets-install: couldn't decrypt the app env registry; no app env variables are deployed",
+    )
+    "[]"
+}
+
+/// The registered app env variables, without those that can't be deployed.
+priv fn app_env(config: Config, keys: str, present: Vec<str>) -> Vec<Variable>
+    needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed }
+{
+    if config.app_env_owner is .None || !present.contains("app-env") { return [] }
+    // The registry only lists app profiles, so this decrypts no value.
+    let decrypted = try kit.outcome([
+        "env", "SOPS_AGE_KEY_FILE=${config.key_file}", "sops", "decrypt", "--extract", "[\"app-env\"]", config.file.clone(),
+    ], 120)
+    let registry = match decrypted {
+        .Ok(output) => if output.status is .Code(0) { output.stdout } else { undecrypted(output.stderr) },
+        .Err(problem) => undecrypted(problem.message),
+    }
+    let classified = kit.capture([
+        "jq", "-nc", "-L", config.app_env_lib.clone(), "--argjson", "present", keys.clone(), "--argjson", "registry", registry,
+        "--slurpfile", "manifest", config.manifest.clone(), CLASSIFY,
+    ], 60)?
+    let deployed: Vec<Variable> = []
+    for variable in decoded<Vec<Variable>>("the app env registry", classified)? {
+        if variable.skip is .Some(reason) {
+            std.sys.Stdio.eprintln("secrets-install: ${variable.name} is not deployed as an app env variable: $reason")
+        } else {
+            deployed.push(variable.clone())
+        }
+    }
+    deployed
+}
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase")
+priv struct Entry {
+    name: str, key: str, path: str, owner: str, uid: u64, group: str, gid: u64, mode: str, format: str, sops_file: str,
+    sops_file_hash: str, restart_units: Vec<str>, reload_units: Vec<str>, needed_for_users: bool,
+}
+
+/// The manifest with only the secrets that are in the file, and the app env variables added.
+fn deployable(config: Config, manifest: str, present: Vec<str>, variables: [Variable]) -> str fails { kit.Failed } {
+    let whole = decoded<std.json.Value>(config.manifest, manifest)?
+    let secrets: Vec<str> = []
+    let members: Vec<str> = []
+    if whole is .Object { keys, values } {
+        for i in 0..keys.len() {
+            if keys[i] != "secrets" {
+                members.push("${std.json.encode(keys[i])}:${values[i].encode()}")
+            } else if values[i] is .List { items } {
+                for at in 0..items.len() {
+                    let secret = decoded<Secret>(config.manifest, items[at].encode())?
+                    if secret.sops_file != config.file || present.contains(secret.key) { secrets.push(items[at].encode()) }
+                }
+            }
+        }
+    }
+    let owner = (config.app_env_owner ?? "").clone()
+    for variable in variables {
+        let name = "app-env/${variable.app ?? ""}/${variable.profile ?? ""}/${variable.var ?? ""}"
+        secrets.push(std.json.encode(Entry {
+            path: "$CURRENT/$name", name, key: variable.name.clone(), owner: owner.clone(), uid: 0, group: "root",
+            gid: 0, mode: "0400", format: "yaml", sops_file: config.file.clone(), sops_file_hash: "", restart_units: [],
+            reload_units: [], needed_for_users: false,
+        }))
+    }
+    members.push("\"secrets\":[${std.text.join(secrets, ",")}]")
+    "{${std.text.join(members, ",")}}"
+}
+
+priv fn run_installer(installer: str, manifest: str) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let dir = kit.capture(["mktemp", "-d", "/run/secrets-manifest.XXXXXX"], 30)?.trim()
+    let ended = try {
+        std.sys.write_text("$dir/manifest.json", manifest)?
+        std.sys.spawn_io(std.sys.argv_command([installer.clone(), "$dir/manifest.json"]), .{
+            stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true,
+        })?.close_exit()?
+    }
+    let _ = kit.capture(["rm", "-rf", "--", dir], 30)?
+    match ended {
+        .Ok(.Code(0)) => {},
+        .Ok(.Code(code)) => fail kit.Failed { kind: "failed", message: "sops-install-secrets exited with status $code", code },
+        .Ok(_) => fail kit.failed("sops-install-secrets was killed"),
+        .Err(problem) => fail kit.failed("cannot run sops-install-secrets: ${problem.path}: ${problem.kind.message()}"),
+    }
+}
+
+/// sops-install-secrets makes parent directories root:keys 0751, which the owner can't list.
+priv fn hand_over(root: str, owner: str) needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    if !(std.sys.Fs.exists(root) ?? true) { return }
+    let profiles: Vec<str> = []
+    for app in names_in(root)? { for profile in names_in("$root/$app")? { profiles.push("$root/$app/$profile") } }
+    if profiles.is_empty() { return }
+    let chown: Vec<str> = ["chown", "$owner:root"]
+    let chmod: Vec<str> = ["chmod", "0500"]
+    for profile in profiles {
+        chown.push(profile.clone())
+        chmod.push(profile.clone())
+    }
+    // A failed chown still closes the directories.
+    let owned = try kit.capture(chown, 60)
+    let _ = kit.capture(chmod, 60)?
+    let _ = owned?
+}

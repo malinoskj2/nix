@@ -1,0 +1,145 @@
+namespace hostgit
+
+/// Sandboxes can write around these but not in them.
+const BOT_HOME: str = ".orca/bots/tohru"
+const SIGTERM: i32 = 15
+
+/// One call of the wrapper: where it runs and what every Git it starts gets.
+pub struct Session {
+    git: str
+    bwrap: str
+    home: str
+    protected: Vec<str>
+    environment: Environment
+    trusted: Trusted
+    globals: Vec<std.bytes.Bytes>
+    cwd: str
+    /// Directories outside the repository that the command's own arguments name.
+    extra: Vec<str> = []
+    overrides: Vec<str>
+    host_overrides: Vec<str>
+    /// The process handing Git's ssh to the host, once a host command started it, and its socket.
+    broker: i32 = 0
+    broker_socket: str = ""
+}
+
+/// A program to start, with its arguments and everything it runs in.
+pub struct Program { argv: Vec<std.bytes.Bytes>, environment: Environment, cwd: str }
+
+fn open_session(line: CommandLine, move environment: Environment) -> Session
+    needs { Posix, std.sys.Fs, std.sys.Process } fails { Stop }
+{
+    if environment.get("ORCA_HOST_GIT_PATH") is .Some(own) { environment.leave_path(own) }
+    let wanted = environment.get("ORCA_HOST_GIT_REAL") ?? GIT
+    let .Some(git) = find_program(wanted, environment.get("PATH") ?? "") else {
+        fail Stop { code: 127, message: "spawn git ENOENT" }
+    }
+    let .Some(home) = environment.get("HOME") else { fail refusal("HOME isn't set") }
+    for directory in line.directories { change_directory(directory)? }
+    let .Some(cwd) = physical(".") else { fail refusal("no such directory: the working directory is gone") }
+    for (name, value) in [("GIT_PAGER", "cat"), ("GIT_EDITOR", ":"), ("GIT_SEQUENCE_EDITOR", ":"), ("PWD", cwd.clone())] {
+        environment.set(name, value)
+    }
+    let trusted = trusted_config(git, environment)?
+    let overrides = trusted.overrides()
+    let host_overrides = overrides.clone()
+    host_overrides.append_move(trusted.host_overrides())
+    let real_home = physical(home) ?? home
+    Session {
+        git, bwrap: environment.get("ORCA_HOST_GIT_BWRAP") ?? BWRAP, protected: [real_home.clone(), "$real_home/$BOT_HOME"], home,
+        environment: move environment, trusted: move trusted, globals: line.globals.clone(), cwd, overrides: move overrides,
+        host_overrides: move host_overrides,
+    }
+}
+
+/// gh and glab find this wrapper as git on PATH, ahead of the real one.
+priv fn Environment.leave_path(mut environment: Environment, own: str) {
+    let kept: Vec<str> = []
+    for directory in (environment.get("PATH") ?? "").split(":") { if directory != own { kept.push(directory.clone()) } }
+    environment.set("PATH", std.text.join(kept, ":"))
+}
+
+priv fn find_program(name: str, path: str) -> Option<str> needs { std.sys.Fs } {
+    if name.contains("/") { return if runs(name) { .Some(name.clone()) } else { .None } }
+    for directory in path.split(":") {
+        let candidate = "${if directory.is_empty() { "." } else { directory }}/$name"
+        if runs(candidate) { return .Some(candidate) }
+    }
+    .None
+}
+
+priv fn runs(path: str) -> bool needs { std.sys.Fs } {
+    let resolved: Option<str> = try std.sys.Fs.resolve(path)
+    let .Some(found) = resolved else { return false }
+    (try std.sys.Fs.lstat(found)) is .Ok(file) && file.kind is .File && file.mode.to_u32() & 0o111 != 0
+}
+
+priv fn change_directory(path: str) needs { Posix } fails { Stop } {
+    try { provide { std.mem.Arena } { let _ = Posix.chdir(std.ffi.CStr.from_str(path)?)? } } catch {
+        std.os.Errno { code } => fail refusal("can't change to $path: ${std.os.Errno { code }.message()}"),
+        std.Malformed { .. } => fail refusal("can't change to $path"),
+    }
+}
+
+/// Runs in the root directory and without the caller's Git directory, so no repository's config is read.
+priv fn trusted_config(git: str, environment: Environment) -> Trusted needs { std.sys.Process } fails { Stop } {
+    let plain = environment.clone()
+    for name in ["GIT_DIR", "GIT_WORK_TREE", "GIT_COMMON_DIR", "GIT_CONFIG"] { plain.unset(name) }
+    let (code, listing) = Program { argv: words([git.clone(), "config", "--list", "--show-scope", "-z"]), environment: plain, cwd: "/" }.printed(.Inherit)?
+    if code != 0 { fail refusal("can't read the system and global Git config") }
+    read_trusted(listing)?
+}
+
+/// Runs the program to its end and answers its exit code and what it printed.
+fn Program.printed(program: Program, complaints: std.sys.Stream) -> (u8, Vec<u8>) needs { std.sys.Process } fails { Stop } {
+    let options = std.sys.SpawnOptions {
+        stdin: .Inherit, stdout: .Inherit, stderr: complaints.clone(), own_group: false, reset_sigpipe: false,
+    }
+    let command = program.command()?
+    let child = std.sys.spawn_stdout_raw(command, options) catch { problem => fail program.unstartable("$problem") }
+    let printed = std.bytes.Bytes.new()
+    let broken: Option<str> = .None
+    let more = true
+    while more {
+        more = try { child.read_some(mut printed)? > 0 } catch {
+            problem => {
+                broken = .Some("$problem")
+                false
+            },
+        }
+    }
+    let status = child.close() catch { problem => fail refusal("can't wait for ${text(program.argv[0])}: $problem") }
+    if broken is .Some(problem) { fail refusal("can't read from ${text(program.argv[0])}: $problem") }
+    (exit_code(status), printed.view_of().to_vec())
+}
+
+/// Runs the program to its end, with this one's input and output, and answers its exit code.
+fn Program.run(program: Program, output: std.sys.Stream) -> u8 needs { std.sys.Process } fails { Stop } {
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: output.clone(), stderr: .Inherit, own_group: false, reset_sigpipe: false }
+    let command = program.command()?
+    let status = std.sys.run_raw_inherit(command, options) catch { problem => fail program.unstartable("$problem") }
+    exit_code(status)
+}
+
+priv fn Program.command(program: Program) -> std.sys.RawCommand fails { Stop } {
+    let command = std.sys.RawCommand.new(program.argv.clone())
+    command.cwd = program.cwd.clone()
+    command.env = .Some(program.environment.map()?)
+    command
+}
+
+priv fn Program.unstartable(program: Program, problem: str) -> Stop { unstartable(program.argv[0], problem) }
+
+/// Answers why the program couldn't take this one's place.
+fn Program.replace(program: Program) -> Stop needs { Posix } {
+    if (try change_directory(program.cwd)) is .Err(stop) { return stop }
+    become_program(program.argv, program.environment)
+}
+
+priv fn exit_code(status: std.sys.Exit) -> u8 {
+    match status {
+        .Code(code) => code,
+        .Signal(number) => 128 + number,
+        .Unknown => 128,
+    }
+}

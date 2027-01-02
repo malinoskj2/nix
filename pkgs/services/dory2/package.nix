@@ -53,6 +53,18 @@ let
       uv
     ];
     text = ''
+      case ''${1:-} in
+        -h | --help)
+          echo 'Usage: dory2-bootstrap'
+          echo
+          echo 'Installs the pinned vLLM engine that serves Dory 2, once. Downloads several GB.'
+          exit
+          ;;
+      esac
+      if (($#)); then
+        echo "dory2-bootstrap: takes no arguments, got $1; see dory2-bootstrap --help" >&2
+        exit 2
+      fi
       ${environment}
       umask 077
       mkdir -p "$(dirname "$DORY2_RUNTIME")"
