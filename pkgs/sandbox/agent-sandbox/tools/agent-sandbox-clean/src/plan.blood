@@ -36,10 +36,10 @@ fn plan(places: sandbox.Places) -> Vec<std.bytes.Bytes>
         .Some(.Dir) => {
             prune(home, "", mut found)?
             let pnpm = "$home/.cache/pnpm"
-            if is_folder("$home/.cache")? && is_folder(pnpm)? { discard_dlx(pnpm, mut found)? }
+            if is_folder_below(home, ".cache/pnpm")? { discard_dlx(pnpm, mut found)? }
             for cache in CACHES {
                 let folder = "$home/${cache.path}"
-                if is_folder(folder)? { for path in stale(folder, cache.unit, found)? { found.push(path.clone()) } }
+                if is_folder_below(home, cache.path)? { for path in stale(folder, cache.unit, found)? { found.push(path.clone()) } }
             }
         },
         .Some(.Symlink) => fail kit.failed("refusing symlinked sandbox home $home"),
@@ -59,7 +59,7 @@ fn delete(places: sandbox.Places, paths: Vec<std.bytes.Bytes>)
     let home = places.home_folder()
     let failures: Vec<str> = []
     for folder in parents(home)? { sandbox.make_writable(folder) }
-    for cache in CACHES { if is_folder("$home/${cache.path}")? { sandbox.make_tree_writable("$home/${cache.path}") } }
+    for cache in CACHES { if is_folder_below(home, cache.path)? { sandbox.make_tree_writable("$home/${cache.path}") } }
     match sandbox.remove(paths) {
         .Gone => (),
         .RootOwned => std.sys.Stdio.eprintln("$TOOL: root-owned leftovers remain under ${places.data}"),
@@ -67,7 +67,7 @@ fn delete(places: sandbox.Places, paths: Vec<std.bytes.Bytes>)
     }
     for cache in CACHES {
         let folder = "$home/${cache.path}"
-        if is_folder(folder)? {
+        if is_folder_below(home, cache.path)? {
             if sandbox.problem(["find", folder.clone(), "-mindepth", "1", "-depth", "-type", "d", "-empty", "-delete"]) is .Some(why) {
                 failures.push(why.clone())
             }
@@ -154,3 +154,14 @@ fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } fails { k
 }
 
 fn is_folder(path: str) -> bool needs { std.sys.Fs } fails { kit.Failed } { kind_of(path)? is .Some(.Dir) }
+
+/// Whether `rel` is a real folder below `home` that no link leads to. A sandbox can put a link to
+/// one of the host's folders anywhere in its home.
+priv fn is_folder_below(home: str, rel: str) -> bool needs { std.sys.Fs } fails { kit.Failed } {
+    let folder = home.clone()
+    for part in rel.split("/") {
+        folder = "$folder/$part"
+        if !is_folder(folder)? { return false }
+    }
+    true
+}

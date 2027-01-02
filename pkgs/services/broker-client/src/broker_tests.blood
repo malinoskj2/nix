@@ -220,3 +220,16 @@ test "a private folder is new and its owner's alone" {
         assert std.sys.Fs.stat(first)?.mode % 0o1000 == 0o700
     }
 }
+
+test "a fence is longer than any run of tildes in its text" {
+    assert broker.fence("text with ~~~ fences\n\n", "owner") == "~~~~owner\ntext with ~~~ fences\n~~~~"
+    assert broker.fence("", "untrusted") == "~~~untrusted\n\n~~~"
+}
+
+test "a stranger's text stays on its line" {
+    assert broker.one_line("a\nb\u{202e}c\u{200b}d\u{2028}e\u{feff}f\u{e0041}é") == "a b c d e f é"
+}
+
+test "a stranger's lines keep only their line ends and tabs" {
+    assert broker.lines_of("a\r\nb\rc\u{2028}d\te\u{1b}[2Jf\u{7}\u{9b}g\u{202e}h\u{200b}é\n\n") == "a\nb\nc\nd\te[2Jfghé\n\n"
+}

@@ -41,6 +41,9 @@ import { publishStream, unpublishStream } from "./orca.ts";
 import { alive, descendants, processRef } from "./processes.ts";
 import { decodeFrames, encodeFrame, FrameError } from "./websocket.ts";
 
+const PASSWORD = randomBytes(8).toString("hex");
+const GAME_URL = `rtsp://u1:${PASSWORD}@127.0.0.1:40000/game`;
+
 function masked(opcode: number, payload: Buffer, fin = true): Buffer {
   const mask = randomBytes(4);
   const len = payload.length;
@@ -126,7 +129,7 @@ describe("websocket frames", () => {
 });
 
 describe("config", () => {
-  const media = { rtspPort: 40000, whepPort: 40001, candidateIp: "172.22.0.2", webrtcPort: 8555, user: "u1", pass: "p1" };
+  const media = { rtspPort: 40000, whepPort: 40001, candidateIp: "172.22.0.2", webrtcPort: 8555, user: "u1", pass: PASSWORD };
 
   test("the media server starts nothing, keeps its API off and its listeners private", () => {
     const config = JSON.parse(mediaServerConfig(media));
@@ -143,7 +146,7 @@ describe("config", () => {
     assert.deepEqual(config.authInternalUsers, [
       {
         user: "u1",
-        pass: "p1",
+        pass: PASSWORD,
         ips: ["127.0.0.1/32"],
         permissions: [
           { action: "publish", path: "game" },
@@ -168,7 +171,7 @@ describe("config", () => {
     outputHz: 60,
     audio: "sandbox-speaker.monitor" as string | false,
     cursor: true,
-    rtspUrl: "rtsp://u1:p1@127.0.0.1:40000/game",
+    rtspUrl: GAME_URL,
   };
 
   test("every encoder is low-delay with no B-frames, a keyframe each second and a one-frame VBV", () => {
@@ -267,15 +270,15 @@ describe("config", () => {
   test("the publisher copies the video, and audio goes to its own path from its own process", () => {
     const rtsp = (url: string) => ["-strict", "experimental", "-f", "rtsp", "-rtsp_transport", "tcp", "-pkt_size", "1200", url];
     const publish = publishArgs({ ...encodeInputs, encoder: "av1_nvenc" });
-    assert.deepEqual(publish.slice(publish.indexOf("-c")), ["-c", "copy", ...rtsp("rtsp://u1:p1@127.0.0.1:40000/game")]);
+    assert.deepEqual(publish.slice(publish.indexOf("-c")), ["-c", "copy", ...rtsp(GAME_URL)]);
     assert.ok(!publish.includes("pulse"));
     const audio = audioArgs({ ...encodeInputs, encoder: "av1_nvenc" })!;
     assert.deepEqual(audio.slice(audio.indexOf("pulse") - 1, audio.indexOf("pulse") + 7), ["-f", "pulse", "-fragment_size", "1920", "-name", "game-stream", "-i", "sandbox-speaker.monitor"]);
     assert.ok(audio.includes("libopus"));
-    assert.deepEqual(audio.slice(-9), rtsp("rtsp://u1:p1@127.0.0.1:40000/game-audio"));
+    assert.deepEqual(audio.slice(-9), rtsp(`${GAME_URL}-audio`));
     assert.equal(audioArgs({ ...encodeInputs, encoder: "av1_nvenc", audio: false }), null);
-    assert.ok(remuxArgs("rtsp://u1:p1@127.0.0.1:40000/game", true).includes("rtsp://u1:p1@127.0.0.1:40000/game-audio"));
-    assert.ok(!remuxArgs("rtsp://u1:p1@127.0.0.1:40000/game", false).includes("rtsp://u1:p1@127.0.0.1:40000/game-audio"));
+    assert.ok(remuxArgs(GAME_URL, true).includes(`${GAME_URL}-audio`));
+    assert.ok(!remuxArgs(GAME_URL, false).includes(`${GAME_URL}-audio`));
   });
 
   test("the encoder refuses anything but its own inputs", () => {
@@ -289,7 +292,7 @@ describe("config", () => {
       { ...good, fps: 1000 },
       { ...good, fps: 145 },
       { ...good, outputHz: "120; rm" },
-      { ...good, rtspUrl: "rtsp://u:p@10.0.0.1:1/game" },
+      { ...good, rtspUrl: GAME_URL.replace("127.0.0.1", "10.0.0.1") },
       { ...good, rtspUrl: "file:///etc/passwd" },
       { ...good, wfRecorder: "/tmp/cuda-job" },
       { ...good, ffmpeg: "/tmp/cuda-job" },
@@ -389,7 +392,7 @@ process.on("SIGTERM", () => process.exit(0));`,
     try {
       let ended: number | null = null;
       const run = encode(
-        { encoder: "libx264", output: "HEADLESS-1", fps: 60, outputHz: 60, audio: "sandbox-speaker.monitor", cursor: true, rtspUrl: "rtsp://u1:p1@127.0.0.1:40000/game" },
+        { encoder: "libx264", output: "HEADLESS-1", fps: 60, outputHz: 60, audio: "sandbox-speaker.monitor", cursor: true, rtspUrl: GAME_URL },
         { wfRecorder, ffmpeg, tcpNoDelay: "/nix/store/x-tcp-nodelay/lib/tcp-nodelay.so" },
         { firstMs: 20, maxMs: 80, healthyMs: 10_000 },
       ).then((code) => (ended = code));
@@ -491,10 +494,9 @@ describe("IVF to WebCodecs", () => {
   });
 
   test("AV1 is copied to IVF and flushed per packet; H.264 uses the MSE remux without sound", () => {
-    const url = "rtsp://u1:p1@127.0.0.1:40000/game";
-    const av1 = webcodecsArgs(url, "av1");
+    const av1 = webcodecsArgs(GAME_URL, "av1");
     assert.deepEqual(av1.slice(-9), ["-map", "0:v", "-c", "copy", "-flush_packets", "1", "-f", "ivf", "pipe:1"]);
-    assert.deepEqual(webcodecsArgs(url, "h264"), remuxArgs(url, false));
+    assert.deepEqual(webcodecsArgs(GAME_URL, "h264"), remuxArgs(GAME_URL, false));
   });
 });
 

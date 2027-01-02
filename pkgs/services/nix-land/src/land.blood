@@ -23,7 +23,7 @@ fn land(mut s: landing.Session, o: Options) -> str needs { landing.World } fails
     let guard = s.run(landing.Call { err: .Text, ..landing.call(["git-repo-guard", repo.clone()]) })?
     if !guard.ok() { fail preflight(std.text.join(landing.without_newlines(guard.out).lines(), "; ")) }
     if !s.run(silent(git(repo, ["rev-parse", "--git-dir"])))?.ok() { fail preflight("$repo is not a git repository") }
-    if !o.dry_run && o.switch && !s.run(silent(landing.call(["host-switch", "--supports-prepare"])))?.ok() {
+    if !o.dry_run && o.switch && !s.run(silent(host_switch(["--supports-prepare"])))?.ok() {
         fail preflight("the installed host-switch service is missing or older than this nix-land; use the nix-land in /run/current-system/sw/bin, or --no-switch")
     }
     let logs = "$repo/.tmp/nix-land"
@@ -72,6 +72,13 @@ fn git(dir: str, args: Vec<str>) -> landing.Call { landing.git(landing.SAFE_GIT,
 fn silent(call: landing.Call) -> landing.Call { landing.Call { out: .Drop, err: .Drop, ..call.clone() } }
 
 fn logged(call: landing.Call) -> landing.Call { landing.Call { out: .Log, err: .Log, ..call.clone() } }
+
+/// host-switch with `args`. It stops programs of its own, so it may take longer to end than they may.
+fn host_switch(args: Vec<str>) -> landing.Call {
+    let argv: Vec<str> = ["host-switch"]
+    argv.append_cloned(args)
+    landing.Call { grace_ns: 3 * landing.GRACE_NS, ..landing.call(argv) }
+}
 
 /// The commit a ref names, or `.None` when there is none.
 fn commit_at(mut s: landing.Session, dir: str, ref: str) -> Option<str> needs { landing.World } fails { landing.Stopped } {

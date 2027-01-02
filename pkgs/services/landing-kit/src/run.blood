@@ -3,7 +3,7 @@ namespace landing
 const POLL_NS: u64 = 100_000_000
 const NS_PER_MS: u64 = 1_000_000
 /// How long a stopped program may take to clean up, as Git does with its lock files.
-const GRACE_NS: u64 = 1_000_000_000
+pub const GRACE_NS: u64 = 1_000_000_000
 
 /// Where a program's output goes.
 @derive(Eq)
@@ -32,10 +32,10 @@ pub struct Call {
     pub err: Into = .Terminal
     /// When to stop it, on `std.sys.Clock.now`.
     pub deadline: Option<u64> = .None
-    /// Gives it a process group, so that stopping it at its deadline takes its children along.
-    pub own_group: bool = false
-    /// Gives it a session and no standard input, and kills whatever it leaves running. Its output
-    /// can only go to the log or a file.
+    /// How long it may take to end when it's stopped, before it's killed.
+    pub grace_ns: u64 = GRACE_NS
+    /// Gives it no standard input and kills whatever it leaves running. Its output can only go to
+    /// the log or a file.
     pub contained: bool = false
     /// Lets it finish when a signal arrives, for cleaning up after one.
     pub cleanup: bool = false
@@ -64,7 +64,9 @@ pub fn Ended.text(e: Ended) -> Option<str> { if e.ok() { .Some(without_newlines(
 pub fn call(argv: Vec<str>) -> Call { Call { name: argv[0].clone(), argv: argv.clone() } }
 
 /// Runs a program to its end. A program that can't start ends with 127, as in a shell. A signal
-/// stops both the program and the landing.
+/// stops the landing and the program with its children, which have a session of their own: that
+/// makes them one group to stop, and one that asks for a password fails instead of waiting for a
+/// terminal it can't read.
 pub fn Session.run(mut s: Session, call: Call) -> Ended needs { World } fails { Stopped } {
     let command = std.sys.argv_command(if call.out is .Errors { to_errors(call.argv) } else { call.argv.clone() })
     command.cwd = call.cwd.clone()
@@ -73,9 +75,9 @@ pub fn Session.run(mut s: Session, call: Call) -> Ended needs { World } fails { 
         stdin: if call.contained { .Null } else if call.input.is_empty() { .Inherit } else { .Pipe },
         stdout: s.stream(call.out, .Capture),
         stderr: s.stream(call.err, .MergeStdout),
-        own_group: call.own_group || call.contained,
+        own_group: true,
         reset_sigpipe: false,
-        detached: call.contained,
+        detached: true,
     }
     let child = std.sys.spawn_io(command, options) catch {
         e => {
@@ -89,6 +91,10 @@ pub fn Session.run(mut s: Session, call: Call) -> Ended needs { World } fails { 
     let ended = wait_for(mut child, s.watcher, call)
     match ended {
         .Exited(exit) => {
+            if !call.cleanup && s.signal() is .Some(got) {
+                child.abort()
+                fail s.interrupted(got, "after ${call.name}")
+            }
             let out = if call.contained {
                 child.abort()
                 ""
@@ -130,11 +136,12 @@ fn wait_for(mut child: std.sys.IoChild, watcher: std.sys.SignalWatcher, call: Ca
     .Expired
 }
 
-/// Ends a program that is still running: asks it, then kills it.
+/// Ends a program that is still running and its children: asks them, then kills what is left.
 fn stop(move child: std.sys.IoChild, call: Call) needs { World } {
     if !call.contained {
-        std.sys.Process.kill(child.pid().to_u64(), std.os.SIGTERM) ?? ()
-        let _ = child.wait_within(GRACE_NS) ?? .None
+        let group = child.pid().to_i32()
+        provide { std.sys.ProcSys } { let _ = std.sys.ProcSys.kill(-group, std.os.SIGTERM) }
+        let _ = child.wait_within(call.grace_ns) ?? .None
     }
     child.abort()
 }
@@ -168,9 +175,11 @@ pub fn Session.pause_ms(mut s: Session, ms: u64, why: str) needs { World } fails
 
 /// Stops the landing when a signal has arrived.
 pub fn Session.check_signal(s: Session, when: str) needs { World } fails { Stopped } {
-    let signal: Option<std.sys.Signal> = std.sys.Signals.try_recv(s.watcher) ?? .None
-    if signal is .Some(got) { fail s.interrupted(got, when) }
+    if s.signal() is .Some(got) { fail s.interrupted(got, when) }
 }
+
+/// The next signal that has arrived.
+fn Session.signal(s: Session) -> Option<std.sys.Signal> needs { World } { std.sys.Signals.try_recv(s.watcher) ?? .None }
 
 fn Session.interrupted(s: Session, signal: std.sys.Signal, when: str) -> Stopped {
     let name = match signal {

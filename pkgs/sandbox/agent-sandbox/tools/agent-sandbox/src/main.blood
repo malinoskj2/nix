@@ -34,8 +34,10 @@ pub fn main() -> u8
 }
 
 /// Splits the launcher's own options from the command line of the program it runs, which starts
-/// after an agent's option or at the first word that isn't an option.
+/// after an agent's option or at the first word that isn't an option. A lone `help` asks for the
+/// launcher's own help.
 fn split_arguments(args: [str]) -> (Vec<str>, Vec<str>) {
+    if args.len() == 1 && args[0] == "help" { return (args.to_vec(), []) }
     let own: Vec<str> = []
     let rest: Vec<str> = []
     let handed_over = false

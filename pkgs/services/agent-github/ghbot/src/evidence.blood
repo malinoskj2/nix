@@ -18,7 +18,7 @@ fn add_evidence(repo: str, number: u64, comment_file: Option<str>, files: [str],
     if words is .Some(text) {
         let asked = about("comment", repo)
         asked.push("number", target)
-        asked.push("body", broker.text("${without_last_lines(text)}\n\n$markdown"))
+        asked.push("body", broker.text("${broker.without_last_lines(text)}\n\n$markdown"))
         let posted = ask(asked.finish(), .Writes) catch {
             failure => fail kit.failed("${failure.message}. The files are stored, so only the comment is missing; their links are:\n$markdown"),
         }

@@ -1,0 +1,23 @@
+namespace kit
+
+/// Watches for those of `signals` that weren't ignored when this program started. `nohup` starts a
+/// program with SIGHUP ignored, and watching a signal would undo that.
+pub fn watch_signals(signals: [std.sys.Signal]) -> std.sys.SignalWatcher needs { std.sys.Fs, std.sys.Signals } fails { std.sys.IoError } {
+    let ignored = ignored_now()
+    let wanted: Vec<std.sys.Signal> = []
+    for signal in signals { if (ignored >> (signal.number() - 1).to_u64()) & 1 == 0 { wanted.push(signal) } }
+    std.sys.Signals.open(wanted)?
+}
+
+priv fn ignored_now() -> u64 needs { std.sys.Fs } {
+    let status = std.sys.Fs.read_text("/proc/self/status") catch { std.sys.IoError { .. } | std.Malformed { .. } => return 0 }
+    ignored_signals(status)
+}
+
+/// The ignored signals in the text of `/proc/PID/status`, with signal 1 in the lowest bit.
+priv fn ignored_signals(status: str) -> u64 {
+    for line in status.lines() {
+        if line.starts_with("SigIgn:") { return std.num.parse_u64_radix(line["SigIgn:".len()..line.len()].trim(), 16) ?? 0 }
+    }
+    0
+}

@@ -3,12 +3,12 @@ namespace deploy
 @derive(cli.Command)
 @cli.Command(
     about: "Deploy the secrets this host declares and its encrypted file holds, through sops-install-secrets.\n\nsops-install-secrets.service runs it as root at boot, at unlock and on `secret apply`. A declared secret missing from the file is withdrawn and its services stopped; the rest deploy.",
-    after_help: "Exit codes:\n  0 deployed, or --check found the key and the file; 1 failure, or everything withdrawn; 2 refused command line; otherwise sops-install-secrets's own code\n\nExample:\n  secrets-install --config /nix/store/...-secrets-install.json --check",
+    after_help: "Exit codes:\n  0 deployed, or --check found the key and the file; 1 failure, or --check withdrew everything; 2 refused command line; otherwise sops-install-secrets's own code\n\nExample:\n  secrets-install --config /nix/store/...-secrets-install.json --check",
 )
 pub struct Args {
     @cli.Command(value_name: "FILE", help: "JSON description of this host's secret store")
     config: str
-    @cli.Command(help: "Only check for the key and the file, and withdraw every secret when one is missing")
+    @cli.Command(help: "Withdraw every secret and stop its services if the key or the file is missing or empty. Otherwise change nothing")
     check: bool
 }
 
@@ -47,10 +47,11 @@ fn decoded<T: std.Json>(what: str, text: str) -> T fails { kit.Failed } {
 }
 
 /// A missing key or file withdraws every secret and skips deployment, instead of failing the switch.
+/// One that can't be looked at withdraws nothing, since it may well be there.
 fn check(config: Config, declared: Manifest) needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
-    let problem = if !has_content(config.file) {
+    let problem = if !has_content(config.file)? {
         "no encrypted file at ${config.file}"
-    } else if !has_content(config.key_file) {
+    } else if !has_content(config.key_file)? {
         "no decryption key at ${config.key_file}"
     } else {
         return
@@ -61,7 +62,11 @@ fn check(config: Config, declared: Manifest) needs { std.sys.Fs, std.sys.Process
     fail kit.failed("$problem; every secret is withdrawn and its consumers stopped")
 }
 
-priv fn has_content(path: str) -> bool needs { std.sys.Fs } {
-    let found = std.sys.Fs.stat(path) ?? return false
+/// Whether the file at `path`, or the one a link there leads to, is there and isn't empty.
+priv fn has_content(path: str) -> bool needs { std.sys.Fs } fails { kit.Failed } {
+    let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) catch {
+        std.sys.IoError { kind: .NotFound, .. } => return false,
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot look at $path, so nothing is withdrawn: ${kind.message()}"),
+    }
     found.len > 0
 }

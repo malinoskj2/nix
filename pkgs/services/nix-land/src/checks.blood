@@ -82,7 +82,7 @@ fn Checks.prepare_home(mut c: Checks, mut s: landing.Session) -> str needs { lan
     if !s.run(logged(import))?.ok() { fail check_failed("cannot import $merged for the home build") }
     let _ = c.memory.gate(mut s, "building home")?
     s.say("preparing home at $merged")
-    let prepared = c.capture(mut s, move landing.call(["host-switch", "--prepare", merged.clone(), derivation]))?
+    let prepared = c.capture(mut s, move host_switch(["--prepare", merged.clone(), derivation]))?
     s.append(c.out)
     s.append(c.err)
     if !prepared { fail check_failed("home preparation failed for $merged: ${landing.last_line(landing.read_text(c.err))}") }

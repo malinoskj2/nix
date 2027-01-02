@@ -16,12 +16,16 @@ run() {
   "$tool" "$@" >out 2>err </dev/null || status=$?
 }
 
-for flag in --help -h; do
+for flag in -h --help; do
   run "$flag"
   [[ $status == 0 && ! -s err ]] || fail "$flag must print help on stdout and exit 0"
   grep -q "^Usage: $name" out || fail "$flag must show usage under the installed name"
   grep -q '^Example' out || fail "$flag must show an example"
 done
+
+mv out help
+run help
+[[ $status == 0 && ! -s err && $(<out) == "$(<help)" ]] || fail 'help must print what --help prints'
 
 run --no-such-option
 [[ $status == 2 ]] || fail 'must refuse an unknown option with exit 2'

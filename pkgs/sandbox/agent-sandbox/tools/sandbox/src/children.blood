@@ -57,31 +57,11 @@ pub fn end(move child: std.sys.IoChild) needs { std.sys.Process } {
 }
 
 /// Watches for the signals that end a launch, except any that were ignored when this program
-/// started, as `nohup` leaves SIGHUP.
+/// started.
 pub fn watch_signals() -> std.sys.SignalWatcher needs { std.sys.Fs, std.sys.Signals } fails { kit.Failed } {
-    let ignored = ignored_signals()
-    let wanted: Vec<std.sys.Signal> = []
-    let numbers: Vec<(std.sys.Signal, u64)> = [(.Hup, 1), (.Int, 2), (.Term, 15)]
-    for (signal, number) in numbers {
-        if (ignored >> (number - 1)) & 1 == 0 { wanted.push(signal) }
-    }
-    std.sys.Signals.open(wanted) catch {
+    kit.watch_signals([.Hup, .Int, .Term]) catch {
         std.sys.IoError { kind, .. } => fail kit.failed("cannot watch for signals: ${kind.message()}"),
     }
-}
-
-priv fn ignored_signals() -> u64 needs { std.sys.Fs } {
-    let status = std.sys.Fs.read_text("/proc/self/status") catch {
-        std.sys.IoError { .. } => return 0,
-        std.Malformed => return 0,
-    }
-    for line in status.lines() {
-        if !line.starts_with("SigIgn:") { continue }
-        let at: u64 = 0
-        let digits = path(line["SigIgn:".len()..line.len()].trim())
-        return std.bytes.parse_u64(digits.view_of(), 16, mut at) ?? 0
-    }
-    0
 }
 
 /// The exit status a shell's trap gives for the signal.

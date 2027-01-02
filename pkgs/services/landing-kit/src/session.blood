@@ -21,9 +21,9 @@ pub linear struct Session {
 }
 
 /// Starts watching for the signals that stop a landing, which then no longer end the program
-/// by themselves.
+/// by themselves. One that was already ignored, as under `nohup`, stays ignored.
 pub fn Session.open(tool: str) -> Session needs { World } fails { Stopped } {
-    let watcher = std.sys.Signals.open([.Int, .Term, .Hup]) catch {
+    let watcher = kit.watch_signals([.Int, .Term, .Hup]) catch {
         e => fail stopped("preflight", "cannot watch for signals: ${e.kind.message()}"),
     }
     let env: Vec<str> = []

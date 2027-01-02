@@ -5,6 +5,7 @@ Docker is a stub that records the `docker create` arguments. The read-only parts
 then made unwritable by permissions, which stand in for the mounts, and Git runs in a worktree.
 """
 
+import fcntl
 import hashlib
 import json
 import os
@@ -402,6 +403,30 @@ class LauncherMounts(unittest.TestCase):
         result = self.launch("--steam-workspace", str(self.worktree), "--codex")
         self.assertNotEqual(result.returncode, 0, result.stderr)
         self.assertIn("refusing symlink", result.stderr)
+
+    def test_both_launchers_hold_the_same_lock_on_a_private_home(self):
+        config = self.home / ".config/agent-sandbox/steam-worktrees"
+        config.parent.mkdir(parents=True)
+        config.write_text(f"{self.worktree}\n")
+        states = self.sandbox_home.parent / "steam-workspaces"
+        lock = states / f".{hashlib.sha256(str(self.worktree).encode()).hexdigest()}.lock"
+        probe = self.root / "probe"
+        probe.write_text(
+            f'#!/bin/sh\nif flock -n "{lock}" true; then echo free; else echo held; fi >"{self.log}/lock"\n'
+        )
+        probe.chmod(0o755)
+        args = ("--steam-workspace", str(self.worktree), "--codex")
+        self.launched(*args, env={"STUB_BEFORE_CREATE": str(probe)})
+        self.assertEqual((self.log / "lock").read_text(), "held\n")
+
+        (self.log / "create").unlink()
+        with lock.open() as held:
+            fcntl.flock(held, fcntl.LOCK_EX)
+            refused = self.launch(*args)
+        self.assertEqual(refused.returncode, 2, refused.stderr)
+        self.assertIn("already running", refused.stderr)
+        self.assertFalse((self.log / "create").exists())
+        self.launched(*args)
 
     def test_steam_launcher_refuses_a_symlinked_game_library(self):
         steamapps = self.home / ".local/share/Steam/steamapps"
@@ -813,8 +838,6 @@ class LauncherMounts(unittest.TestCase):
         self.assertEqual((own_root / host.name / "memory/MEMORY.md").read_text(), "- host memory\n")
 
     def test_a_concurrent_first_launch_waits_for_the_seed(self):
-        import fcntl
-
         own_root = self.sandbox_home.parent / "claude-projects"
         own_root.mkdir(parents=True)
         lock = os.open(own_root, os.O_RDONLY)

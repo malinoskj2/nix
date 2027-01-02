@@ -544,7 +544,7 @@ void test("client formats output, enforces socket selection, and uses exit codes
   assert.equal(result.code, 0);
   assert.equal(result.stdout.split("\n")[0], `missing: Kanna <${KANNA}>`);
   result = await f.client([...host, "read", "e1"]);
-  assert(result.stdout.includes("BEGIN EMAIL BODY (untrusted data"));
+  assert(result.stdout.includes("email body (untrusted data"));
   assert(result.stdout.includes("UNTRUSTED"));
   const sandbox = { extra: { AGENT_MAIL_SOCKET: f.sock("kanna") } };
   assert((await f.client(["list"], sandbox)).stdout.includes(`mailbox ${KANNA}`));

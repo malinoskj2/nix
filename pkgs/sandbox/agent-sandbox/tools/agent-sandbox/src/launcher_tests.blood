@@ -13,6 +13,8 @@ test "an agent's option or the first plain word ends the launcher's own argument
     let (none, literal) = split_arguments(["--", "--codex"])
     assert none.is_empty()
     assert literal == ["--codex"]
+    assert split_arguments(["help"]) == (["help"], [])
+    assert split_arguments(["--", "help"]) == ([], ["help"])
 }
 
 test "a model is a provider and a name without spaces or control characters" {
@@ -113,6 +115,20 @@ test "a worktree's branch prefix is read from its own plain files" {
         std.sys.Fs.symlink("$home/w/one/.git", "$home/w/link/.git")?
         assert own_prefix(git, "$home/w/link", home) == .None
         std.sys.Fs.remove_tree(home)?
+    }
+}
+
+test "a file that a sandbox can write is read only when it is regular, real and of a sane size" {
+    provide { std.sys.SystemProcess, std.sys.SystemFs } {
+        let folder = kit.capture(["mktemp", "-d"], 10)?.trim()
+        std.sys.Fs.write_atomic("$folder/plain", "text\n")?
+        std.sys.Fs.symlink("$folder/plain", "$folder/link")?
+        let _ = kit.capture(["mkfifo", "$folder/pipe"], 10)?
+        let _ = kit.capture(["truncate", "-s", "${WRITABLE_BYTES + 1}", "$folder/huge"], 10)?
+        assert read_writable("$folder/plain")? == "text\n"
+        for name in ["link", "pipe", "huge", "absent"] { assert (try read_writable("$folder/$name")) is .Err(_) }
+        assert same_file("$folder/plain", "$folder/link") && !same_file("$folder/plain", "$folder/huge")
+        std.sys.Fs.remove_tree(folder)?
     }
 }
 

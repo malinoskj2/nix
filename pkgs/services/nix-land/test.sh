@@ -160,6 +160,10 @@ case \$1 in
     ;;
   --activate-prepared)
     echo "\$@" >"$root/switched"
+    if test -f "$root/signal-at-switch"; then
+      kill -s "\$(cat "$root/signal-at-switch")" \$PPID
+      test ! -f "$root/hang-at-switch" || sleep 60
+    fi
     echo "host-switch: switched to \$2"
     ;;
   *) exit 99 ;;
@@ -169,7 +173,7 @@ chmod +x stubs/*
 export PATH=$root/stubs:$PATH
 
 setup() {
-  rm -rf origin.git nix switched refreshed nix-calls check-runs batch-runs checks oom-bump structure-error cgroup prepared fail-prepare bad-drv
+  rm -rf origin.git nix switched refreshed nix-calls check-runs batch-runs checks oom-bump structure-error cgroup prepared fail-prepare bad-drv signal-at-switch hang-at-switch
   mkdir checks oom-bump
   touch supports-prepare
   default_structure
@@ -272,6 +276,25 @@ out=$(land --no-switch work --expect "$(work_sha)")
 setup
 out=$(land --no-refresh work --expect "$(work_sha)")
 [[ $out == LANDED* && -e switched && ! -e refreshed ]]
+
+# A hangup doesn't stop a landing that was started to survive one.
+setup
+echo HUP >signal-at-switch
+out=$(
+  trap '' HUP
+  land work --expect "$(work_sha)"
+)
+[[ $out == LANDED* && -e switched ]]
+
+# The Bash version has nothing to say when it's interrupted.
+if [[ $script == *-under-test ]]; then
+  setup
+  echo TERM >signal-at-switch
+  touch hang-at-switch
+  out=$(land work --expect "$(work_sha)") && exit 1
+  merged=$(git -C nix rev-parse main)
+  [[ $out == "FAILED interrupted pushed $merged, and the host-switch service may already have the request and still switch to it; stopped by SIGTERM during host-switch" ]]
+fi
 
 setup
 git -C nix commit --quiet --allow-empty -m unpushed

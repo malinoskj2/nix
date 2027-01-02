@@ -135,6 +135,7 @@ shellcheck and shfmt for shell, ruff for Python, StyLua for Lua and Luau).
 Workers skip the full suite and `nix flake check` for landing. Optionally run only
 an individual test that directly covers the change, for example
 `nix build '.#packages.x86_64-linux.nix-land.tests.landing'`.
+Never write a made-up password or token into a test, in a URL either: generate it when the test runs.
 Prefer evaluating or building the affected host before applying it. Only
 Tohru switches hosts (`users/jesse/claude/rules/host-switch.md`). `home` is switched by `nix-land` or
 `host-switch`, and the other hosts are applied with `nh os switch`, `media` only from another host,

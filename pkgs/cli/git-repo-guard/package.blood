@@ -2,6 +2,7 @@ Package {
     name: "git-repo-guard"
     entry: "guard.main"
     caps: [.Env, .Fs, .Process, .Stdio]
+    test_caps: [.Random]
     ffi: Ffi {}
     deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
 }

@@ -56,6 +56,12 @@ function fixture(t, mode, options = [], accounting = { initial: { 'worker-list':
     mkdirSync(join(work, 'dist'))
     writeFileSync(join(work, 'dist', 'app.js'), 'built\n')
   }
+  if (mode === 'ignored-ruff' || mode === 'ignored-untagged-ruff') {
+    mkdirSync(join(work, 'src/.ruff_cache/0.17.4'), { recursive: true })
+    const files = { '.gitignore': '# Automatically created by ruff.\n*\n', '0.17.4/4696418181969898808': 'ruff' }
+    if (mode === 'ignored-ruff') files['CACHEDIR.TAG'] = 'Signature: 8a477f597d28d172789f06886806bc55'
+    for (const [file, data] of Object.entries(files)) writeFileSync(join(work, 'src/.ruff_cache', file), data)
+  }
   if (mode === 'ignored-build') {
     writeFileSync(join(work, 'package.json'), '{}\n')
     mkdirSync(join(work, 'node_modules', 'dep'), { recursive: true })
@@ -528,6 +534,17 @@ test('a clean worktree still requests removal with --force', (t) => {
   assert.equal(result.status, 0, result.stderr)
   assert(!existsSync(work))
   assert.match(readFileSync(removal, 'utf8'), /worktree remove --force -- .*\.closeout\..*\/checkout/u)
+})
+
+test("ruff's own cache never stops a closeout, and a folder that only has its name does", (t) => {
+  const { result, work, removal } = fixture(t, 'ignored-ruff')
+  assert.equal(result.status, 0, result.stderr)
+  assert(!existsSync(work) && existsSync(removal))
+
+  const untagged = fixture(t, 'ignored-untagged-ruff')
+  assert.equal(untagged.result.status, 1)
+  assert.match(untagged.result.stderr, /ignored outside \.tmp\/: .*\/work\/src\/\.ruff_cache\/\.gitignore$/mu)
+  assert(existsSync(untagged.work) && !existsSync(untagged.removal))
 })
 
 test('ignored files outside .tmp are listed by --dry-run and refused before anything is copied', (t) => {

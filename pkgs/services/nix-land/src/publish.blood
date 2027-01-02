@@ -14,7 +14,9 @@ fn switch_to(mut s: landing.Session, mut checks: Checks, o: Options) -> str need
         fail landing.stopped("switch", "main moved past $merged before the switch; nothing was switched")
     }
     s.say("host-switch")
-    let switch = s.run(landing.Call { err: .Text, ..landing.call(["host-switch", "--activate-prepared", merged.clone(), id]) })?
+    s.progress = "pushed $merged, and the host-switch service may already have the request and still switch to it; "
+    let switch = s.run(landing.Call { err: .Text, ..host_switch(["--activate-prepared", merged.clone(), id]) })?
+    s.progress = "pushed $merged, then "
     let said = landing.without_newlines(switch.out)
     s.note(said)
     if !switch.ok() { fail landing.stopped("switch", "host-switch failed for $merged: ${landing.last_line(said)}") }

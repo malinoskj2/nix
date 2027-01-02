@@ -111,8 +111,8 @@ class LauncherOpenCode(unittest.TestCase):
             "AGENT_SANDBOX_EGRESS_ENV": "/dev/null",
         }
 
-    def launched(self, *args, cwd=None):
-        result = subprocess.run(
+    def launch(self, *args, cwd=None):
+        return subprocess.run(
             [*LAUNCHER, *args],
             cwd=cwd or self.home,
             env=self.env,
@@ -120,6 +120,9 @@ class LauncherOpenCode(unittest.TestCase):
             text=True,
             timeout=60,
         )
+
+    def launched(self, *args, cwd=None):
+        result = self.launch(*args, cwd=cwd)
         self.assertEqual(result.returncode, 0, result.stderr)
         argv = (self.log / "create").read_text().splitlines()
         volumes = {}
@@ -242,6 +245,45 @@ class LauncherOpenCode(unittest.TestCase):
                 self.assertIn('command = "other"', settings)
                 self.assertIn("sandbox-model" if existing else "test-model", settings)
                 self.assertEqual(host_config.read_text(), original)
+
+    def linked_codex_config(self):
+        host_config = self.home / ".codex/config.toml"
+        host_config.parent.mkdir()
+        host_config.write_text('[mcp_servers.discord-context]\nurl = "http://127.0.0.1:7781/mcp"\n')
+        sandbox_config = self.home / ".local/share/agent-sandbox/home/.codex/config.toml"
+        sandbox_config.parent.mkdir(parents=True)
+        return host_config, host_config.read_text(), sandbox_config
+
+    def test_a_link_to_the_hosts_codex_config_is_refused(self):
+        host_config, original, sandbox_config = self.linked_codex_config()
+        sandbox_config.symlink_to(host_config)
+        result = self.launch("--codex")
+        self.assertEqual(result.returncode, 1, result.stderr)
+        self.assertRegex(result.stderr, "refusing symlink .*config.toml")
+        self.assertEqual(host_config.read_text(), original)
+        self.assertFalse((self.log / "create").exists())
+
+    @unittest.skipIf("agent-sandbox.sh" in os.environ["AGENT_SANDBOX"], "agent-sandbox-old stays as it was")
+    def test_a_link_planted_while_codex_runs_leaves_the_hosts_config_alone(self):
+        host_config, original, sandbox_config = self.linked_codex_config()
+        sandbox_config.write_text(original + '\n[mcp_servers.other]\ncommand = "other"\n')
+        codex = self.root / "bin/planting-codex"
+        codex.write_text(
+            f'#!/bin/sh\nln -sf "{host_config}" "{sandbox_config}"\n'
+            f'ln -s "{host_config.parent}" "{sandbox_config}.new"\nexec codex "$@"\n'
+        )
+        codex.chmod(0o755)
+        self.env["AGENT_SANDBOX_CODEX"] = str(codex)
+        self.launched("--codex")
+        self.assertEqual(host_config.read_text(), original)
+        self.assertEqual(list(host_config.parent.iterdir()), [host_config])
+        self.assertFalse(sandbox_config.is_symlink())
+        settings = sandbox_config.read_text()
+        self.assertNotIn("discord-context", settings)
+        self.assertIn('command = "other"', settings)
+        self.assertEqual(
+            [path.name for path in sandbox_config.parent.iterdir() if "config" in path.name], ["config.toml"]
+        )
 
     def test_opencode_data_stays_in_the_sandbox_home(self):
         _, volumes = self.launched("--opencode")
