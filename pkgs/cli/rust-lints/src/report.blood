@@ -1,0 +1,78 @@
+namespace lints
+
+@derive(Copy, Eq, Show)
+pub enum Outcome { Clean, Findings, Failed }
+
+fn Outcome.code(outcome: Outcome) -> u8 { match outcome { .Clean => 0, .Findings => 1, .Failed => FAILED } }
+
+fn Outcome.name(outcome: Outcome) -> str { match outcome { .Clean => "clean", .Findings => "findings", .Failed => "failed" } }
+
+/// How a report shows each finding, or that it shows the merged flags instead.
+@derive(Copy, Eq)
+pub enum Detail { Lines, Rendered, Flags }
+
+@derive(std.Json)
+pub struct Report {
+    pub workspace_root: str
+    pub flags: std.OrderedMap<str, Vec<str>>
+    pub project_overrides: Vec<Override>
+    pub clippy_config_overrides: Vec<str>
+    pub notes: Vec<str>
+    pub findings: Vec<Finding>
+    pub errors: Vec<str>
+    pub passes: std.OrderedMap<str, i64>
+    /// The log and outcome of a run, which printing the flags alone has none of.
+    @std.Json(omit_empty)
+    pub log: Option<str>
+    @std.Json(omit_empty)
+    pub status: Option<str>
+}
+
+fn Report.outcome(report: Report) -> Outcome {
+    if !report.errors.is_empty() { .Failed } else if report.findings.is_empty() { .Clean } else { .Findings }
+}
+
+priv fn Finding.text(finding: Finding, verbose: bool) -> str {
+    if verbose && !finding.rendered.is_empty() { return finding.rendered.clone() }
+    let place = if finding.file is .Some(file) { "$file:${finding.line ?? 0}:${finding.column ?? 0}" } else { "<no location>" }
+    "$place: ${finding.level} [${finding.lint}] ${finding.message}\n"
+}
+
+fn Report.text(report: Report, detail: Detail) -> str {
+    let text: str = ""
+    for each in report.project_overrides {
+        let mixed = if each.mixed { ", differs between members" } else { "" }
+        text.push("project sets ${each.lint} = ${each.project} (ours: ${each.ours.clone() ?? "unset"}$mixed) in ${std.text.join(each.sources, ", ")}\n")
+    }
+    for key in report.clippy_config_overrides { text.push("project clippy.toml overrides `$key`\n") }
+    for note in report.notes { text.push("note: $note\n") }
+
+    let findings = report.findings.clone()
+    findings.sort_by_key { each => each.lint.clone() }
+    findings.sort_by_key { each => each.column }
+    findings.sort_by_key { each => each.line }
+    findings.sort_by_key { each => each.file.clone() }
+    let counts: std.OrderedMap<str, u64> = std.OrderedMap.new()
+    for finding in findings {
+        counts.insert(finding.lint.clone(), (counts.get_cloned(finding.lint) ?? 0) + 1)
+        text.push(finding.text(detail == .Rendered))
+    }
+    for error in report.errors { text.push(if error.ends_with("\n") { error.clone() } else { "$error\n" }) }
+    if !counts.is_empty() {
+        text.push("\nfindings by lint:\n")
+        let ranked = counts.entries()
+        ranked.sort_by_key { entry => entry.0.clone() }
+        ranked.sort_by_key { entry => 0 - entry.1.to_i64() }
+        for (lint, count) in ranked {
+            text.push("  ")
+            std.text.push_u64_pad_start(mut text, count, 5, std.text.Char(' '))
+            text.push(" $lint\n")
+        }
+    }
+    let outcome = report.outcome()
+    let summary = if outcome == .Findings { "${findings.len()} findings" } else { outcome.name() }
+    let log = if report.log is .Some(path) { " (cargo log: $path)" } else { "" }
+    text.push("\nrust-lints: $summary$log\n")
+    if detail == .Flags { for (member, flags) in report.flags.entries() { text.push("$member: ${std.text.join(flags, " ")}\n") } }
+    text
+}

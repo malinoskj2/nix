@@ -1,0 +1,213 @@
+namespace lints
+
+pub struct Setting { pub level: str, pub priority: i64 }
+
+pub struct Member { pub label: str, pub name: str, pub settings: std.OrderedMap<str, Setting> }
+
+/// A level the project sets that differs from ours or between its members.
+@derive(std.Json)
+pub struct Override { pub lint: str, pub ours: Option<str>, pub project: str, pub sources: Vec<str>, pub mixed: bool }
+
+const LISTS: [str; 3] = ["disallowed-methods", "disallowed-types", "disallowed-macros"]
+const CONFIG_NAMES: [str; 2] = ["clippy.toml", ".clippy.toml"]
+
+priv fn flag(level: str) -> str {
+    match level {
+        "allow" | "expect" => "-A",
+        "deny" => "-D",
+        "forbid" => "-F",
+        _ => "-W",
+    }
+}
+
+/// The levels in a `lints` table, by the name rustc gives each lint.
+priv fn read_settings(path: str, lints: Vec<toml.Entry>) -> std.OrderedMap<str, Setting> fails { kit.Failed } {
+    let settings: std.OrderedMap<str, Setting> = std.OrderedMap.new()
+    for tool in ["rust", "clippy", "rustdoc"] {
+        for entry in subtable(lints, tool) {
+            let lint = if tool == "rust" { entry.key.clone() } else { "$tool::${entry.key}" }
+            let level: toml.Value = .Str { v: "warn" }
+            let priority: toml.Value = .Int { v: 0 }
+            if entry.value is .Table { entries } {
+                level = field(entries, "level") ?? level
+                priority = field(entries, "priority") ?? priority
+            } else {
+                level = entry.value.clone()
+            }
+            let (.Str { v: name }, .Int { v: order }) = (level, priority) else {
+                fail stopped("$path: $lint needs a text level and a whole priority")
+            }
+            settings.insert(lint, Setting { level: name.clone(), priority: order })
+        }
+    }
+    settings
+}
+
+fn our_settings(data: str) -> std.OrderedMap<str, Setting> needs { std.sys.Fs } fails { kit.Failed } {
+    let path = "$data/lints.toml"
+    read_settings(path, subtable(subtable(load_toml(path)?, "workspace"), "lints"))?
+}
+
+/// A path below `root` relative to it, or nothing for one outside.
+fn inside(root: str, path: str) -> Option<str> {
+    let local = std.path.relative(root, path)
+    if local == ".." || local.starts_with("../") { return .None }
+    .Some(if local.is_empty() { "." } else { local })
+}
+
+fn workspace_members(metadata: Metadata) -> Vec<Member> needs { std.sys.Fs } fails { kit.Failed } {
+    let root = metadata.workspace_root
+    let manifest = std.path.join(root, "Cargo.toml")
+    let workspace = if is_file(manifest) { subtable(load_toml(manifest)?, "workspace") } else { [] }
+    let inherited = read_settings(manifest, subtable(workspace, "lints"))?
+    let members: Vec<Member> = []
+    for package in metadata.packages {
+        if !metadata.workspace_members.contains(package.id) { continue }
+        let path = package.manifest_path
+        let lints = subtable(load_toml(path)?, "lints")
+        let inherits = field(lints, "workspace") is .Some(.Bool { v: true })
+        members.push(Member {
+            label: inside(root, path) ?? path.clone(),
+            name: package.name.clone(),
+            settings: if inherits { inherited.clone() } else { read_settings(path, lints)? },
+        })
+    }
+    members
+}
+
+/// Our levels, as warnings so a run reports them all, then the project's own. Groups come first,
+/// so a single lint's level wins on both sides.
+fn member_flags(ours: std.OrderedMap<str, Setting>, project: std.OrderedMap<str, Setting>) -> Vec<str> {
+    let defaults: Vec<(str, Setting)> = []
+    for (lint, setting) in ours.entries() {
+        if project.contains(lint) { continue }
+        let level = if setting.level == "allow" { "allow" } else { "warn" }
+        defaults.push((lint.clone(), Setting { level, priority: setting.priority }))
+    }
+    let replay = project.entries()
+    replay.sort_by_key { entry => entry.0.clone() }
+    defaults.sort_by_key { entry => entry.1.priority }
+    replay.sort_by_key { entry => entry.1.priority }
+    defaults.append_cloned(replay)
+    let groups: Vec<str> = []
+    let single: Vec<str> = []
+    for (lint, setting) in defaults {
+        let words: Vec<str> = [flag(setting.level), lint.clone()]
+        if setting.priority < 0 { groups.append_cloned(words) } else { single.append_cloned(words) }
+    }
+    groups.append_cloned(single)
+    groups
+}
+
+fn overrides(ours: std.OrderedMap<str, Setting>, members: Vec<Member>) -> Vec<Override> {
+    let found: Vec<Override> = []
+    for member in members {
+        for (lint, setting) in member.settings.entries() {
+            let known = false
+            for i in 0..found.len() {
+                if found[i].lint == lint && found[i].project == setting.level {
+                    found[i].sources.push(member.label.clone())
+                    known = true
+                }
+            }
+            if known { continue }
+            let policy: Option<str> = if ours.get_cloned(lint) is .Some(our) { .Some(our.level.clone()) } else { .None }
+            found.push(Override {
+                lint: lint.clone(), ours: policy, project: setting.level.clone(), sources: [member.label.clone()], mixed: false,
+            })
+        }
+    }
+    found.sort_by_key { each => each.project.clone() }
+    found.sort_by_key { each => each.lint.clone() }
+    let reported: Vec<Override> = []
+    for i in 0..found.len() {
+        let each = found[i].clone()
+        let shared = (i > 0 && found[i - 1].lint == each.lint) || (i + 1 < found.len() && found[i + 1].lint == each.lint)
+        each.mixed = shared || each.sources.len() < members.len()
+        let differs = if each.ours is .Some(level) { level != each.project } else { each.project == "allow" || each.project == "expect" }
+        each.sources.sort()
+        if differs || each.mixed { reported.push(each) }
+    }
+    reported
+}
+
+pub struct Clippy { pub config: Vec<toml.Entry>, pub notes: Vec<str>, pub overrides: Vec<str> }
+
+/// The entry's path, which names what it disallows.
+priv fn disallowed_path(entry: toml.Value) -> Option<toml.Value> {
+    let path: Option<toml.Value> = if entry is .Table { entries } { field(entries, "path") } else { .Some(entry.clone()) }
+    if path is .Some(.Table { .. }) || path is .Some(.Array { .. }) { .None } else { path }
+}
+
+/// The entries of a disallowed list. Clippy itself checks what kind of scalar a path is.
+priv fn disallowed(path: str, key: str, value: toml.Value) -> Vec<toml.Value> fails { kit.Failed } {
+    let .Array { items } = value else { fail stopped("$path: $key must be an array") }
+    for i in 0..items.len() {
+        if disallowed_path(items[i]).is_none() { fail stopped("$path: $key[$i] must supply a scalar path") }
+    }
+    items.clone()
+}
+
+priv fn read_clippy(path: str) -> Vec<toml.Entry> needs { std.sys.Fs } fails { kit.Failed } {
+    let config = load_toml(path)?
+    for entry in config { if LISTS.to_vec().contains(entry.key) { disallowed(path, entry.key, entry.value)? } }
+    config
+}
+
+priv fn put(mut config: Vec<toml.Entry>, key: str, value: toml.Value) {
+    for i in 0..config.len() {
+        if config[i].key == key {
+            config[i].value = value.clone()
+            return
+        }
+    }
+    config.push(toml.Entry { key: key.clone(), value: value.clone() })
+}
+
+/// Our clippy.toml with the project's settings over it. The disallowed lists are joined, where the
+/// project's entry for a path replaces ours.
+fn merge_clippy(data: str, root: str, config_dir: str) -> Clippy needs { std.sys.Fs } fails { kit.Failed } {
+    let merged = Clippy { config: read_clippy("$data/clippy.toml")?, notes: [], overrides: [] }
+    let project: str = ""
+    for directory in [config_dir.clone(), root.clone()] {
+        for name in CONFIG_NAMES {
+            let path = std.path.join(directory, name)
+            if project.is_empty() && !directory.is_empty() && is_file(path) { project = path }
+        }
+    }
+    if project.is_empty() { return merged }
+    for entry in read_clippy(project)? {
+        let original = field(merged.config, entry.key)
+        if LISTS.to_vec().contains(entry.key) {
+            let theirs = disallowed(project, entry.key, entry.value)?
+            let joined: Vec<toml.Value> = []
+            if original is .Some(.Array { items }) {
+                for item in items { if !theirs.any({ other => same_path(item, other) }) { joined.push(item.clone()) } }
+            }
+            joined.append_cloned(theirs)
+            put(mut merged.config, entry.key, .Array { items: joined })
+        } else {
+            if original is .Some(ours) && !same(ours, entry.value) { merged.overrides.push(entry.key.clone()) }
+            put(mut merged.config, entry.key, entry.value)
+        }
+    }
+    merged.notes.push("merged project clippy config $project")
+    merged
+}
+
+priv fn same_path(first: toml.Value, second: toml.Value) -> bool {
+    disallowed_path(first) is .Some(a) && disallowed_path(second) is .Some(b) && same(a, b)
+}
+
+fn nested_configs(metadata: Metadata) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    for package in metadata.packages {
+        let directory = std.path.parent(package.manifest_path) ?? "/"
+        if directory == metadata.workspace_root || !metadata.workspace_members.contains(package.id) { continue }
+        for name in CONFIG_NAMES {
+            let path = std.path.join(directory, name)
+            if is_file(path) { found.push(path) }
+        }
+    }
+    found
+}

@@ -1,0 +1,109 @@
+namespace lints
+
+/// Longer entries of an array of tables are written under their own headers.
+const WIDEST_INLINE: u64 = 95
+
+/// A TOML file's top table.
+fn load_toml(path: str) -> Vec<toml.Entry> needs { std.sys.Fs } fails { kit.Failed } {
+    let bytes = std.sys.Fs.read(path) catch { e => fail stopped("cannot read $path: ${e.kind.message()}") }
+    let document = toml.parse_bytes_with(bytes, .V1_0) catch {
+        e => fail stopped("$path:${e.line}:${e.col}: ${e.msg}"),
+    }
+    entries_of(document)
+}
+
+fn entries_of(value: toml.Value) -> Vec<toml.Entry> { if value is .Table { entries } { entries.clone() } else { [] } }
+
+fn field(entries: Vec<toml.Entry>, key: str) -> Option<toml.Value> {
+    for entry in entries { if entry.key == key { return .Some(entry.value.clone()) } }
+    .None
+}
+
+fn subtable(entries: Vec<toml.Entry>, key: str) -> Vec<toml.Entry> {
+    if field(entries, key) is .Some(table) { entries_of(table) } else { [] }
+}
+
+/// Whether two values mean the same: the order of a table's keys doesn't count, and a float
+/// equals the integer it holds.
+fn same(first: toml.Value, second: toml.Value) -> bool {
+    match (first, second) {
+        (.Str { v: a }, .Str { v: b }) => a == b,
+        (.Int { v: a }, .Int { v: b }) => a == b,
+        (.Float { v: a }, .Float { v: b }) => a == b,
+        (.Int { v: a }, .Float { v: b }) | (.Float { v: b }, .Int { v: a }) => a.to_f64() == b,
+        (.Bool { v: a }, .Bool { v: b }) => a == b,
+        (.DateTime { raw: a, .. }, .DateTime { raw: b, .. }) => a == b,
+        (.Array { items: a }, .Array { items: b }) => {
+            if a.len() != b.len() { return false }
+            for i in 0..a.len() { if !same(a[i], b[i]) { return false } }
+            true
+        },
+        (.Table { entries: a }, .Table { entries: b }) => {
+            if a.len() != b.len() { return false }
+            for entry in a { if !(field(b, entry.key) is .Some(other) && same(entry.value, other)) { return false } }
+            true
+        },
+        _ => false,
+    }
+}
+
+priv fn key_text(name: str) -> str { if toml.is_valid_bare_key(name) { name.clone() } else { toml.format_toml_string(name) } }
+
+priv fn inline(value: toml.Value, depth: u64) -> str {
+    match value {
+        .Str { v } => toml.format_toml_string(v),
+        .Int { v } => "$v",
+        .Float { v } => toml.encode_json(value, false),
+        .Bool { v } => "$v",
+        .DateTime { raw, .. } => raw.clone(),
+        .Array { items } => {
+            if items.is_empty() { return "[]" }
+            let indent = "    ".repeat(depth)
+            let text: str = "[\n"
+            for item in items { text.push("$indent    ${inline(item, depth + 1)},\n") }
+            "$text$indent]"
+        },
+        .Table { entries } => {
+            if entries.is_empty() { return "{}" }
+            let fields: Vec<str> = []
+            for entry in entries { fields.push("${key_text(entry.key)} = ${inline(entry.value, 0)}") }
+            "{ ${std.text.join(fields, ", ")} }"
+        },
+    }
+}
+
+priv fn needs_headers(items: Vec<toml.Value>) -> bool {
+    let wide = false
+    for item in items {
+        if !(item is .Table { .. }) { return false }
+        let text = inline(item, 0)
+        if text.contains("\n") || std.text.char_count(text) > WIDEST_INLINE { wide = true }
+    }
+    wide
+}
+
+fn render(entries: Vec<toml.Entry>) -> str { render_section(entries, "", "") }
+
+priv fn render_section(entries: Vec<toml.Entry>, path: str, header: str) -> str {
+    let fields: str = ""
+    let sections: Vec<str> = []
+    for entry in entries {
+        let name = key_text(entry.key)
+        let inner = if path.is_empty() { name.clone() } else { "$path.$name" }
+        match entry.value {
+            .Table { entries: table } => sections.push(render_section(table, inner, "[$inner]\n")),
+            .Array { items } => if needs_headers(items) {
+                for item in items { sections.push(render_section(entries_of(item), inner, "[[$inner]]\n")) }
+            } else {
+                fields.push("$name = ${inline(entry.value, 0)}\n")
+            },
+            _ => fields.push("$name = ${inline(entry.value, 0)}\n"),
+        }
+    }
+    let parts: Vec<str> = []
+    // A table that only holds other tables needs no header of its own.
+    let own = if header.starts_with("[[") || !fields.is_empty() || sections.is_empty() { "$header$fields" } else { "" }
+    if !own.is_empty() { parts.push(own) }
+    for section in sections { if !section.is_empty() { parts.push(section.clone()) } }
+    std.text.join(parts, "\n")
+}

@@ -213,6 +213,7 @@
             rust-lints-library = self'.packages.rust-lints.lintLibrary;
             rust-lints-ui = self'.packages.rust-lints.tests.library;
             rust-lints-unit = self'.packages.rust-lints.tests.unit;
+            rust-lints-passes = self'.packages.rust-lints.tests.passes;
             rust-lints-fixture = self'.packages.rust-lints.tests.fixture;
             ts-lints = self'.packages.ts-lints;
             ts-lints-unit = self'.packages.ts-lints.tests.unit;

@@ -1,5 +1,5 @@
 {
-  buildNpmPackage,
+  blood-kit,
   cargo,
   clippy,
   fetchCrate,
@@ -9,12 +9,13 @@
   libgit2,
   makeRustPlatform,
   makeWrapper,
-  nodejs_24,
+  nodejs-slim,
   openssl,
   pkg-config,
   runCommand,
   rust-bin,
   stdenv,
+  stdenvNoCC,
   zlib,
 }:
 let
@@ -155,43 +156,49 @@ let
       runHook postInstall
     '';
   };
-in
-buildNpmPackage (finalAttrs: {
-  pname = "rust-lints";
-  version = "1";
-  src = lib.fileset.toSource {
-    root = ./.;
-    fileset = lib.fileset.unions [
-      ./clippy.toml
-      ./lints.toml
-      ./lints/src
-      ./package-lock.json
-      ./package.json
-      ./rust-lints-rustc-wrapper.sh
-      ./src
-      ./tsconfig.json
-    ];
+
+  runner = blood-kit.buildTool {
+    pname = "rust-lints";
+    directory = ./.;
+    description = "Run Jesse's Rust lint set on any Cargo project";
+    packages = [ "toml" ];
+    tests = tool: {
+      passes =
+        runCommand "rust-lints-pass-tests"
+          {
+            nativeBuildInputs = [ nodejs-slim ];
+            RUST_LINTS = lib.getExe tool;
+          }
+          ''
+            node --test ${./test.mjs}
+            touch "$out"
+          '';
+    };
   };
-  nodejs = nodejs_24;
-  npmDepsHash = "sha256-1774XB28c8Al/tZWg1LvMW6YUXUryA5r6VxH77xSSCg=";
-  nativeBuildInputs = [ makeWrapper ];
+in
+stdenvNoCC.mkDerivation (finalAttrs: {
+  name = "rust-lints";
+  nativeBuildInputs = [
+    clippy
+    jq
+    makeWrapper
+  ];
+  dontUnpack = true;
 
   installPhase = ''
     runHook preInstall
     share=$out/share/rust-lints
-    install -Dm644 -t $share lints.toml clippy.toml package.json
-    npm prune --omit=dev --no-save
-    cp -r src node_modules "$share/"
-    install -Dm755 rust-lints-rustc-wrapper.sh $share/rust-lints-rustc-wrapper
+    install -Dm644 ${./lints.toml} $share/lints.toml
+    install -Dm644 ${./clippy.toml} $share/clippy.toml
+    install -Dm755 ${./rust-lints-rustc-wrapper.sh} $share/rust-lints-rustc-wrapper
+    patchShebangs $share/rust-lints-rustc-wrapper
     mkdir -p $share/lib $share/dylint
     ln -s ${lintLibrary}/lib/* $share/lib/
-    cp -r lints/src $share/dylint/src
-    grep -hE '^    pub [A-Z_]+,$' lints/src/*.rs | sed 's/ *pub //; s/,//' | tr A-Z a-z | sort \
+    cp -r ${./lints/src} $share/dylint/src
+    grep -hE '^    pub [A-Z_]+,$' ${./lints/src}/*.rs | sed 's/ *pub //; s/,//' | tr A-Z a-z | sort \
       > $share/dylint-lints.txt
-    ${clippy}/bin/clippy-driver rustc -W help | node src/clippy-groups.ts \
-      > $share/clippy-groups.json
-    makeWrapper ${lib.getExe nodejs_24} $out/bin/rust-lints \
-      --add-flags $share/src/rust-lints.ts \
+    clippy-driver rustc -W help | jq -nRS -f ${./clippy-groups.jq} > $share/clippy-groups.json
+    makeWrapper ${lib.getExe runner} $out/bin/rust-lints \
       --set RUST_LINTS_DATA $share \
       --set RUST_LINTS_CARGO_DYLINT $out/bin/cargo-dylint
     makeWrapper ${cargo-dylint-unwrapped}/bin/cargo-dylint $out/bin/cargo-dylint \
@@ -202,16 +209,8 @@ buildNpmPackage (finalAttrs: {
     runHook postInstall
   '';
   passthru = {
-    tests.unit = finalAttrs.finalPackage.overrideAttrs {
-      doCheck = true;
-      checkPhase = ''
-        runHook preCheck
-        mkdir tests
-        cp ${./tests/rust-lints.test.ts} tests/rust-lints.test.ts
-        npm test
-        runHook postCheck
-      '';
-    };
+    tests.unit = runner.tests.unit;
+    tests.passes = runner.tests.passes;
     tests.library = lintLibrary.overrideAttrs (old: {
       src = ./lints;
       doCheck = true;

@@ -1,0 +1,123 @@
+namespace lints
+
+@derive(std.Json)
+pub struct Code { pub code: str }
+
+@derive(std.Json)
+pub struct Span { pub is_primary: bool, pub file_name: str, pub line_start: u64, pub column_start: u64 }
+
+@derive(std.Json)
+pub struct Message {
+    pub level: str
+    pub code: Option<Code> = .None
+    pub spans: Vec<Span> = []
+    pub message: str
+    pub rendered: Option<str> = .None
+}
+
+@derive(std.Json)
+priv struct CargoLine { reason: str, message: Option<Message> = .None }
+
+@derive(std.Json)
+pub struct Finding {
+    pub lint: str
+    pub tool: str
+    pub level: str
+    pub policy: Option<str>
+    pub message: str
+    pub file: Option<str>
+    pub line: Option<u64>
+    pub column: Option<u64>
+    pub rendered: str
+}
+
+pub struct Collected {
+    pub findings: Vec<Finding>
+    pub errors: Vec<str>
+    /// Whether a compiler error explains a pass that failed.
+    pub accounted: bool
+}
+
+/// What a finding is judged by.
+pub struct Policy {
+    pub root: str
+    pub ours: std.OrderedMap<str, Setting>
+    pub dylint: Vec<str>
+    pub groups: Vec<Group>
+}
+
+/// The compiler's warnings and errors in what a Cargo pass printed, which holds other lines too.
+fn compiler_messages(stdout: str) -> Vec<Message> {
+    let found: Vec<Message> = []
+    for line in stdout.lines() {
+        if !line.starts_with("{") { continue }
+        let .Ok(CargoLine { reason: "compiler-message", message: .Some(message) }) = try std.json.decode<CargoLine>(line) else { continue }
+        if message.level == "warning" || message.level == "error" { found.push(message.clone()) }
+    }
+    found
+}
+
+priv fn Policy.level(policy: Policy, lint: str) -> Option<str> {
+    if policy.ours.get_cloned(lint) is .Some(ours) { return .Some(ours.level) }
+    if policy.dylint.contains(lint) { return .Some("warn") }
+    for group in policy.groups {
+        if policy.ours.get_cloned(group.name) is .Some(ours) {
+            if group.lints.any({ member => "clippy::$member" == lint }) { return .Some(ours.level) }
+        }
+    }
+    .None
+}
+
+priv fn Policy.tool(policy: Policy, lint: str) -> str {
+    if lint.contains("::") { return lint.split("::")[0].clone() }
+    if policy.dylint.contains(lint) { "dylint" } else { "rust" }
+}
+
+/// Whether the code is one of rustc's own errors, such as E0425, and not a lint.
+priv fn is_compiler_error(message: Message, lint: str) -> bool {
+    let number = std.text.strip_prefix(lint, "E") ?? ""
+    if message.level != "error" || number.is_empty() { return false }
+    for byte in std.bytes.of_str(number) { if !std.text.is_ascii_digit(byte) { return false } }
+    true
+}
+
+/// Sorts the messages into findings and errors. The passes report some twice, so `seen` carries
+/// what an earlier one said. A dependency's warnings aren't the project's.
+fn collect(messages: Vec<Message>, policy: Policy, mut seen: std.Set<str>) -> Collected {
+    let collected = Collected { findings: [], errors: [], accounted: false }
+    for message in messages {
+        // The compiler's own count, such as "3 warnings emitted".
+        if message.message.ends_with("emitted") { continue }
+        let file: Option<str> = .None
+        let line: Option<u64> = .None
+        let column: Option<u64> = .None
+        let outside = false
+        for span in message.spans {
+            if !span.is_primary || line.is_some() { continue }
+            line = .Some(span.line_start)
+            column = .Some(span.column_start)
+            let path = std.path.normalize(std.path.join(policy.root, span.file_name))
+            let local = inside(policy.root, path)
+            outside = local.is_none()
+            file = .Some(local ?? path)
+        }
+        let is_error = message.level == "error"
+        if outside && !is_error { continue }
+        if is_error { collected.accounted = true }
+        let lint = if message.code is .Some(code) { code.code.clone() } else { "" }
+        let key = "$lint\0${file.clone() ?? ""}\0${line ?? 0}\0${column ?? 0}\0${message.message}"
+        if seen.contains(key) { continue }
+        seen.insert(key)
+
+        let rendered = message.rendered.clone() ?? ""
+        if outside || lint.is_empty() || is_compiler_error(message, lint) {
+            collected.errors.push(if rendered.is_empty() { message.message.clone() } else { rendered })
+            continue
+        }
+        collected.findings.push(Finding {
+            tool: policy.tool(lint), level: message.level.clone(), policy: policy.level(lint), message: message.message.clone(),
+            file, line, column, rendered, lint,
+        })
+    }
+    collected
+}
