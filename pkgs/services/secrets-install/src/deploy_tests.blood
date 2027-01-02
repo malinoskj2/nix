@@ -57,3 +57,22 @@ test "the generation in use keeps its app env variables" {
         withdraw_app_env(.Some("/run/secrets.d/2"))?
     }
 }
+
+test "a file counts when what it leads to holds something, and only an absent or empty one is missing" {
+    provide { std.sys.Host } {
+        let folder = std.r#test.TempDir.with_prefix("secrets-install")?
+        defer folder.close() ?? ()
+        let (full, empty) = (folder.join("full")?, folder.join("empty")?)
+        std.sys.write_text(full, "x")?
+        std.sys.write_text(empty, "")?
+        for (target, name) in [(full.clone(), "to-full"), (empty, "to-empty"), (folder.join("gone")?, "to-nothing"), (folder.join("loop")?, "loop")] {
+            std.sys.Fs.symlink(target, folder.join(name)?)?
+        }
+        assert has_content(full)? && has_content(folder.join("to-full")?)?
+        for name in ["empty", "to-empty", "gone", "to-nothing"] { assert !has_content(folder.join(name)?)? }
+        let unknown = config(.None)
+        unknown.file = folder.join("loop")?
+        let refused = try check(unknown, decoded<Manifest>("m", MANIFEST)?)
+        assert refused is .Err(problem) && problem.message.contains("so nothing is withdrawn")
+    }
+}

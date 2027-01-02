@@ -23,6 +23,8 @@ encrypt fewer.yaml >missing.yaml
 grep -v '^app-env' plain.yaml >noapps.yaml
 encrypt noapps.yaml >noapps.enc.yaml
 : >empty
+ln -s /run/key.txt linked
+ln -s /nowhere dangling
 echo 'root:x:0:0::/:/noshell' >passwd
 echo 'root:x:0:' >group
 
@@ -31,7 +33,7 @@ run() {
   local version=$1 step=$2 key=$3 file=$4 fail=$5 before=$6 out=$PWD/out/$1 passwd=${7:-passwd}
   mkdir -p "$out" lib/secrets
   rm -rf lib/secrets/*
-  [[ $file == none ]] || cp "$file" lib/secrets/secrets.yaml
+  [[ $file == none ]] || cp -P "$file" lib/secrets/secrets.yaml
   # shellcheck disable=SC2016
   bwrap --unshare-user --uid 0 --gid 0 --tmpfs / --ro-bind /nix/store /nix/store --dev /dev --proc /proc --dir /run --dir /tmp \
     --ro-bind "$passwd" /etc/passwd --ro-bind group /etc/group \
@@ -95,6 +97,10 @@ if grep -E '^\./.*(token|broker|app-env|hidden|nested)' out/blood/log; then
 fi
 compare 'check: no file' ready key.txt none 0 deployed
 compare 'check: empty file' ready key.txt empty 0 deployed
+compare 'check: the file is a link' ready key.txt linked 0 deployed
+expect 'exit 0'
+compare 'check: the file is a dangling link' ready key.txt dangling 0 deployed
+expect 'exit 1'
 compare 'check: nothing deployed yet' ready none none 0 fresh
 
 compare 'install: first deployment' install key.txt full.yaml 0 fresh
