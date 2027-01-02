@@ -385,6 +385,125 @@ test "only the host sets the number of jobs" {
     } }
 }
 
+/// Sends one request from the host, where `protect` is allowed.
+priv fn protect(mut s: Service, target: str, off: bool) -> str needs { Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    s.answer(std.json.encode(Ask { what: "protect", target: target.clone(), off }), .Host, "", s.listed_at ?? 0)
+}
+
+test "a protected worker's kept job goes last, and the events say so" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
+        let s = started(true)?
+        kernel(40 * GB, 0)?
+        assert protect(mut s, "tohru", false) == "{\"protected\":[{\"name\":\"tohru\",\"group\":\"$SANDBOXES/docker-bb.scope\",\"job\":0}]}"
+        assert [j.id for j in s.jobs if j.protected] == [700]
+        squeeze(mut s, 1, 60, 1)?
+        assert signals() == "400:15 401:15 200:15 201:15 202:15 700:15"
+        assert kinds() == "protected, closed, closed, closed, nothing-to-close"
+        let events = read_events(FOLDER, std.time.Timestamp { ns: 0 }, 9)
+        assert events[0].message == "protected, so it is closed after every other job: the oldest job of tohru started with 'keep'"
+        assert events[2].message.starts_with("closed sbox of river-boy/reef (8.2 GB): ") && events[2].message.ends_with("; python of tohru (19.5 GB, protected) goes last")
+        assert events[3].message.starts_with("closed python of tohru (19.5 GB, protected): ") && events[3].message.ends_with("; only protected jobs were left")
+        assert events[3].job is .Some(j) && j.protected
+    } }
+}
+
+test "a watch-only service would spare a protected job the same way" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
+        let s = started(false)?
+        kernel(40 * GB, 0)?
+        protect(mut s, "700", false)
+        for (from, id) in [(1u64, 400u64), (100, 200), (200, 700)] {
+            squeeze(mut s, from, 5, 1)?
+            assert read_events(FOLDER, std.time.Timestamp { ns: 0 }, 1)[0].job is .Some(j) && j.id == id
+            for p in s.governor.phantoms { for t in members(p) { std.sys.Fs.remove("/proc/${t.pid}/stat")? } }
+        }
+        assert signals() == ""
+    } }
+}
+
+test "no sandbox can protect a job or learn which folder is" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
+        let s = started(true)?
+        kernel(40 * GB, 0)?
+        for request in ["{\"what\":\"protect\",\"target\":\"river-boy/reef\"}", "{\"what\":\"protect\",\"target\":\"200\"}", "{\"what\":\"protect\"}"] {
+            assert s.answer(request, .Sandbox, "$SANDBOXES/docker-aa.scope", 0) == "{\"error\":\"only the host can protect a job; 'agent-memory status' shows which are\"}"
+        }
+        assert s.kept.protected.is_empty() && kinds() == ""
+        protect(mut s, "tohru", false)
+        assert s.answer("{\"what\":\"protect\",\"target\":\"tohru\",\"off\":true}", .Sandbox, "$SANDBOXES/docker-bb.scope", 0).contains("only the host")
+        let seen = s.answer("{\"what\":\"status\"}", .Sandbox, "aa", 2_000)
+        assert seen.contains("\"protected\":[{\"name\":\"tohru\",\"job\":0}]") && seen.contains("\"protected\":true") && !seen.contains("docker-")
+    } }
+}
+
+test "two at most are protected, until the host or their end frees a place" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
+        let s = started(true)?
+        kernel(40 * GB, 0)?
+        assert protect(mut s, "", false) == "{\"protected\":[]}"
+        for _again in 0..2u64 { protect(mut s, "tohru", false) }
+        protect(mut s, "200", false)
+        assert [m.job for m in s.kept.protected] == [0, 200]
+        assert read_events(FOLDER, std.time.Timestamp { ns: 0 }, 1)[0].job is .Some(j) && j.id == 200 && j.protected
+        assert protect(mut s, "400", false).contains("2 are protected already: the oldest job of tohru started with 'keep' and job 200 of river-boy/reef; ")
+        assert Service.new(settings(true), 0).kept.protected == s.kept.protected
+        for pid in [200u64, 201, 202] { std.sys.Fs.remove("/proc/$pid/stat")? }
+        s.list(10_000, 0)
+        assert [m.job for m in s.kept.protected] == [0]
+        protect(mut s, "400", false)
+        assert [j.id for j in s.jobs if j.protected] == [400, 700]
+        for pid in [500u64, 600, 700] { std.sys.Fs.remove("/proc/$pid/stat")? }
+        s.list(20_000, 0)
+        assert s.kept.protected.len() == 2
+        std.sys.Fs.remove_tree("$CGROUPS/$SANDBOXES/docker-bb.scope")?
+        s.list(30_000, 0)
+        assert [m.job for m in s.kept.protected] == [400]
+        protect(mut s, "river-boy/reef", true)
+        assert s.kept.protected.is_empty() && !s.jobs.any({ j => j.protected })
+        assert kinds() == "protected, protected, unprotected, protected, unprotected, unprotected"
+        assert read_events(FOLDER, std.time.Timestamp { ns: 0 }, 2)[0].message == "no longer protected, since the sandbox ended: the oldest job of tohru started with 'keep'"
+    } }
+}
+
+test "what can't be told apart or is never closed isn't protected" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
+        let s = started(true)?
+        kernel(40 * GB, 0)?
+        assert protect(mut s, "reef", false).contains("no sandbox is called 'reef'; running: river-boy/reef, tohru")
+        assert protect(mut s, "12", false).contains("no heavy job has the number 12")
+        assert protect(mut s, "600", false).contains("job 600 is never closed, an agent runs in it")
+        assert protect(mut s, "tohru", true).contains("'tohru' is not protected")
+        place("$SANDBOXES/docker-cc.scope", [.{ pid: 800, session: 800, started: 900, name: "docker-init", cwd: "/home/jesse/.orca/bots/tohru" }])?
+        assert protect(mut s, "tohru", false).contains("2 sandboxes are called 'tohru'; give the number of the job")
+        assert s.kept.protected.is_empty() && kinds() == ""
+    } }
+}
+
+test "in a protected sandbox only the oldest kept job counts, now or later" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null, kit.Scripted([]) } { provide { Killer([], [], 0) } {
+        let s = started(true)?
+        kernel(40 * GB, 0)?
+        protect(mut s, "river-boy/reef", false)
+        assert !s.jobs.any({ j => j.protected })
+        let kept = "AGENT_MEMORY_KEEP=1"
+        place("$SANDBOXES/docker-aa.scope", [
+            .{ pid: 100, session: 100, started: 500, name: "docker-init" },
+            .{ pid: 850, session: 850, started: 99_000, name: "python", megabytes: 9_000, environment: kept.clone() },
+            .{ pid: 860, session: 860, started: 98_000, name: "python", megabytes: 3_000, environment: kept },
+            .{ pid: 870, session: 870, started: 97_000, name: "cargo", megabytes: 9_000 },
+        ])?
+        s.list(10_000, 0)
+        assert [j.id for j in s.jobs if j.protected] == [860]
+        std.sys.Fs.remove("/proc/860/stat")?
+        s.list(20_000, 0)
+        assert [j.id for j in s.jobs if j.protected] == [850]
+        let .Some(status) = std.json.decode<Answer>(s.answer("{\"what\":\"status\"}", .Host, "", 20_000))?.status else { return }
+        let text = status.as_text()
+        assert text.contains("river-boy/reef: python (job 850; protected; costly to lose)")
+        assert text.contains("Protected, closed after every other job:\n  the oldest job of river-boy/reef started with 'keep'\n")
+    } }
+}
+
 test "a watch-only service asks for more room before a start" {
     provide { std.sys.MemFs, std.sys.Clock.Fixed, std.sys.Stdio.Null } { provide { Killer([], [], 0) } {
         std.sys.Fs.make_dir_all(FOLDER)?
@@ -455,6 +574,8 @@ test "a recording is replayed through the rules" {
         assert found.readings == 8
         assert listed([f.kind.clone() for f in found.findings]) == "would-close"
         assert found.findings[0].job is .Some(j) && j.id == 1
+        put("/recording", lines.replace("\"protected\":false,\"spared\":\"\",\"owner\":{\"name\":\"worker\"}},{", "\"protected\":true,\"spared\":\"\",\"group\":\"a\",\"owner\":{\"name\":\"worker\"}},{"))?
+        assert replay("/recording", 8)?.findings[0].job is .Some(j) && j.id == 2
         put("/recording", "{}\n")?
         assert (try replay("/recording", 8)) is .Err(e) && e.message == "line 1 of /recording is not a reading"
     }

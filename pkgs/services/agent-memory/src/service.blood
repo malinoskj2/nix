@@ -90,7 +90,7 @@ fn Service.look(mut s: Service, now: u64, pressed: bool)
 fn Service.plan_look(mut s: Service, now: u64) { s.look_at = s.governor.next_look().map { move wait => now + wait } }
 
 /// Lists the jobs again unless the last list is younger than `lasts`.
-fn Service.list(mut s: Service, now: u64, lasts: u64) needs { std.sys.Fs } {
+fn Service.list(mut s: Service, now: u64, lasts: u64) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
     if s.listed_at is .Some(at) && now - at < lasts { return }
     let Listing { jobs, sandboxes } = s.roster.list(s.settings.limits.heavy)
     s.stuck.retain { old => jobs.any { j => j.same(old) } }
@@ -100,6 +100,7 @@ fn Service.list(mut s: Service, now: u64, lasts: u64) needs { std.sys.Fs } {
     s.jobs = jobs
     s.sandboxes = sandboxes
     s.listed_at = .Some(now)
+    s.renew_marks()
 }
 
 priv fn Service.close_one(mut s: Service, short: Shortage, now: u64)
@@ -124,7 +125,7 @@ priv fn Service.close_one(mut s: Service, short: Shortage, now: u64)
     }
     s.kept.lowered = true
     s.governor.phantoms.push(job.clone())
-    let message = "would close ${job.title()}: ${short.words()}; ${s.governor.allowance()}"
+    let message = "would close ${job.title()}: ${short.words()}; ${s.governor.allowance()}${s.protection(job)}"
     s.record("would-close", message, .Some(short.clone()), .Some(job))
 }
 
@@ -155,7 +156,7 @@ priv fn Service.continue_closing(mut s: Service, now: u64)
         return
     }
     let how = if c.forced { " by force" } else { "" }
-    let message = "closed ${c.job.title()}$how: ${c.short.words()}; ${s.governor.allowance()}"
+    let message = "closed ${c.job.title()}$how: ${c.short.words()}; ${s.governor.allowance()}${s.protection(c.job)}"
     s.record("closed", message, .Some(c.short.clone()), .Some(c.job.clone()))
 }
 

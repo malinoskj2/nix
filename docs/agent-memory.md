@@ -25,8 +25,8 @@ services.agent-memory.close = true;
 
 ## Commands
 
-They work on the host and in every sandbox that started after the service first ran. Setting the
-number of jobs only works on the host.
+They work on the host and in every sandbox that started after the service first ran. `limit` and
+`protect` only work on the host.
 
 | Command | What it does |
 | --- | --- |
@@ -35,6 +35,7 @@ number of jobs only works on the host.
 | `agent-memory limit [JOBS]` | On the host, show or set how many heavy jobs may run. A number set by hand counts like one after memory ran out: it rises again while memory is free |
 | `agent-memory ready KIND` | Ask whether a job may start: exit 0 says start, 3 says wait. `--timeout` waits for a yes |
 | `agent-memory keep -- COMMAND` | Run a command that is costly to lose, so it is closed after the other jobs of its sandbox |
+| `agent-memory protect [WORKER or JOB]` | On the host, show what is protected, or have a worker's job closed after every other sandbox's. `--off` ends it |
 | `agent-memory replay FILE` | Run recorded memory readings through the same rules |
 
 All but `keep` print JSON with `--json`. When the service isn't running they say so and exit
@@ -61,6 +62,27 @@ A Nix build runs in the host's build daemon, outside the sandbox. It counts for 
 waits for it, and closing that command ends the build. Builds started outside the sandboxes, such
 as a landing, are listed but never closed.
 
+## Protecting a job
+
+Some work, such as a local TRELLIS run, should go after everyone else's. A sandbox can't ask for that
+itself, since it could pass anything off as such a run. On the host, name its worker as `status` does:
+
+```sh
+agent-memory protect river-boy/reef
+```
+
+It covers one job at a time: the oldest in that sandbox started with `keep`, now or later.
+`tools/run-game --trellis` in River Boy starts its job that way. The protection lasts until the
+sandbox ends or `agent-memory protect river-boy/reef --off`, so one command covers several runs in a
+row. For a job started without `keep`, give its number from `status` instead. That ends with the job.
+
+- At most two can be protected at once.
+- The protected job is closed only when no other sandbox has a job that may be closed.
+- `status` marks it, and the events show when a protection began and ended and which job went in its
+  place.
+- When two sandboxes have the same name, the command refuses it, because one may be posing as the
+  other. `agent-memory status --json` shows each job's `group`, which has the container's number.
+
 ## When it acts
 
 | State | Condition | What happens |
@@ -84,6 +106,9 @@ less than 8 GB and no spared session of 2 GB or more. Otherwise nothing is close
 memory in some other way, can't make the others pay for it. If memory then really runs out, Linux
 kills a process itself.
 
+A sandbox with a protected job is passed over without these limits: the smaller sandboxes' jobs go
+first, and then its own. Its other jobs aren't protected, and go when it holds the most.
+
 The service sends the normal stop signal, and after 3 seconds it stops what is left by force. It
 then waits 4 seconds for the memory to come back before it looks for another. When a job's processes
 are gone but its sandbox still holds more than half of the memory 2 seconds later, the job counts as
@@ -106,12 +131,12 @@ how often it woke. Its code stays locked in memory, so it can still act when the
 
 ## What a sandbox can see and do
 
-The service has two sockets. The host's tells everything and can set the number of jobs. The one
-for sandboxes is in a folder of its own, and the launcher mounts only that folder, read-only.
-Through it a sandbox can use `ready`, `status` and `events`. For each job it learns the kind, the
-size, the age, the worker's name and whether it is costly to lose. The command line, the folder and
-the Orca session and terminal stay on the host, in past events too. Control characters are taken
-out of every name and command that a sandbox chose.
+The service has two sockets. The host's tells everything, sets the number of jobs and protects a
+job. The one for sandboxes is in a folder of its own, and the launcher mounts only that folder,
+read-only. Through it a sandbox can use `ready`, `status` and `events`. For each job it learns the
+kind, the size, the age, the worker's name and whether it is costly to lose or protected. The command
+line, the folder and the Orca session and terminal stay on the host, in past events too. Control
+characters are taken out of every name and command that a sandbox chose.
 
 The service never waits for a caller. One that says nothing is dropped after 2 seconds, and with 64
 of them on a socket the oldest makes room.
@@ -129,8 +154,8 @@ To check the automation's name, run `agent-memory wake NAME`.
 ## Files and logs
 
 - `~/.local/state/agent-memory/events.jsonl` holds the events. At 2 MB it keeps the newest 1,000.
-- `~/.local/state/agent-memory/state.json` holds the number of jobs while it counts and the events
-  Orca hasn't heard of.
+- `~/.local/state/agent-memory/state.json` holds the number of jobs while it counts, what is
+  protected and the events Orca hasn't heard of.
 - `journalctl --user -u agent-memory` shows the same events as they happen.
 - `$XDG_RUNTIME_DIR/agent-memory/agent-memory.sock` is the host's socket, and
   `sandbox/agent-memory.sock` beside it is the one sandboxes see under `/run/agent-memory`.

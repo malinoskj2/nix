@@ -5,7 +5,7 @@ const EVENT_BYTES: u64 = 2_097_152
 const MOST_TRIES: u64 = 3
 
 /// Something that happened to the jobs. `kind` is `closed`, `would-close`, `not-closed`,
-/// `nothing-to-close`, `room` or `limit`.
+/// `nothing-to-close`, `room`, `limit`, `protected` or `unprotected`.
 @derive(std.Json)
 pub struct Event {
     pub id: u64 = 0
@@ -32,6 +32,7 @@ pub struct Kept {
     pub allowed: Option<u64> = .None
     pub lowered: bool = false
     pub untold: Vec<Untold> = []
+    pub protected: Vec<Mark> = []
 }
 
 fn read_kept(folder: str) -> Kept needs { std.sys.Fs } {
@@ -40,7 +41,7 @@ fn read_kept(folder: str) -> Kept needs { std.sys.Fs } {
 
 fn Kept.save(k: Kept, folder: str) needs { std.sys.Fs, std.sys.Stdio } {
     try { std.sys.Fs.write_atomic("$folder/state.json", std.json.encode(k))? } catch {
-        e => std.sys.Stdio.eprintln("$TOOL: cannot save the number of jobs: $e"),
+        e => std.sys.Stdio.eprintln("$TOOL: cannot save the number of jobs and what is protected: $e"),
     }
 }
 
