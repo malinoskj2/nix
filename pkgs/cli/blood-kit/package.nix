@@ -50,7 +50,8 @@ let
   };
 
   testPhase = ''
-    blood lint | tee lint.log
+    # Only this package: Blood's own packages are in the workspace too and have findings.
+    find src -name '*.blood' -exec blood lint {} + | tee lint.log
     grep -qF 'ok: 0 lint findings' lint.log
     blood test
   '';
