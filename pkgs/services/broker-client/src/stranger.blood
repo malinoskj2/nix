@@ -1,0 +1,52 @@
+namespace broker
+
+/// `text` between marker lines longer than any run of tildes in it, so it can't end its own fence.
+pub fn fence(text: str, label: str) -> str {
+    let longest: u64 = 2
+    let run: u64 = 0
+    for i in 0..text.len() {
+        run = if text.byte(i) == '~' { run + 1 } else { 0 }
+        longest = std.num.max(longest, run)
+    }
+    let marker = "~".repeat(longest + 1)
+    "$marker$label\n${without_last_lines(text)}\n$marker"
+}
+
+pub fn without_last_lines(text: str) -> str {
+    let end = text.len()
+    while end > 0 && text.byte(end - 1) == '\n' { end -= 1 }
+    text[0..end].clone()
+}
+
+/// `text` on one line, with a space for every character that could start another line or change the
+/// direction or visibility of the text around it.
+pub fn one_line(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    for c in text.chars() { if is_invisible(c) { out.push_byte(' ') } else { out.push_scalar(c) } }
+    out.into_str_lossy()
+}
+
+/// `text` with its lines and tabs, without any other character that a terminal would act on or
+/// that hides or reorders text.
+pub fn lines_of(text: str) -> str {
+    let out = std.bytes.Bytes.with_capacity(text.len())
+    let after_return = false
+    for c in text.chars() {
+        if c == '\r' || c == 0x2028 || c == 0x2029 {
+            out.push_byte('\n')
+        } else if c == '\n' {
+            if !after_return { out.push_byte('\n') }
+        } else if c == '\t' || !is_invisible(c) { out.push_scalar(c) }
+        after_return = c == '\r'
+    }
+    out.into_str_lossy()
+}
+
+/// Unicode's control and format characters, and its line and paragraph separators.
+priv fn is_invisible(c: u32) -> bool {
+    c < 0x20 || c >= 0x7f && c < 0xa0 || c == 0xad || c >= 0x600 && c <= 0x605 || c == 0x61c || c == 0x6dd
+        || c == 0x70f || c == 0x890 || c == 0x891 || c == 0x8e2 || c == 0x180e || c >= 0x200b && c <= 0x200f
+        || c >= 0x2028 && c <= 0x202e || c >= 0x2060 && c <= 0x2064 || c >= 0x2066 && c <= 0x206f || c == 0xfeff
+        || c >= 0xfff9 && c <= 0xfffb || c == 0x110bd || c == 0x110cd || c >= 0x13430 && c <= 0x1343f
+        || c >= 0x1bca0 && c <= 0x1bca3 || c >= 0x1d173 && c <= 0x1d17a || c == 0xe0001 || c >= 0xe0020 && c <= 0xe007f
+}

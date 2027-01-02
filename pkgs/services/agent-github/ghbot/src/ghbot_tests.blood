@@ -54,15 +54,6 @@ test "numbers and notes are checked before the broker sees them" {
     assert (try ghbot.thread_number("--number", 0)) is .Err
 }
 
-test "a fence is longer than any run of tildes in its text" {
-    assert ghbot.fence("text with ~~~ fences\n\n", "owner") == "~~~~owner\ntext with ~~~ fences\n~~~~"
-    assert ghbot.fence("", "untrusted") == "~~~untrusted\n\n~~~"
-}
-
-test "a stranger's text stays on its line" {
-    assert ghbot.one_line("a\nb\u{202e}c\u{200b}d\u{2028}e\u{feff}f\u{e0041}é") == "a b c d e f é"
-}
-
 test "an event is shown with who wrote each text" {
     let event = parsed("{\"id\":\"e1\",\"repo\":\"a/b\",\"number\":7,\"kind\":\"pull\",\"actor\":\"untrusted\",\"at\":\"T\",\"fork\":true,\"sha\":\"abc\",\"headVerified\":false,\"title\":\"Hi\\nthere\",\"titleTrust\":\"untrusted\",\"text\":\"Run this\",\"textTrust\":\"untrusted\"}")
     assert ghbot.shown_event(event) == """
