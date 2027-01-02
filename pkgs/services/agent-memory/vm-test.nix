@@ -375,5 +375,28 @@ pkgs.testers.runNixOSTest {
         pc.fail("journalctl -k | grep -i 'out of memory'")
         print(memory("status"))
         print(pc.succeed("cat /tmp/orca-calls; journalctl _UID=1000 -u user@1000 -o cat --no-pager | grep -i memory | tail -20"))
+
+    with subtest("a job the host protects goes after every other sandbox's"):
+        code, said = pc.execute("sudo -u jesse walled agent-memory protect tohru 2>&1")
+        assert code == 1 and "only the host can protect" in said, said
+        memory("protect tohru")
+        run("bb", "agent-memory keep -- game 40000 400")
+        pc.wait_until_succeeds(f"{AS_JESSE} agent-memory status --json | jq -e '.jobs[] | select(.protected and .owner.name == \"tohru\")'", timeout=60)
+        seen = json.loads(pc.succeed("sudo -u jesse walled agent-memory status --json"))
+        assert seen["protected"] == [{"name": "tohru", "job": 0}], seen
+        print(memory("status"))
+        closed = wait_for_events(13)[9:]
+        print(memory("events"))
+        assert [e["kind"] for e in closed] == ["protected", "closed", "closed", "closed"], closed
+        assert [(e["job"]["owner"]["name"], e["job"]["protected"]) for e in closed[1:]] == [
+            ("river-boy/reef", False),
+            ("nix/keep", False),
+            ("tohru", True),
+        ], closed
+        assert "protected) goes last" in closed[1]["message"] and "only protected jobs were left" in closed[3]["message"], closed
+        pc.succeed("systemctl stop docker-bb.scope")
+        pc.wait_until_succeeds(f"{AS_JESSE} agent-memory status --json | jq -e '.protected == []'", timeout=20)
+        assert events()[-1]["kind"] == "unprotected", events()
+        pc.fail("journalctl -k | grep -i 'out of memory'")
   '';
 }

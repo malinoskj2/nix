@@ -24,6 +24,7 @@ fn job(id: u64, size: u64) -> Job {
 }
 
 fn costly(move j: Job) -> Job { Job { costly: true, ..j } }
+fn protected(move j: Job) -> Job { Job { protected: true, ..j } }
 fn spared(move j: Job) -> Job { Job { spared: "an agent runs in it", ..j } }
 fn building(move j: Job, size: u64) -> Job { Job { builds: size * GB, ..j } }
 
@@ -80,6 +81,45 @@ test "no sandbox pays for what a bigger one hides" {
     }
     assert chosen([within(spared(job(1, 4)), "a"), small.clone()]) == 0
     assert choose([other.clone()], [Sandbox { group: "a", name: "aa", memory: 20 * GB }], PC, Limits {}) is .Blocked(s) && s.name == "aa"
+}
+
+test "a protected job goes after those of every other sandbox, and then it does go" {
+    let run = within(protected(costly(job(1, 30))), "a")
+    let others = [within(job(2, 3), "a"), within(costly(job(3, 9)), "b"), within(job(4, 3), "c")]
+    assert chosen([run.clone(), others[0].clone(), others[1].clone(), others[2].clone()]) == 2
+    assert chosen([run.clone(), others[1].clone(), others[2].clone()]) == 3
+    assert chosen([run.clone(), others[2].clone()]) == 4
+    assert chosen([run.clone()]) == 1
+    assert chosen([within(protected(job(1, 30)), "a"), within(protected(job(2, 9)), "b")]) == 1
+    assert chosen([within(protected(job(1, 30)), "a"), within(protected(job(2, 9)), "b"), within(job(3, 3), "c")]) == 3
+}
+
+test "a sandbox with a protected job blocks nobody, whatever else it holds" {
+    let run = within(protected(job(1, 20)), "a")
+    let agent = within(spared(job(2, 4)), "a")
+    assert chosen([run.clone(), agent.clone(), within(job(3, 3), "b")]) == 3
+    assert chosen([run.clone(), agent.clone()]) == 1
+    let sandboxes = [Sandbox { group: "a", name: "a", memory: 40 * GB }, Sandbox { group: "b", name: "b", memory: 3 * GB }]
+    assert closed(choose([run.clone(), within(job(3, 3), "b")], sandboxes, PC, Limits {})) == 3
+    assert closed(choose([run.clone()], sandboxes, PC, Limits {})) == 1
+}
+
+test "a protected job doesn't change who pays for what another sandbox hides" {
+    let run = within(protected(job(1, 20)), "a")
+    let small = within(job(3, 3), "b")
+    let hides = within(spared(job(2, 30)), "c")
+    assert choose([run.clone(), small.clone(), hides.clone()], sandboxes_of([run.clone(), small.clone(), hides]), PC, Limits {}) is .Blocked(s) && s.group == "c"
+    let hides_less = within(spared(job(2, 15)), "c")
+    assert chosen([run.clone(), small.clone(), hides_less.clone()]) == 3
+    assert chosen([run, hides_less]) == 1
+    assert chosen([within(protected(job(1, 3)), "a"), within(spared(job(2, 15)), "c")]) == 0
+}
+
+test "a protected job only goes where it would free memory" {
+    let build = within(protected(building(job(1, 30), 29)), "a")
+    assert chosen_at([build.clone()], BUILDS) == 1
+    assert chosen_at([build.clone()], SANDBOXES) == 0
+    assert chosen_at([build, within(building(job(2, 9), 8), "b")], BUILDS) == 2
 }
 
 test "only jobs that hold memory where it ran out are chosen" {

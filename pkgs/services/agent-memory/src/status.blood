@@ -11,6 +11,8 @@ fn Status.as_text(s: Status) -> str {
         out.push_str("  ${padded(gigabytes(j.memory), 10)}${padded(age(j.seconds), 7)}${j.owner.name}: ${j.kind}${s.notes(j)}\n")
         if !j.command.is_empty() { out.push_str("                   ${j.command}\n") }
     }
+    if !s.protected.is_empty() { out.push_str("\nProtected, closed after every other job:\n") }
+    for m in s.protected { out.push_str("  ${m.words()}\n") }
     let w = s.service.wakes
     out.push_str("\nThe service has run for ${age(s.service.seconds)} on ${s.service.processor_ms} ms of processor time and ${s.service.memory / MB} MB. Wakes: ${w.pressure} for memory, ${w.timer} to look again, ${w.asked} to answer.\n")
     out.finish()
@@ -24,12 +26,13 @@ fn JobLimit.as_text(l: JobLimit) -> str {
 const MB: u64 = 1_048_576
 
 priv fn Status.notes(s: Status, j: Job) -> str {
-    let notes: Vec<str> = []
+    let notes: Vec<str> = ["job ${j.id}"]
+    if j.protected { notes.push("protected") }
     if j.costly { notes.push("costly to lose") }
     if !j.spared.is_empty() { notes.push("never closed, ${j.spared}") }
     if j.id == s.being_closed { notes.push("being closed") }
     if s.would_be_closed.contains(j.id) { notes.push("would have been closed") }
-    if notes.is_empty() { "" } else { " (${std.text.join(notes, "; ")})" }
+    " (${std.text.join(notes, "; ")})"
 }
 
 priv fn padded(text: str, width: u64) -> str {

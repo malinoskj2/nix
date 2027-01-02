@@ -6,7 +6,7 @@ const WAIT: u8 = 3
 @derive(cli.Command)
 @cli.Command(
     about: "Watches the PC's memory and closes one agents' job when it really runs out. One service does the watching, and every other command asks it.\n\nA heavy job is a session of processes in a worker's sandbox, such as a game, a test run or a Nix build, that holds at least 2 GB. Agents, Orca and everything outside the agents' sandboxes are never closed.",
-    after_help: "Environment:\n  AGENT_MEMORY_SOCKET  The service's socket, when it isn't in $$XDG_RUNTIME_DIR/agent-memory\n\nExit codes:\n  0 success, 1 failure or the service isn't running, 2 refused command line, 3 'ready' says wait\n\nExamples:\n  agent-memory status\n  agent-memory events --since 2h --json\n  agent-memory limit 5\n  agent-memory ready cargo --timeout 600 && cargo build\n  agent-memory keep -- python train.py",
+    after_help: "Environment:\n  AGENT_MEMORY_SOCKET  The service's socket, when it isn't in $$XDG_RUNTIME_DIR/agent-memory\n\nExit codes:\n  0 success, 1 failure or the service isn't running, 2 refused command line, 3 'ready' says wait\n\nExamples:\n  agent-memory status\n  agent-memory events --since 2h --json\n  agent-memory limit 5\n  agent-memory ready cargo --timeout 600 && cargo build\n  agent-memory keep -- python train.py\n  agent-memory protect river-boy/reef",
 )
 pub enum Args {
     @cli.Command(help: "Show free memory, how many jobs may run and each heavy job")
@@ -43,6 +43,15 @@ pub enum Args {
     Keep {
         @cli.Command(positional: true, trailing_var_arg: true, allow_hyphen_values: true, value_name: "COMMAND", help: "The command and its arguments, after --")
         command: Vec<str>
+    }
+    @cli.Command(help: "Show what is protected, or on the host have a worker's job closed after every other sandbox's. At most 2 can be")
+    Protect {
+        @cli.Command(positional: true, value_name: "WORKER|JOB", help: "A worker by its name in 'status', which covers its oldest job started with 'keep' until its sandbox ends, or one job by its number until it ends")
+        target: Option<str>
+        @cli.Command(help: "End the protection")
+        off: bool
+        @cli.Command(help: "Print what is protected as JSON")
+        json: bool
     }
     @cli.Command(help: "Run the service. Without --close it only records what it would close")
     Watch {
@@ -94,6 +103,7 @@ fn run(args: Args)
             if json { kit.print_json(turn)? } else { kit.print("a heavy job may start\n")? }
         },
         .Keep { command } => keep(command)?,
+        .Protect { target, off, json } => show_protected(target, off, json)?,
         .Watch { close, jobs, automation, state } => watch(Settings {
             closing: close
             automation: automation.clone()
@@ -147,4 +157,14 @@ priv fn show_limit(jobs: Option<u64>, json: bool)
     let wanted = if jobs is .Some(count) { job_count("JOBS", count)? } else { 0 }
     let .Some(limit) = ask(Ask { what: "limit", jobs: wanted })?.limit else { fail missing() }
     if json { kit.print_json(limit)? } else { kit.print(limit.as_text())? }
+}
+
+priv fn show_protected(target: Option<str>, off: bool, json: bool)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let name = if target is .Some(given) { given.trim().clone() } else { "" }
+    if name.is_empty() && (off || target.is_some()) { fail kit.usage("give the WORKER or the number of the JOB") }
+    let .Some(marks) = ask(Ask { what: "protect", target: name, off })?.protected else { fail missing() }
+    if json { kit.print_json(marks)? } else { kit.print(marks_as_text(marks))? }
 }

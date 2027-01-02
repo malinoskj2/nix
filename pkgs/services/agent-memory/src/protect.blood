@@ -1,0 +1,121 @@
+namespace memory
+
+const MOST_PROTECTED: u64 = 2
+
+/// A worker's sandbox, or a single job in it, whose turn to be closed comes after everyone else's.
+/// Only the host can grant that, since a sandbox could pass any job off as an important one. In a
+/// sandbox it covers one job at a time, the oldest that was started with `keep`.
+@derive(Eq, std.Json)
+pub struct Mark {
+    pub name: str
+    @std.Json(omit_empty)
+    pub group: str = ""
+    /// The job's number, 0 for the sandbox's oldest kept one.
+    pub job: u64 = 0
+}
+
+fn Mark.words(m: Mark) -> str {
+    if m.job == 0 { "the oldest job of ${m.name} started with 'keep'" } else { "job ${m.job} of ${m.name}" }
+}
+
+/// Where in `jobs` the one is that the mark covers now.
+priv fn Mark.covered(m: Mark, jobs: [Job]) -> Option<u64> {
+    let best: Option<u64> = .None
+    for i in 0..jobs.len() {
+        if jobs[i].group != m.group || !jobs[i].spared.is_empty() { continue }
+        if m.job != 0 {
+            if jobs[i].id == m.job { return .Some(i) }
+            continue
+        }
+        if !jobs[i].costly || (best is .Some(b) && jobs[b].started <= jobs[i].started) { continue }
+        best = .Some(i)
+    }
+    best
+}
+
+fn protect_jobs(mut jobs: Vec<Job>, marks: [Mark]) {
+    for j in mut jobs { j.protected = false }
+    for m in marks { if m.covered(jobs) is .Some(i) { jobs[i].protected = true } }
+}
+
+/// Whether the sandbox or the job is gone. A process list that can't be read says nothing.
+priv fn Mark.is_over(m: Mark) -> bool needs { std.sys.Fs } {
+    let tasks = tasks_in(m.group)
+    if tasks.is_empty() { return !(std.sys.Fs.exists("$CGROUPS/${m.group}") ?? true) }
+    m.job != 0 && !tasks.any { t => t.session == m.job }
+}
+
+/// Drops the marks whose sandbox or job has ended, and puts the others on the listed jobs.
+fn Service.renew_marks(mut s: Service) needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let over: Vec<Mark> = []
+    for m in s.kept.protected { if m.is_over() { over.push(m.clone()) } }
+    for m in over {
+        s.kept.protected.retain { k => k != m }
+        s.record("unprotected", "no longer protected, since ${if m.job == 0 { "the sandbox" } else { "the job" }} ended: ${m.words()}", .None, .None)
+    }
+    protect_jobs(mut s.jobs, s.kept.protected)
+}
+
+/// Protects the worker or job called `what`, or with `off` no longer. Without a name it only answers.
+fn Service.protect(mut s: Service, what: str, off: bool, now: u64) -> Answer needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    s.list(now, 0)
+    if !what.is_empty() {
+        let changed = if off { s.unmark(what) } else { s.mark(what) }
+        if changed is .Some(why) { return Answer { error: .Some(why) } }
+        protect_jobs(mut s.jobs, s.kept.protected)
+    }
+    Answer { protected: .Some(s.kept.protected.clone()) }
+}
+
+/// Protects a worker or job, or answers why not.
+priv fn Service.mark(mut s: Service, what: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let mark = Mark { name: what.clone() }
+    let job: Option<Job> = .None
+    if number(what) is .Some(id) {
+        let .Some(j) = s.jobs.find({ j => j.id == id }) else { return .Some("no heavy job has the number $id; 'agent-memory status' shows them") }
+        if !j.spared.is_empty() { return .Some("job $id is never closed, ${j.spared}") }
+        mark = Mark { name: j.owner.name.clone(), group: j.group.clone(), job: id }
+        job = .Some(Job { protected: true, ..j.clone() })
+    } else {
+        let called = [b.clone() for b in s.sandboxes if b.name == what]
+        if called.is_empty() {
+            let running = std.text.join([b.name.clone() for b in s.sandboxes], ", ")
+            return .Some("no sandbox is called '$what'; running: ${if running.is_empty() { "none" } else { running }}")
+        }
+        // A sandbox has a say in its name, so one may be posing as the other.
+        if called.len() > 1 { return .Some("${called.len()} sandboxes are called '$what'; give the number of the job, which 'agent-memory status' shows") }
+        mark.group = called[0].group.clone()
+    }
+    if s.kept.protected.contains(mark) { return .None }
+    if s.kept.protected.len() >= MOST_PROTECTED {
+        let taken = std.text.join([m.words() for m in s.kept.protected], " and ")
+        return .Some("$MOST_PROTECTED are protected already: $taken; end one with 'agent-memory protect NAME --off'")
+    }
+    s.kept.protected.push(mark.clone())
+    s.record("protected", "protected, so it is closed after every other job: ${mark.words()}", .None, move job)
+    .None
+}
+
+priv fn Service.unmark(mut s: Service, what: str) -> Option<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Stdio } {
+    let gone = [m.clone() for m in s.kept.protected if m.name == what || m.job != 0 && number(what) == .Some(m.job)]
+    if gone.is_empty() { return .Some("'$what' is not protected; 'agent-memory protect' shows what is") }
+    for m in gone {
+        s.kept.protected.retain { k => k != m }
+        s.record("unprotected", "no longer protected, ended by hand: ${m.words()}", .None, .None)
+    }
+    .None
+}
+
+/// What an event about `job` has to say about the protected ones.
+fn Service.protection(s: Service, job: Job) -> str {
+    if job.protected { return "; only protected jobs were left" }
+    let others = [j.title() for j in s.jobs if j.protected && !j.same(job)]
+    if others.is_empty() { "" } else { "; ${std.text.join(others, " and ")} goes last" }
+}
+
+fn marks_as_text(marks: [Mark]) -> str {
+    if marks.is_empty() { return "nothing is protected\n" }
+    let out = std.text.Builder.new()
+    for m in marks { out.push_str("protected, closed after every other job: ${m.words()}\n") }
+    out.finish()
+}

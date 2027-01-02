@@ -11,6 +11,8 @@ pub struct Ask {
     pub kind: str = ""
     pub since: i64 = 0
     pub most: u64 = 50
+    pub target: str = ""
+    pub off: bool = false
 }
 
 @derive(std.Json)
@@ -25,6 +27,8 @@ pub struct Answer {
     pub limit: Option<JobLimit> = .None
     @std.Json(omit_empty)
     pub turn: Option<Turn> = .None
+    @std.Json(omit_empty)
+    pub protected: Option<Vec<Mark>> = .None
 }
 
 /// How many heavy jobs may run now, `.None` for any number, and the number from which on it stops
@@ -45,6 +49,7 @@ pub struct Status {
     pub running: u64
     pub places: Vec<Place>
     pub jobs: Vec<Job>
+    pub protected: Vec<Mark> = []
     /// Jobs by number that a watch-only service would have closed.
     pub would_be_closed: Vec<u64> = []
     /// The number of the job being closed, 0 for none.
@@ -56,8 +61,8 @@ pub struct Status {
 @derive(Copy, std.Json)
 pub struct Upkeep { pub seconds: u64, pub processor_ms: u64, pub memory: u64, pub wakes: Wakes }
 
-/// Answers one request line. A sandbox learns nothing private about a job and can't set the number.
-/// `from` names the sandbox that asks.
+/// Answers one request line. A sandbox learns nothing private about a job, and can neither set the
+/// number nor protect a job. `from` names the sandbox that asks.
 fn Service.answer(mut s: Service, line: str, side: Side, from: str, now: u64) -> str
     needs { Signals, std.sys.Clock, std.sys.Fs, std.sys.Stdio }
 {
@@ -69,6 +74,8 @@ fn Service.answer(mut s: Service, line: str, side: Side, from: str, now: u64) ->
         "events" => Answer { events: .Some(read_events(s.settings.folder, std.time.Timestamp { ns: ask.since }, std.num.min(ask.most, MOST_EVENTS))) },
         "limit" if side == .Sandbox => Answer { error: .Some("only the host can change how many jobs may run; 'agent-memory status' shows the number") },
         "limit" => Answer { limit: .Some(s.limit(ask.jobs, now)) },
+        "protect" if side == .Sandbox => Answer { error: .Some("only the host can protect a job; 'agent-memory status' shows which are") },
+        "protect" => s.protect(ask.target, ask.off, now),
         "ready" => Answer { turn: .Some(s.ready(from, ask.kind, now)) },
         other => Answer { error: .Some("the service does not know '$other'; it may be older than this command") },
     }
@@ -83,7 +90,11 @@ priv fn Answer.for_sandboxes(a: Answer) -> Answer {
 }
 
 priv fn Status.for_sandboxes(s: Status) -> Status {
-    Status { jobs: [job.for_sandboxes() for job in s.jobs], ..s.clone() }
+    Status {
+        jobs: [job.for_sandboxes() for job in s.jobs]
+        protected: [Mark { name: m.name.clone(), job: m.job } for m in s.protected]
+        ..s.clone()
+    }
 }
 
 priv fn Event.for_sandboxes(e: Event) -> Event {
@@ -104,6 +115,7 @@ priv fn Service.status(mut s: Service, now: u64) -> Status
         running: s.governor.running(s.jobs).len()
         places: if seen is .Some(r) { r.places.clone() } else { [] }
         jobs: s.jobs.clone()
+        protected: s.kept.protected.clone()
         would_be_closed: [p.id for p in s.governor.phantoms]
         being_closed: if s.closing is .Some(c) { c.job.id } else { 0 }
         service: Upkeep {
