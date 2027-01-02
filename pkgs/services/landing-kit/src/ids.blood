@@ -1,0 +1,37 @@
+namespace landing
+
+/// Whether `text` is a full SHA-1 commit ID.
+pub fn is_sha1(text: str) -> bool { text.len() == 40 && is_hex(text) }
+
+/// Whether `text` is a full commit ID of either object format.
+pub fn is_commit(text: str) -> bool { (text.len() == 40 || text.len() == 64) && is_hex(text) }
+
+pub fn is_uuid(text: str) -> bool {
+    let groups = text.split("-")
+    if groups.len() != 5 { return false }
+    let lengths: [u64; 5] = [8, 4, 4, 4, 12]
+    for i in 0..5 { if groups[i].len() != lengths[i] || !is_hex(groups[i]) { return false } }
+    true
+}
+
+/// Whether `path` names a derivation in `store` whose hash uses only `hash_letters`.
+pub fn is_derivation(path: str, store: str, hash_letters: str) -> bool {
+    let inner: Option<str> = try { std.text.strip_suffix(std.text.strip_prefix(path, "$store/")?, ".drv")? }
+    let .Some(name) = inner else { return false }
+    if name.len() < 34 || name.byte(32) != '-' { return false }
+    every_byte(name[0..32]) { b => hash_letters.contains(std.text.from_scalar(b.to_u32())) }
+        && every_byte(name[33..name.len()]) { b => std.text.is_ascii_alnum(b) || "+._?=-".contains(std.text.from_scalar(b.to_u32())) }
+}
+
+/// Whether `text` is a decimal number with no sign.
+pub fn is_number(text: str) -> bool { every_byte(text) { b => std.text.is_ascii_digit(b) } }
+
+pub fn is_hex(text: str) -> bool {
+    every_byte(text) { b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }
+}
+
+/// Whether `text` has a byte and `accepts` takes each one.
+pub fn every_byte(text: str, accepts: |u8| -> bool) -> bool {
+    for i in 0..text.len() { if !accepts(text.byte(i)) { return false } }
+    !text.is_empty()
+}

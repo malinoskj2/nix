@@ -254,6 +254,7 @@
             blood = self'.packages.blood.tests.program;
             blood-kit = self'.packages.blood-kit;
             broker-client = self'.packages.broker-client;
+            landing-kit = self'.packages.landing-kit;
             zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
             youtube-captions = self'.packages.youtube-captions.tests.unit;
             youtube-shorts = self'.packages.youtube-shorts.tests.unit;

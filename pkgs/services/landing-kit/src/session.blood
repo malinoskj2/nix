@@ -1,0 +1,139 @@
+namespace landing
+
+/// What a landing tool may do.
+pub layer World = {
+    std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Signals, std.sys.Stdio,
+}
+
+/// One run of a landing tool: the signals that stop it, its log and its private directories.
+pub linear struct Session {
+    pub tool: str
+    /// The file that programs' output goes to, or empty while there is none.
+    pub log: str = ""
+    /// What a landing that stops early has to add, such as `pushed SHA, then `.
+    pub progress: str = ""
+    /// Whether messages can quote what a sandbox wrote, so each is cut to short printable ASCII.
+    pub quotes_sandbox: bool = false
+    /// The environment programs get, as `NAME=value`.
+    pub env: Vec<str>
+    priv watcher: std.sys.SignalWatcher
+    priv scratch: Vec<str> = []
+}
+
+/// Starts watching for the signals that stop a landing, which then no longer end the program
+/// by themselves.
+pub fn Session.open(tool: str) -> Session needs { World } fails { Stopped } {
+    let watcher = std.sys.Signals.open([.Int, .Term, .Hup]) catch {
+        e => fail stopped("preflight", "cannot watch for signals: ${e.kind.message()}"),
+    }
+    let env: Vec<str> = []
+    for entry in std.sys.Env.vars() { env.push("${entry.0}=${entry.1}") }
+    Session { tool: tool.clone(), env, watcher: move watcher }
+}
+
+/// Sets or replaces a variable for the programs that run from here on.
+pub fn Session.set(mut s: Session, name: str, value: str) {
+    s.unset(name)
+    s.env.push("$name=$value")
+}
+
+pub fn Session.unset(mut s: Session, name: str) {
+    s.env = s.env.filter { entry => !entry.starts_with("$name=") }
+}
+
+/// Tells the person at the terminal what the landing is doing.
+pub fn Session.say(s: Session, text: str) needs { World } {
+    std.sys.Stdio.eprintln("${s.tool}: ${s.safe(text)}")
+}
+
+fn Session.safe(s: Session, text: str) -> str { if s.quotes_sandbox { printable(text) } else { text.clone() } }
+
+/// Adds a line to the log. A full disk shows up in the landing's own steps.
+pub fn Session.note(s: Session, text: str) needs { World } {
+    if s.log.is_empty() { return }
+    let file = std.sys.Fs.open(s.log, .Append) catch { std.sys.IoError { .. } => return }
+    std.sys.Fs.write_all(file, "$text\n") ?? ()
+    std.sys.Fs.close_quiet(move file)
+}
+
+/// Starts the log at `path`, which nothing else may have put a link at.
+pub fn Session.start_log(mut s: Session, path: str, mode: u32) needs { World } fails { std.os.Errno } {
+    let flags = std.os.O_WRONLY | std.os.O_CREAT | std.os.O_TRUNC | std.os.o_nofollow()
+    std.os.close_quiet(std.os.open(path, flags, mode)?)
+    s.log = path.clone()
+}
+
+/// Makes a directory only this user can enter, removed when the session ends.
+pub fn Session.private_dir(mut s: Session, name: str) -> str needs { World } fails { std.sys.IoError } {
+    let base = std.sys.Env.var_non_empty("TMPDIR") ?? "/tmp"
+    for attempt in 0..10 {
+        let suffix = random_suffix() catch { e => fail std.sys.io_of(e.code, base) }
+        let path = "$base/$name.$suffix"
+        match try std.sys.Fs.create_dir_mode(path, 448) {
+            .Ok(_) => {
+                s.scratch.push(path.clone())
+                return path
+            },
+            .Err(e) => if !(e.kind is .Exists) || attempt == 9 { fail e },
+        }
+    }
+    fail std.sys.io(.Exists, "$base/$name")
+}
+
+const SUFFIX_LETTERS: str = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789"
+
+/// Ten random letters and digits, for a name nothing else uses.
+pub fn random_suffix() -> str needs { World } fails { std.os.Errno } {
+    let out = ""
+    while out.len() < 10 {
+        for b in std.sys.Random.bytes(16)? {
+            let i = b.to_u64()
+            if i < SUFFIX_LETTERS.len() * 4 && out.len() < 10 { out.push_byte(SUFFIX_LETTERS.byte(i % SUFFIX_LETTERS.len()) & 127) }
+        }
+    }
+    out
+}
+
+/// Prints how the landing ended as the last line of standard output, removes the private
+/// directories and answers the exit code. `result` holds the last line of a landing that worked.
+pub fn Session.finish(move s: Session, result: Result<str, Stopped>) -> u8 needs { World } {
+    let code = match result {
+        .Ok(line) => {
+            print_line(line)
+            0
+        },
+        .Err(reason) => {
+            let message = s.safe(reason.reason)
+            std.sys.Stdio.eprintln("${s.tool}: ${reason.stage} failed: $message")
+            if !s.log.is_empty() { s.say("log: ${s.log}") }
+            print_line("FAILED ${reason.stage} $message")
+            reason.code
+        },
+    }
+    s.close()
+    code
+}
+
+/// Removes the private directories and lets signals end the program again.
+pub fn Session.close(move s: Session) needs { World } {
+    for path in s.scratch { remove_scratch(path, s.env) }
+    let Session { watcher, .. } = move s
+    std.sys.Signals.close(move watcher) ?? ()
+}
+
+fn print_line(line: str) needs { std.sys.Stdio } {
+    std.sys.Stdio.write_out_no_sigpipe("${one_line(line)}\n") ?? ()
+}
+
+/// Removes a private directory, also one whose folders a build or test left read-only.
+fn remove_scratch(path: str, env: Vec<str>) needs { World } {
+    if (try std.sys.Fs.remove_tree(path)) is .Ok(_) { return }
+    let chmod = std.sys.argv_command(["chmod", "-R", "u+w", "--", path.clone()])
+    chmod.env = .Some(env.clone())
+    chmod.stdout = .Null
+    chmod.stderr = .Null
+    let _ = std.sys.Process.run_status(chmod) ?? std.sys.Output { status: .Unknown, stdout: "", stderr: "" }
+    if (try std.sys.Fs.remove_tree(path)) is .Err(e) {
+        std.sys.Stdio.eprintln("cannot remove $path: ${e.kind.message()}")
+    }
+}
