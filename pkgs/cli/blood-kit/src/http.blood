@@ -15,8 +15,6 @@ pub struct Request {
     pub follow: bool = false
     /// The transfer stops, and the response says `truncated`, past this size.
     pub max_bytes: u64 = 32_000_000
-    /// Stop once the body holds this text, for a server that keeps a finished stream open.
-    pub until: str = ""
 }
 
 /// What a server answered, whatever its status.
@@ -75,26 +73,15 @@ priv fn exchange(request: Request) -> Response
         stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: true, reset_sigpipe: true,
     })?
     let body = std.bytes.Bytes.new()
-    let stopped = false
     try {
         child.write_all(curl_config(request))?
         child.close_stdin()
-        while child.read_stdout_some(mut body)? > 0 {
-            if request.until != "" && holds(body, request.until) { stopped = true; break }
-        }
+        while child.read_stdout_some(mut body)? > 0 {}
     } catch {
         e => { std.sys.IoChild.abort(move child); fail e },
     }
-    if stopped {
-        std.sys.IoChild.abort(move child)
-        return Response { status: 200, url: request.url.clone(), body: body.into_vec() }
-    }
     let output = std.sys.IoChild.close(move child)?
     read_report(output.stderr, move body)?
-}
-
-priv fn holds(body: std.bytes.Bytes, wanted: str) -> bool {
-    std.bytes.find(body.view_of(), 0, body.len(), wanted) < body.len()
 }
 
 priv fn curl_config(request: Request) -> str {
