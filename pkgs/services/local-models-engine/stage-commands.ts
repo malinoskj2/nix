@@ -10,27 +10,13 @@ import { addHolds } from './holds.ts'
 import { hostCaller, identifyPeer } from './peer.ts'
 import { limitsStateSchema, stageService } from './stage-service.ts'
 import type { LimitsState, StagePlan } from './stage-service.ts'
-import { hasCopy, requestSocket, sendRequest } from './staging.ts'
+import { hasCopy, requestSocket } from './staging.ts'
 import { atomicJson, readJson } from './storage.ts'
 import { cacheModel, rebalance, recordLoads, tierDirectories, tierReport, viewBytes, viewKeys } from './tier-cache.ts'
 import { human } from './transfer.ts'
 
 const log = (message: string): void => {
   process.stderr.write(`${message}\n`)
-}
-
-export async function stageCommand(aliases: readonly string[], env: NodeJS.ProcessEnv = process.env): Promise<number> {
-  if (aliases.length === 0) throw new Error('stage needs at least one ALIAS')
-  const socket = requestSocket(env)
-  const result = await sendRequest(socket, 'queued', aliases)
-  if ('problem' in result) {
-    log(`local-models: the host stage service didn't take the request: ${result.problem}`)
-    return 1
-  }
-  const { accepted, refused } = result.reply
-  if (accepted.length > 0) log(`local-models: the host will copy ${accepted.join(', ')} to the scratch SSD if it isn't there`)
-  for (const [alias, reason] of Object.entries(refused)) log(`local-models: not staging ${alias}: ${reason}`)
-  return accepted.length > 0 ? 0 : 1
 }
 
 async function loadCatalog(path: string): Promise<Catalog> {
@@ -83,10 +69,9 @@ export async function serveStage(options: {
   readonly idleDays: number | undefined
   readonly socketPath: string | undefined
   readonly env?: NodeJS.ProcessEnv
-}): Promise<number> {
+}): Promise<void> {
   const { root, catalogPath, idleDays } = options
   const env = options.env ?? process.env
-  if (env['LOCAL_MODELS_READ_ONLY'] === '1') throw new Error('stage-service requires a writable host')
   const stateDirectory = stageStateDirectory(env)
   await mkdir(stateDirectory, { recursive: true, mode: 0o700 })
   await chmod(stateDirectory, 0o700)
@@ -137,15 +122,13 @@ export async function serveStage(options: {
     server.close()
     await service.idle()
     log('local-models: stage service idle; exiting until the next request')
-    return 0
+    return
   }
   await new Promise<void>(resolve => { server.once('close', resolve) })
-  return 0
 }
 
-export async function rebalanceCommand(root: string, catalogPath: string, idleDays: number | undefined): Promise<number> {
+export async function rebalanceCommand(root: string, catalogPath: string, idleDays: number | undefined): Promise<void> {
   await rebalance(root, await loadCatalog(catalogPath), { idleDays, log })
-  return 0
 }
 
 const print = (line: string): void => {

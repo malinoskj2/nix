@@ -1,11 +1,11 @@
 {
-  callPackage,
   coreutils,
   findutils,
   gcc,
   git,
   glib,
   lib,
+  local-models,
   libglvnd,
   ninja,
   nodejs-slim_24,
@@ -105,10 +105,9 @@ let
       ${builtins.readFile ./serve.sh}
     '';
   };
-  localModels = callPackage ../local-models/package.nix { };
   load = writeShellApplication {
     name = "dory2-load";
-    runtimeInputs = [ localModels ];
+    runtimeInputs = [ local-models ];
     text = ''
       local-models preflight dory2-4b-nvfp4
       exec local-models run dory2-4b-nvfp4 -- ${lib.getExe serve}

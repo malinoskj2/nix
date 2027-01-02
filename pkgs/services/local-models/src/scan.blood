@@ -1,0 +1,287 @@
+namespace models
+
+/// A reference found in code.
+pub struct Finding { pub reference: Reference, pub place: Place }
+
+pub struct Scan { pub findings: Vec<Finding>, pub unresolved: Vec<Unresolved>, pub files: u64 }
+
+const SKIPPED: [str; 11] = [
+    ".git", "node_modules", "__pycache__", "site-packages", "dist-packages", ".venv", "venv", ".tox", ".mypy_cache",
+    ".pytest_cache", ".ruff_cache",
+]
+const LARGEST_FILE: u64 = 4_194_304
+/// The characters of an unresolved argument that are shown.
+const SHOWN_ARGUMENT: u64 = 100
+
+const CALLS: str = r"\b(from_pretrained|hf_hub_download|snapshot_download|load_state_dict_from_url|download_url_to_file)\s*\(|\b(torch\.hub\.load)\s*\(|\b(LearnedPerceptualImagePatchSimilarity)\s*\(|\b(lpips\.LPIPS)\s*\(|\b(?:torchvision\.)?models\.([a-z][a-z0-9_]*)\s*\(|(?<![\w.])(pipeline)\s*\("
+const WEIGHTS: str = r"\b([A-Za-z]\w*?)_Weights\.([A-Z][A-Z0-9_]*)\b"
+const ASSIGNMENTS: str = r#"^[ \t]*([A-Za-z_]\w*)[ \t]*(?::[^=\n]+)?=[ \t]*[rRuU]?(['"])([^'"\\\n]+)\2[ \t]*(?:#[^\r\n]*)?(?=[\r\n]|\z)"#
+const KEYWORDS: str = r#"[(,][ \t\n]*([A-Za-z_]\w*)[ \t]*(?::[^=,()\n]+)?=[ \t]*[rRuU]?(['"])([^'"\\\n]+)\2"#
+const MODELISH: str = r"(?i)repo|model|ckpt|checkpoint|pretrained|weights?|backbone|encoder|tokenizer"
+const HUB_FILE: str = r"^https?://(?:huggingface\.co|hf\.co)/(?!datasets/|spaces/)([^/]+/[^/]+)/resolve/([^/]+)/(.+)\z"
+
+/// The patterns that every file is searched for.
+pub struct Patterns {
+    calls: regex.PcreMatcher
+    weights: regex.PcreMatcher
+    assignments: regex.PcreMatcher
+    keywords: regex.PcreMatcher
+}
+
+fn Patterns.new() -> Patterns fails { regex.Refused } {
+    let lines = regex.PcreOptions { multi_line: true }
+    Patterns {
+        calls: regex.compile_pcre(CALLS)?
+        weights: regex.compile_pcre(WEIGHTS)?
+        assignments: regex.compile_pcre_with(ASSIGNMENTS, lines)?
+        keywords: regex.compile_pcre(KEYWORDS)?
+    }
+}
+
+/// One match: where it starts and ends, and what its groups hold.
+priv struct Match { from: u64, to: u64, groups: Groups }
+
+priv fn every_match(pattern: regex.PcreMatcher, text: str) -> Vec<Match> {
+    let all: Vec<Match> = []
+    let source = std.bytes.of_str(text)
+    let at: u64 = 0
+    while at <= text.len() {
+        let .Some(spans) = pattern.captures_at(source.view_of(), at) else { break }
+        let .Some(whole) = spans[0] else { break }
+        all.push(Match { from: whole.lo, to: whole.hi, groups: Groups.from_spans(text, spans) })
+        at = std.num.max(whole.hi, at + 1)
+    }
+    all
+}
+
+/// One Python file while it is searched.
+pub struct FileScan {
+    text: str
+    path: str
+    shown: str
+    roots: Vec<str>
+    starts: Vec<u64>
+    constants: std.OrderedMap<str, Vec<str>>
+    pub findings: Vec<Finding>
+    pub unresolved: Vec<Unresolved>
+}
+
+fn scan_text(patterns: Patterns, source: str, path: str, shown: str, roots: Vec<str>) -> FileScan needs { std.sys.Fs } {
+    let text = code_only(source)
+    let scan = FileScan {
+        starts: line_starts(text)
+        text
+        path: path.clone()
+        shown: shown.clone()
+        roots: roots.clone()
+        constants: std.OrderedMap.new()
+        findings: []
+        unresolved: []
+    }
+    let assigned = every_match(patterns.assignments, scan.text)
+    for found in assigned {
+        let name = found.groups.text(1)
+        let value = found.groups.text(3)
+        let values = scan.constants.get_cloned(name) ?? []
+        if !values.contains(value) { values.push(value) }
+        scan.constants.insert(name, values)
+    }
+    for found in every_match(patterns.calls, scan.text) {
+        let before = scan.text[scan.starts[line_of(scan.starts, found.from) - 1]..found.from]
+        if matches(r"^\s*def\s", before) { continue }
+        let name = ""
+        for i in 1..found.groups.all.len() { name = if name.is_empty() { found.groups.text(i) } else { name } }
+        if arguments(scan.text, found.to - 1) is .Some(args) { scan.read_call(Call { name, args, at: found.from }) }
+    }
+    for found in every_match(patterns.weights, scan.text) {
+        let arch = std.text.ascii_lower_str(found.groups.text(1))
+        scan.add(.Torchvision { arch, tag: found.groups.text(2) }, found.from)
+    }
+    scan.add_named(move assigned, every_match(patterns.keywords, scan.text))
+    scan
+}
+
+priv fn FileScan.add(mut scan: FileScan, move reference: Reference, at: u64) {
+    scan.findings.push(Finding { reference, place: Place { file: scan.shown.clone(), line: line_of(scan.starts, at) } })
+}
+
+/// Repository names kept in variables and defaults whose own line loads nothing.
+priv fn FileScan.add_named(mut scan: FileScan, move assigned: Vec<Match>, keywords: Vec<Match>) needs { std.sys.Fs } {
+    let loading = scan.findings.map({ finding => finding.place.line })
+    assigned.append_cloned(keywords)
+    for found in assigned {
+        let value = found.groups.text(3)
+        if !matches(MODELISH, found.groups.text(1)) || !looks_like_repository(value) || scan.is_local(value) { continue }
+        let at = found.from + (std.text.find(found.groups.text(0), value) ?? 0)
+        if loading.contains(line_of(scan.starts, at)) { continue }
+        scan.add(.Hub { repository: value, revision: .None, path: .None }, at)
+    }
+}
+
+priv fn FileScan.read_call(mut scan: FileScan, call: Call) needs { std.sys.Fs } {
+    match call.name {
+        "from_pretrained" => scan.add_hub(call, call.argument(.Some(0), ["pretrained_model_name_or_path", "repo_id", "model_id"]), true, false),
+        "hf_hub_download" => scan.add_hub(call, call.argument(.Some(0), ["repo_id"]), true, true),
+        "snapshot_download" => scan.add_hub(call, call.argument(.Some(0), ["repo_id"]), false, false),
+        "pipeline" => scan.add_hub(call, call.argument(.Some(1), ["model"]), false, false),
+        "load_state_dict_from_url" | "download_url_to_file" => scan.add_url(call),
+        "torch.hub.load" => scan.add_torch_hub(call),
+        "LearnedPerceptualImagePatchSimilarity" => scan.add_lpips(call, call.argument(.Some(0), ["net_type"])),
+        "lpips.LPIPS" => scan.add_lpips(call, call.argument(.Some(1), ["net"])),
+        _ => scan.add_torchvision(call),
+    }
+}
+
+/// The strings `arg` can hold: itself, or what this file assigns to the name it gives.
+priv fn FileScan.values(scan: FileScan, arg: Argument) -> Option<Vec<str>> {
+    if literal(arg.value) is .Some(text) { return .Some([text]) }
+    if matches(r"^[A-Za-z_]\w*\z", arg.value) { scan.constants.get_cloned(arg.value) } else { .None }
+}
+
+priv fn FileScan.skip(mut scan: FileScan, call: Call, arg: Argument) {
+    let value = std.text.join(std.text.split_whitespace("${if arg.name is .Some(name) { "$name=" } else { "" }}${arg.value}"), " ")
+    let shown: str = ""
+    let length: u64 = 0
+    for c in value.chars() {
+        if length == SHOWN_ARGUMENT {
+            shown.push("…")
+            break
+        }
+        std.text.push_char(mut shown, c)
+        length += 1
+    }
+    let rest = if call.args.len() > 1 { ", …" } else { "" }
+    scan.unresolved.push(Unresolved { file: scan.shown.clone(), line: line_of(scan.starts, call.at), call: "${call.name}($shown$rest)" })
+}
+
+priv fn FileScan.resolved(mut scan: FileScan, call: Call, arg: Option<Argument>) -> Vec<str> {
+    let .Some(given) = arg else { return [] }
+    let values = scan.values(given)
+    if values.is_none() { scan.skip(call, given) }
+    values ?? []
+}
+
+/// Like `resolved` for an argument that may be left out, which is one empty value. None means unresolved.
+priv fn FileScan.optional(mut scan: FileScan, call: Call, arg: Option<Argument>) -> Option<Vec<str>> {
+    let .Some(given) = arg else { return .Some([""]) }
+    if given.value == "None" { return .Some([""]) }
+    let values = scan.values(given)
+    if values.is_none() { scan.skip(call, given) }
+    values
+}
+
+priv fn FileScan.is_local(scan: FileScan, value: str) -> bool needs { std.sys.Fs } {
+    if matches(r"^[/.~$]", value) { return true }
+    let folders = scan.roots.clone()
+    folders.push(std.path.parent(scan.path) ?? "/")
+    folders.any({ folder => std.sys.Fs.exists(std.path.join(folder, value)) ?? false })
+}
+
+priv fn FileScan.add_hub(mut scan: FileScan, call: Call, repository: Option<Argument>, subfolder: bool, filename: bool) needs { std.sys.Fs } {
+    let revisions = scan.optional(call, call.argument(.None, ["revision"]))
+    let subfolders: Option<Vec<str>> = if subfolder { scan.optional(call, call.argument(.None, ["subfolder"])) } else { .Some([""]) }
+    let filenames: Option<Vec<str>> = if filename { scan.optional(call, call.argument(.Some(1), ["filename"])) } else { .Some([""]) }
+    let repositories = scan.resolved(call, repository)
+    let (.Some(pins), .Some(folders), .Some(files)) = (revisions, subfolders, filenames) else { return }
+    for name in repositories {
+        if !looks_like_repository(name) || scan.is_local(name) { continue }
+        for pin in pins {
+            for folder in folders {
+                for file in files {
+                    let parts: Vec<str> = [folder.clone(), file.clone()]
+                    let path = std.text.join(parts.filter({ part => !part.is_empty() }), "/")
+                    let revision: Option<str> = if pin.is_empty() { .None } else { pinned(.Some(pin.clone())) }
+                    scan.add(.Hub { repository: name.clone(), revision, path: if path.is_empty() { .None } else { .Some(path) } }, call.at)
+                }
+            }
+        }
+    }
+}
+
+priv fn FileScan.add_url(mut scan: FileScan, call: Call) {
+    for url in scan.resolved(call, call.argument(.Some(0), ["url"])) {
+        if !url.starts_with("http://") && !url.starts_with("https://") { continue }
+        if groups(HUB_FILE, url) is .Some(found) {
+            scan.add(.Hub { repository: found.text(1), revision: pinned(found.get(2)), path: found.get(3) }, call.at)
+        } else {
+            scan.add(.Url { url: url.clone() }, call.at)
+        }
+    }
+}
+
+priv fn FileScan.first(scan: FileScan, arg: Option<Argument>) -> Option<str> {
+    let .Some(given) = arg else { return .None }
+    let values = scan.values(given) ?? []
+    if values.is_empty() { .None } else { .Some(values[0].clone()) }
+}
+
+priv fn FileScan.add_torch_hub(mut scan: FileScan, call: Call) needs { std.sys.Fs } {
+    if scan.first(call.argument(.None, ["source"])) == .Some("local") { return }
+    let model = scan.first(call.argument(.Some(1), ["model"]))
+    for repository in scan.resolved(call, call.argument(.Some(0), ["repo_or_dir"])) {
+        if !scan.is_local(repository) { scan.add(.TorchHub { repository: repository.clone(), model: model.clone() }, call.at) }
+    }
+}
+
+priv fn FileScan.add_lpips(mut scan: FileScan, call: Call, network: Option<Argument>) {
+    let names = if network.is_none() { ["alex"].to_vec() } else { scan.resolved(call, network) }
+    for name in names {
+        let arch = match name {
+            "alex" => "alexnet",
+            "vgg" => "vgg16",
+            "squeeze" => "squeezenet1_1",
+            _ => continue,
+        }
+        scan.add(.Torchvision { arch, tag: "IMAGENET1K_V1" }, call.at)
+    }
+}
+
+priv fn FileScan.add_torchvision(mut scan: FileScan, call: Call) {
+    let weights: Option<str> = if call.argument(.None, ["weights"]) is .Some(arg) { literal(arg.value) } else { .None }
+    if call.argument(.None, ["pretrained"]) is .Some(Argument { value: "True", .. }) {
+        scan.add(.Torchvision { arch: call.name.clone(), tag: "IMAGENET1K_V1" }, call.at)
+    } else if weights is .Some(tag) {
+        scan.add(.Torchvision { arch: call.name.clone(), tag: std.text.ascii_upper_str(tag) }, call.at)
+    }
+}
+
+/// Searches the Python files under `paths` for what they load.
+fn scan_python(paths: Vec<str>) -> Scan needs { std.sys.Fs } fails { kit.Failed } {
+    let patterns = Patterns.new() catch { e => fail kit.failed("cannot prepare the scan: $e") }
+    let here = std.sys.Fs.resolve(".") catch { e => fail kit.failed("cannot read the current folder: ${e.kind.message()}") }
+    let scan = Scan { findings: [], unresolved: [], files: 0 }
+    for path in paths {
+        let root = std.path.normalize(std.path.join(here, path))
+        let files: Vec<str> = []
+        python_files(root, mut files) catch { e => fail kit.failed("cannot scan ${e.path}: ${e.kind.message()}") }
+        for file in files {
+            let source = std.sys.Fs.read(file) catch { e => fail kit.failed("cannot read $file: ${e.kind.message()}") }
+            if source.len() > LARGEST_FILE { continue }
+            let found = scan_text(patterns, std.text.from_utf8_lossy(source), file, shown_from(here, file), [root.clone(), here.clone()])
+            scan.files += 1
+            scan.findings.append_move(move found.findings)
+            scan.unresolved.append_move(move found.unresolved)
+        }
+    }
+    scan
+}
+
+priv fn shown_from(here: str, file: str) -> str {
+    let shown = std.path.relative(here, file)
+    if shown.starts_with("..") { file.clone() } else { shown }
+}
+
+priv fn python_files(path: str, mut files: Vec<str>) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let found = std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))?
+    if found.kind == .File && path.ends_with(".py") { files.push(path.clone()) }
+    if found.kind != .Dir { return }
+    let entries = std.sys.Fs.list(path)?
+    if entries.any({ entry => entry.name == "pyvenv.cfg" }) { return }
+    entries.sort_by { (a: std.sys.DirEntry, b: std.sys.DirEntry) -> std.Ordering => by_name(a.name, b.name) }
+    for entry in entries {
+        let child = std.path.join(path, entry.name)
+        if entry.kind == .Dir && !SKIPPED.to_vec().contains(entry.name) || entry.kind == .File && entry.name.ends_with(".py") {
+            python_files(child, mut files)?
+        }
+    }
+}

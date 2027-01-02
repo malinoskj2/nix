@@ -8,7 +8,6 @@ import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import type { TestContext } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
-import { fileURLToPath } from 'node:url'
 import { z } from 'zod'
 
 import { catalogSchema, digestOf, split } from '../catalog.ts'
@@ -202,21 +201,26 @@ export async function exists(path: string): Promise<boolean> {
   return (await statIfPresent(path, { follow: false })) !== undefined
 }
 
-export async function cli(
-  f: Fixture,
-  args: readonly string[],
-  env: Record<string, string> = {},
-  options: { executable?: string; onStderr?: (output: string) => void; signal?: AbortSignal } = {},
-): Promise<{
-  code: number | null
-  out: string
-  err: string
-}> {
-  const script = fileURLToPath(new URL('../local-models.js', import.meta.url))
+interface Result {
+  readonly code: number | null
+  readonly out: string
+  readonly err: string
+}
+
+interface RunOptions {
+  readonly env?: Record<string, string>
+  readonly cwd?: string
+  readonly onStderr?: (output: string) => void
+  readonly signal?: AbortSignal
+}
+
+export async function runCommand(args: readonly string[], options: RunOptions = {}): Promise<Result> {
+  const executable = process.env['LOCAL_MODELS_TEST_EXECUTABLE']
+  assert(executable !== undefined, 'LOCAL_MODELS_TEST_EXECUTABLE must name the built local-models')
   return new Promise((accept, reject) => {
-    const launcher = options.executable === undefined ? [script] : []
-    const child = spawn(options.executable ?? process.execPath, [...launcher, '--root', f.root, ...args], {
-      env: { PATH: process.env['PATH'], HF_ENDPOINT: f.endpoint.href, LOCAL_MODELS_STAGE_SOCKET: f.sibling('stage.sock'), LOCAL_MODELS_STATE_DIR: f.sibling('state'), ...env },
+    const child = spawn(executable, args, {
+      env: { PATH: process.env['PATH'], ...options.env },
+      ...(options.cwd === undefined ? {} : { cwd: options.cwd }),
       ...(options.signal ? { signal: options.signal } : {}),
       stdio: ['ignore', 'pipe', 'pipe'],
     })
@@ -236,6 +240,20 @@ export async function cli(
     child.once('close', (code) => {
       accept({ code, out, err })
     })
+  })
+}
+
+export async function cli(
+  f: Fixture,
+  args: readonly string[],
+  env: Record<string, string> = {},
+  options: Omit<RunOptions, 'env'> = {},
+): Promise<Result> {
+  return runCommand(['--root', f.root, ...args], {
+    ...options,
+    env: {
+      HF_ENDPOINT: f.endpoint.href, LOCAL_MODELS_STAGE_SOCKET: f.sibling('stage.sock'), LOCAL_MODELS_STATE_DIR: f.sibling('state'), ...env,
+    },
   })
 }
 

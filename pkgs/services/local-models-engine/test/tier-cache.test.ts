@@ -402,11 +402,9 @@ child.spawn = (program, args, options) => {
 }
 syncBuiltinESMExports()
 `)
-  const executable = process.env['LOCAL_MODELS_TEST_EXECUTABLE']
-  const options = executable === undefined ? {} : { executable }
   return async (args: string[], env: Record<string, string> = {}, onStderr?: (output: string) => void, signal?: AbortSignal) =>
     cli(f, args, { NODE_OPTIONS: `--require=${preload}`, ...env },
-      { ...options, ...(onStderr === undefined ? {} : { onStderr }), ...(signal === undefined ? {} : { signal }) })
+      { ...(onStderr === undefined ? {} : { onStderr }), ...(signal === undefined ? {} : { signal }) })
 }
 
 async function stageService(f: Awaited<ReturnType<typeof fixture>>, command: Awaited<ReturnType<typeof tierCommand>>, socket: string) {
@@ -450,7 +448,7 @@ void test('manual cache rejects an absent or wrong scratch mount without using t
   for (const device of ['missing', 'other-device']) {
     for (const tier of ['scratch', 'install']) {
       const refused = await cache('alpha', tier, { SCRATCH_DEVICE: device, FAIL_RSYNC: '1' })
-      assert.equal(refused.code, 2)
+      assert.equal(refused.code, 1)
       assert.equal(refused.out, '')
       assert(refused.err.includes(`scratch cache is unavailable, check ${scratchMount}`), refused.err)
       assert.doesNotMatch(refused.err, /transfer output/u)
@@ -474,12 +472,12 @@ void test('manual cache rejects an absent or wrong scratch mount without using t
   assert.equal(wrongDevice.out.trim(), installRow)
   const withoutScratch = { SCRATCH_DEVICE: 'missing', FAIL_RSYNC: '1' }
   const refused = await cache('alpha', 'scratch', withoutScratch)
-  assert.equal(refused.code, 2)
+  assert.equal(refused.code, 1)
   assert.equal(refused.out, '')
   assert.deepEqual(await cache('alpha', 'install', withoutScratch), { code: 0, out: installed.out, err: '' })
   const obsolete = await cache('alpha', 'external')
   assert.equal(obsolete.code, 2)
-  assert.match(obsolete.err, /--tier scratch\|install/u)
+  assert.match(obsolete.err, /scratch, install/u)
 })
 
 void test('media-only models stream on every load and refuse manual placement on either tier', async t => {
@@ -490,7 +488,7 @@ void test('media-only models stream on every load and refuse manual placement on
   const cache = await manualCommand(f, stores.media)
   for (const name of ['scratch', 'install'] as const) {
     const result = await cache('streamed', name)
-    assert.equal(result.code, 2)
+    assert.equal(result.code, 1)
     assert.match(result.err, /loads from media only/u)
     assert.deepEqual(await readdir(stores[name]), [])
   }
@@ -508,7 +506,7 @@ void test('manual cache preserves a damaged destination and refuses before trans
   const manifest = await readFile(join(directory, 'manifest.json'))
   for (let attempt = 0; attempt < 2; attempt += 1) {
     const refused = await cache('alpha', 'install', { FAIL_RSYNC: '1' })
-    assert.equal(refused.code, 2)
+    assert.equal(refused.code, 1)
     assert.equal(refused.out, '')
     assert(refused.err.includes(`requires inspection at ${directory}`), refused.err)
     assert.doesNotMatch(refused.err, /transfer output/u)
@@ -526,7 +524,7 @@ void test('manual install checks for an open victim before populating cold backi
   const active = await open(join(alpha.out.trim(), 'alpha.bin'))
   try {
     const refused = await cache('gamma', 'install', { FAIL_RSYNC: '1' })
-    assert.equal(refused.code, 2)
+    assert.equal(refused.code, 1)
     assert.equal(refused.out, '')
     assert.match(refused.err, /insufficient cache capacity .*protected copies/u)
     assert.doesNotMatch(refused.err, /transfer output/u)
@@ -574,16 +572,16 @@ void test('manual cache fails clearly and preserves a currently leased copy', as
   const { f, stores, acquire } = await tiers(t, { scratch: 10, install: 1 })
   const cache = await manualCommand(f, stores.media)
   const failed = await cache('alpha', 'scratch', { FAIL_RSYNC: '1' })
-  assert.equal(failed.code, 2)
+  assert.equal(failed.code, 1)
   assert.equal(failed.out, '')
   assert.match(failed.err, /transfer output[\s\S]*rsync exited with status 23/u)
   assert.deepEqual(await readdir(join(stores.scratch, 'tier-cache')), [])
   const restricted = await cache('pinned', 'install')
-  assert.equal(restricted.code, 2)
+  assert.equal(restricted.code, 1)
   assert.equal(restricted.out, '')
   assert.match(restricted.err, /restricted to the scratch cache/u)
   const giant = await cache('giant', 'scratch')
-  assert.equal(giant.code, 2)
+  assert.equal(giant.code, 1)
   assert.equal(giant.out, '')
   assert.match(giant.err, /models must be under .*100 bytes/u)
   const selection = await acquire('alpha')
@@ -591,7 +589,7 @@ void test('manual cache fails clearly and preserves a currently leased copy', as
     const protectedCopy = selection.paths.get('alpha')
     assert(protectedCopy?.startsWith(stores.scratch))
     const refusal = await cache('beta', 'scratch')
-    assert.equal(refusal.code, 2)
+    assert.equal(refusal.code, 1)
     assert.equal(refusal.out, '')
     assert.match(refusal.err, /insufficient cache capacity .*protected copies/u)
     assert(protectedCopy !== undefined)
@@ -604,7 +602,7 @@ void test('manual cache fails clearly and preserves a currently leased copy', as
   assert.deepEqual(await readFile(join(replacement.out.trim(), 'beta.bin')), model)
   await rename(stores.media, f.sibling('offline-media'))
   const unavailable = await cache('alpha', 'scratch')
-  assert.equal(unavailable.code, 2)
+  assert.equal(unavailable.code, 1)
   assert.equal(unavailable.out, '')
   assert.match(unavailable.err, /Media store .* is unavailable for alpha/u)
 })
@@ -616,7 +614,7 @@ void test('an explicit install failure retains the scratch backing and returns n
   assert.equal(backing.code, 0, backing.err)
   await rename(stores.media, f.sibling('offline-media'))
   const failed = await cache('alpha', 'install', { FAIL_RSYNC: '1' })
-  assert.equal(failed.code, 2)
+  assert.equal(failed.code, 1)
   assert.equal(failed.out, '')
   assert.match(failed.err, /Cannot cache alpha on install: rsync exited with status 23/u)
   assert.deepEqual(await readdir(join(stores.install, 'tier-cache')), [])
@@ -746,7 +744,7 @@ void test('first load fills scratch, reuse promotes, and the cached CLI works wi
   assert.equal(result.out, model.toString())
   const usage = await readFile(join(f.root, '.state', 'tier-usage.json'), 'utf8')
   const failed = await cli(f, ['run', 'giant', '--', process.execPath, '-e', 'process.stdout.write("unexpected")'])
-  assert.equal(failed.code, 2)
+  assert.equal(failed.code, 1)
   assert.match(failed.err, /Media store .* is unavailable for giant/u)
   assert.equal(failed.out, '')
   assert.equal(await readFile(join(f.root, '.state', 'tier-usage.json'), 'utf8'), usage)
@@ -985,7 +983,7 @@ void test('sandbox loads ask the host stage service to copy and count the model,
   assert.equal(unreachable.code, 0, unreachable.err)
   assert.match(unreachable.err, /the host stage service didn't take the request/u)
   assert.equal((await command(['stage', 'beta'], readOnly)).code, 1)
-  assert.equal((await command(['stage-service'], readOnly)).code, 2)
+  assert.equal((await command(['stage-service'], readOnly)).code, 1)
 
   // Nothing beside the socket is the service's to touch, whatever a client leaves there.
   const socketDirectory = dirname(f.sibling('stage.sock'))
@@ -1145,7 +1143,7 @@ void test('a hold accepted while a copy runs keeps its model from being that cop
   assert.match(service.log(), /queued request from the host: alpha accepted/u)
   await writeFile(gate, '')
   const cached = await caching
-  assert.equal(cached.code, 2, cached.err)
+  assert.equal(cached.code, 1, cached.err)
   assert.match(cached.err, /held for a queued job/u)
   assert.deepEqual((await readdir(scratch)).map(name => name.split('-')[0] ?? '').sort((a, b) => a.localeCompare(b)), ['alpha', 'beta'])
 })

@@ -1,5 +1,5 @@
 {
-  "name": "local-models",
+  "name": "local-models-engine",
   "version": "0.1.0",
   "scripts": {
     "test": "node --test test/*.test.ts",
@@ -8,7 +8,7 @@
   },
   "type": "module",
   "bin": {
-    "local-models": "local-models.js"
+    "local-models-engine": "local-models-engine.js"
   },
   "private": true,
   "dependencies": {
@@ -24,7 +24,7 @@
   "files": [
     "dist/*.js",
     "dist/peer.node",
-    "local-models.js"
+    "local-models-engine.js"
   ],
   "engines": {
     "node": ">=24"

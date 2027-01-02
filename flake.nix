@@ -190,6 +190,7 @@
           "laravel-boost-mcp"
           "last30days"
           "local-models"
+          "local-models-engine"
           "main-checkout-report"
           "markdown-to-pdf"
           "mcp-lazy"

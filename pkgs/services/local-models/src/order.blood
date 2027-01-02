@@ -1,0 +1,44 @@
+namespace models
+
+// Names sort the way the readiness output always has: by Unicode's default collation, not by byte.
+const PUNCTUATION: str = " _-,;:!?.'\"()[]{}@*/\\&#%`^+<=>|~$$"
+
+/// Orders two names as a person would expect: punctuation, then digits, then letters whatever
+/// their case, with lowercase first between names that differ only in case.
+fn by_name(a: str, b: str) -> std.Ordering {
+    let left = weights(a)
+    let right = weights(b)
+    for i in 0..std.num.min(left.len(), right.len()) {
+        if left[i] != right[i] { return left[i].cmp(right[i]) }
+    }
+    if left.len() != right.len() { return left.len().cmp(right.len()) }
+    b.cmp(a)
+}
+
+priv fn weights(name: str) -> Vec<u32> {
+    let all: Vec<u32> = []
+    for c in name.chars() {
+        let code: u32 = c
+        all.push(if code >= '0' && code <= '9' {
+            1000 + code
+        } else if is_letter(code) {
+            2000 + (code | 0x20)
+        } else if code < 128 {
+            place(code)
+        } else {
+            3000 + code
+        })
+    }
+    all
+}
+
+priv fn is_letter(code: u32) -> bool { (code | 0x20) >= 'a' && (code | 0x20) <= 'z' }
+
+priv fn place(code: u32) -> u32 {
+    let at: u32 = 0
+    for c in PUNCTUATION.chars() {
+        if c == code { return at }
+        at += 1
+    }
+    999
+}

@@ -17,6 +17,7 @@ let
     path: !lib.elem path (mountedPaths ++ [ scratchCacheStore ])
   ) extraStores;
   executable = lib.getExe pkgs.local-models;
+  storeEngine = lib.getExe pkgs.local-models-engine;
   kleinPython = pkgs.pkgsWithCuda.python3.withPackages (ps: [
     ps.accelerate
     ps.diffusers
@@ -172,7 +173,7 @@ let
   );
   # Disabled entries leave the consumer catalog; their files are only retained.
   catalog = pkgs.runCommand "local-models-catalog" { } ''
-    ${executable} split ${sourceCatalog} "$out" \
+    ${storeEngine} split ${sourceCatalog} "$out" \
       --usage-dir ${../../../pkgs/services/local-models/usage} --root ${lib.escapeShellArg root}
   '';
 in
@@ -320,7 +321,7 @@ in
       };
       Service = {
         Type = "oneshot";
-        ExecStart = "${executable} sync --root ${root}";
+        ExecStart = "${storeEngine} sync --root ${root}";
         LoadCredential = "hf-token:%h/.config/local-models/hf-token";
         # A non-secret fallback makes an absent source nonfatal (systemd.exec).
         SetCredential = "hf-token:unconfigured";
@@ -361,7 +362,7 @@ in
       Service = {
         ExecStart = lib.escapeShellArgs (
           [
-            executable
+            storeEngine
             "stage-service"
             "--root"
             root
@@ -384,7 +385,7 @@ in
         Type = "oneshot";
         ExecStart = lib.escapeShellArgs (
           [
-            executable
+            storeEngine
             "rebalance"
             "--root"
             root

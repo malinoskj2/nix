@@ -1,0 +1,28 @@
+namespace models
+
+/// What a pattern's capture groups hold, the whole match first.
+pub struct Groups { all: Vec<Option<str>> }
+
+fn Groups.get(groups: Groups, index: u64) -> Option<str> { groups.all[index].clone() }
+
+/// The text of a group, which is empty when the group took no part in the match.
+fn Groups.text(groups: Groups, index: u64) -> str { (groups.all[index] ?? "").clone() }
+
+fn Groups.from_spans(text: str, spans: Vec<Option<regex.Span>>) -> Groups {
+    let all: Vec<Option<str>> = []
+    for span in spans {
+        all.push(if span is .Some(place) { .Some(text[place.lo..place.hi].clone()) } else { .None })
+    }
+    Groups { all }
+}
+
+/// Matches `pattern` at the first place in `text` where it fits.
+fn groups(pattern: str, text: str) -> Option<Groups> {
+    let compiled: Option<regex.PcreMatcher> = try regex.compile_pcre(pattern)
+    let .Some(matcher) = compiled else { return .None }
+    let source = std.bytes.of_str(text)
+    let .Some(spans) = matcher.captures_at(source.view_of(), 0) else { return .None }
+    .Some(Groups.from_spans(text, spans))
+}
+
+fn matches(pattern: str, text: str) -> bool { groups(pattern, text).is_some() }

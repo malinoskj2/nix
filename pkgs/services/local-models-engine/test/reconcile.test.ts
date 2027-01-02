@@ -32,7 +32,7 @@ void test('a bad catalog consumes its sync request and a corrected deployment ca
   assert(await exists(marker))
 
   const failed = await cli(f, ['sync'])
-  assert.equal(failed.code, 2)
+  assert.equal(failed.code, 1)
   assert.match(failed.err, /Catalog unreadable or invalid/u)
   assert.equal(await exists(marker), false)
   assert.equal(await exists(join(f.root, 'readiness.json')), false)

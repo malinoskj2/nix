@@ -11,8 +11,6 @@ import { z } from 'zod'
 
 import { catalogSchema, split, validate } from '../catalog.ts'
 import type { Catalog } from '../catalog.ts'
-import { fingerprint } from '../catalog.ts'
-import { knownAliases, parseReference, Preflight, renderText } from '../preflight.ts'
 import { displayPath, dropEscapingLinks, fileOrTreeBytes, sourcePath, writeExtras } from '../sources.ts'
 import { catalog, entry, file, fixture, reconcile, write } from './fixtures.ts'
 
@@ -131,49 +129,6 @@ void test('sync checks out the pinned runner commit read-only and reports it', a
 
   assert.equal(await reconcile(f, withExtras(first), { sourceBase: new URL('http://127.0.0.1/') }), false)
   assert.match(f.logs.join('\n'), /Unsupported source protocol http/u)
-})
-
-void test('preflight names the usage notes and runner checkout for each alias', () => {
-  const revision = 'd'.repeat(40)
-  const deployed = catalogSchema.parse(split(catalogSchema.parse(withExtras(revision))).consumer)
-  const catalogs = {
-    deployed,
-    root: '/models',
-    readiness: {
-      catalogFingerprint: fingerprint(deployed),
-      complete: true,
-      entries: { base: { status: 'ready' } },
-      sources: { 'org/runner': { revision, status: 'ready' } },
-    },
-  }
-  const result = new Preflight(catalogs).check(parseReference('base', knownAliases(catalogs)))
-  assert.equal(result.aliases[0]?.usage, '/models/extras/base/USAGE.md')
-  assert.deepEqual(result.aliases[0]?.runnerSources, [{
-    repository: 'org/runner', revision, path: `/models/sources/org/runner/${revision}`, status: 'ready',
-  }])
-  const text = renderText({ readiness: { current: true, complete: true }, results: [result], unresolved: [] })
-  assert.match(text, /^ +read before the job: \/models\/extras\/base\/USAGE\.md$/mu)
-  assert.match(text, /^ +runner source org\/runner@dddddddddddd: \/models\/sources\/org\/runner\/d+$/mu)
-  const stale = new Preflight({ ...catalogs, readiness: { ...catalogs.readiness, sources: {} } })
-    .check(parseReference('base', knownAliases(catalogs)))
-  assert.equal(stale.aliases[0]?.runnerSources?.[0]?.status, 'pending')
-})
-
-void test('preflight counts a published checkout as ready while the report lacks it', async (t) => {
-  const area = await mkdtemp(join(tmpdir(), 'local-models-published-'))
-  t.after(async () => rm(area, { recursive: true, force: true }))
-  const revision = 'd'.repeat(40)
-  const deployed = catalogSchema.parse(split(catalogSchema.parse(withExtras(revision))).consumer)
-  const catalogs = {
-    deployed,
-    root: area,
-    readiness: { catalogFingerprint: fingerprint(deployed), complete: false, entries: { base: { status: 'ready' } } },
-  }
-  const status = (): string | undefined =>
-    new Preflight(catalogs).check(parseReference('base', knownAliases(catalogs))).aliases[0]?.runnerSources?.[0]?.status
-  assert.equal(status(), 'pending')
-  await mkdir(sourcePath(area, 'org/runner', revision), { recursive: true })
-  assert.equal(status(), 'ready')
 })
 
 void test('a fetch past its deadline is stopped, reported missing and leaves the sync to finish', async (t) => {

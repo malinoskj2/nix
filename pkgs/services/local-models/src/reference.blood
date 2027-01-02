@@ -1,0 +1,100 @@
+namespace models
+
+/// A model as somebody names it: on the command line or in the code that loads it.
+@derive(Eq, Show)
+pub enum Reference {
+    Alias { alias: str }
+    Hub { repository: str, revision: Option<str>, path: Option<str> }
+    Url { url: str }
+    Torchvision { arch: str, tag: str }
+    TorchHub { repository: str, model: Option<str> }
+}
+
+const HUB_HOSTS: [str; 3] = ["huggingface.co", "www.huggingface.co", "hf.co"]
+
+fn parse_reference(text: str, aliases: Vec<str>) -> Reference fails { kit.Failed } {
+    let value = text.trim()
+    let weights = groups(r"^torchvision:(\w+)(?:\.(\w+))?\z", value)
+    if weights.is_none() { weights = groups(r"^(\w+?)_Weights\.(\w+)\z", value) }
+    if weights is .Some(found) {
+        return .Torchvision {
+            arch: std.text.ascii_lower_str(found.text(1)),
+            tag: if found.get(2) is .Some(tag) { std.text.ascii_upper_str(tag) } else { "DEFAULT" },
+        }
+    }
+    if groups(r"^torch-hub:([\w.-]+/[\w.-]+(?::[\w./-]+)?)(?://(\w+))?\z", value) is .Some(found) {
+        return .TorchHub { repository: found.text(1), model: found.get(2) }
+    }
+    if value.starts_with("http://") || value.starts_with("https://") {
+        let url = std.url.parse(value) catch { _ => fail kit.usage("'$value' is not a URL") }
+        return hub_page(url) ?? Reference.Url { url: url.href() }
+    }
+    if aliases.contains(value) { return .Alias { alias: value } }
+    let hub = groups(r"^(?:hf:)?([A-Za-z0-9][\w.-]*/[A-Za-z0-9][\w.-]*)(?:@([\w.-]+))?(?:[/:](.+))?\z", value)
+    if hub is .Some(found) {
+        let repository = found.text(1)
+        if value.starts_with("hf:") || looks_like_repository(repository) {
+            return .Hub { repository, revision: pinned(found.get(2)), path: without_slashes(found.get(3)) }
+        }
+    }
+    .Alias { alias: value }
+}
+
+/// A revision other than the branch every repository has.
+fn pinned(revision: Option<str>) -> Option<str> {
+    if revision is .Some(name) && name != "main" { .Some(name.clone()) } else { .None }
+}
+
+priv fn without_slashes(path: Option<str>) -> Option<str> {
+    let .Some(text) = path else { return .None }
+    .Some(text[0..std.text.rskip_bytes(text, text.len(), { c => c == '/' })].clone())
+}
+
+priv fn hub_page(url: std.url.Url) -> Option<Reference> {
+    if !HUB_HOSTS.to_vec().contains(url.host) { return .None }
+    let parts: Vec<str> = []
+    for part in url.path.split("/") {
+        if part.is_empty() { continue }
+        let text: str = ""
+        if (try std.url.decode_component(part, mut text)) is .Err(_) { return .None }
+        parts.push(text)
+    }
+    if parts.len() < 2 || parts[0] is "datasets" | "spaces" { return .None }
+    let repository = "${parts[0]}/${parts[1]}"
+    if parts.len() == 2 { return .Some(.Hub { repository, revision: .None, path: .None }) }
+    if !(parts[2] is "resolve" | "blob" | "tree") || parts.len() == 3 { return .None }
+    let path: Option<str> = if parts.len() > 4 { .Some(std.text.join(parts.slice(4, parts.len()), "/")) } else { .None }
+    .Some(.Hub { repository, revision: pinned(.Some(parts[3].clone())), path })
+}
+
+const FILE: str = r"(?i)\.(?:pt|pth|bin|safetensors|ckpt|json|ya?ml|txt|png|jpe?g|py|onnx|npz|npy|mp4|gguf|pkl|tar|zip|gz|md|csv)\z"
+
+fn looks_like_repository(value: str) -> bool {
+    matches(r"^[A-Za-z0-9][\w.-]{0,95}/[A-Za-z0-9][\w.-]{0,95}\z", value) && !matches(FILE, value)
+}
+
+/// The catalog's alias for a torchvision weight.
+fn torchvision_alias(arch: str, tag: str) -> str { "torchvision-$arch-${std.text.ascii_lower_str(tag).replace("_", "-")}" }
+
+/// The one spelling that stands for every way of writing the reference.
+fn Reference.key(reference: Reference) -> str {
+    match reference {
+        .Alias { alias } => alias.clone(),
+        .Url { url } => url.clone(),
+        .Torchvision { arch, tag } => "torchvision:$arch.$tag",
+        .TorchHub { repository, model } => "torch-hub:$repository${prefixed("//", model)}",
+        .Hub { repository, revision, path } => "hf:$repository${prefixed("@", revision)}${prefixed(":", path)}",
+    }
+}
+
+fn Reference.kind(reference: Reference) -> str {
+    match reference {
+        .Alias { .. } => "alias",
+        .Url { .. } => "url",
+        .Torchvision { .. } => "torchvision",
+        .TorchHub { .. } => "torch-hub",
+        .Hub { .. } => "hub",
+    }
+}
+
+priv fn prefixed(prefix: str, text: Option<str>) -> str { if text is .Some(value) { "$prefix$value" } else { "" } }

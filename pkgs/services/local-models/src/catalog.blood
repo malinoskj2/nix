@@ -1,0 +1,95 @@
+namespace models
+
+@derive(std.Json)
+pub struct File {
+    pub target: str
+    pub path: Option<str> = .None
+    pub url: Option<str> = .None
+    pub sha256: Option<str> = .None
+    pub repository: Option<str> = .None
+    pub revision: Option<str> = .None
+    @std.Json(rename: "storePath")
+    pub store_path: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Extras { pub usage: Option<str> = .None, pub sources: Vec<str> = [] }
+
+@derive(std.Json)
+pub struct Model {
+    pub files: Vec<File>
+    pub dependencies: Vec<str> = []
+    pub enabled: bool = true
+    pub extras: Option<Extras> = .None
+}
+
+@derive(std.Json)
+pub struct Catalog {
+    pub entries: std.OrderedMap<str, Model>
+    @std.Json(rename: "runtimeSources")
+    pub runtime_sources: Option<std.OrderedMap<str, str>> = .None
+}
+
+/// The deployed catalog and the identity its readiness report should name.
+pub struct Deployed { pub catalog: Catalog, pub fingerprint: str }
+
+@derive(std.Json)
+pub struct Recorded { pub target: str, pub path: Option<str> = .None }
+
+@derive(std.Json)
+pub struct Synced { pub status: str, pub reason: Option<str> = .None, pub files: Vec<Recorded> = [] }
+
+@derive(std.Json)
+pub struct Checkout { pub revision: str, pub status: str }
+
+/// What the last host sync reported.
+@derive(std.Json)
+pub struct Readiness {
+    @std.Json(rename: "catalogFingerprint")
+    pub fingerprint: Option<str> = .None
+    pub complete: bool
+    pub entries: std.OrderedMap<str, Synced>
+    pub sources: Option<std.OrderedMap<str, Checkout>> = .None
+}
+
+fn read_deployed(path: str) -> Deployed needs { std.sys.Fs } fails { kit.Failed } {
+    let .Some(text) = text_of(path, "the catalog")? else {
+        fail kit.failed("there is no catalog at $path; set MODEL_ROOT, --root or --catalog")
+    }
+    let value = std.json.Value.parse(text) catch { e => fail kit.failed("the catalog $path is not JSON: $e") }
+    Deployed { catalog: decoded<Catalog>(text, path, "catalog")?, fingerprint: fingerprint(value) }
+}
+
+fn read_catalog(path: str) -> Option<Catalog> needs { std.sys.Fs } fails { kit.Failed } {
+    let .Some(text) = text_of(path, "the catalog")? else { return .None }
+    .Some(decoded<Catalog>(text, path, "catalog")?)
+}
+
+fn read_readiness(path: str) -> Option<Readiness> needs { std.sys.Fs } fails { kit.Failed } {
+    let .Some(text) = text_of(path, "the readiness report")? else { return .None }
+    .Some(decoded<Readiness>(text, path, "readiness report")?)
+}
+
+priv fn text_of(path: str, what: str) -> Option<str> needs { std.sys.Fs } fails { kit.Failed } {
+    try { .Some(std.sys.Fs.read_text(path)?) } catch {
+        std.sys.IoError { kind: .NotFound | .NotDir, .. } => .None,
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $what $path: ${kind.message()}"),
+        std.Malformed => fail kit.failed("$what $path is not text"),
+    }
+}
+
+priv fn decoded<T: std.Json>(text: str, path: str, what: str) -> T fails { kit.Failed } {
+    std.json.decode<T>(text) catch { e => fail kit.failed("$path is not a model $what: $e") }
+}
+
+/// Whether `name` can be a model's alias.
+fn is_alias(name: str) -> bool { matches(r"^[A-Za-z0-9][\w.-]*\z", name) }
+
+fn distinct_aliases(names: [str]) -> Vec<str> fails { kit.Failed } {
+    let aliases: Vec<str> = []
+    for name in names {
+        if !is_alias(name) { fail kit.usage("'$name' is not a model alias") }
+        if !aliases.contains(name) { aliases.push(name.clone()) }
+    }
+    aliases
+}

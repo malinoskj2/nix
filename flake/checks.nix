@@ -75,6 +75,8 @@
           hostSystems = nixosHostSystems;
           otherChecks = {
             local-models = self'.packages.local-models.tests.unit;
+            local-models-commands = self'.packages.local-models.tests.commands;
+            local-models-run = self'.packages.local-models.tests.run;
             media-web = self'.packages.media-web.tests.stubs;
             devshell = self'.devShells.default;
             # Secrets stay on each host; the repository is public, so not even ciphertext goes in.
@@ -333,7 +335,7 @@
                   EOF
                   done
                   SYSTEMD_LOG_TARGET=console SYSTEMD_UNIT_PATH="$PWD/units" systemd-analyze --user verify units/local-models-sync.service
-                  node ${../pkgs/services/local-models/test/activation.ts}
+                  node ${../pkgs/services/local-models-engine/test/activation.ts}
                   touch "$out"
                 '';
             agent-sandbox-credential-units =

@@ -15,7 +15,8 @@ import { callerOf, identifyPeer, peerCredentials, verifiedCaller } from '../peer
 import type { Caller } from '../peer.ts'
 import { limitsStateSchema, stageService } from '../stage-service.ts'
 import type { LimitsState, StagePlan, StageServiceOptions } from '../stage-service.ts'
-import { maxRequestBytes, sendRequest } from '../staging.ts'
+import { maxRequestBytes } from '../staging.ts'
+import { sendRequest } from './request.ts'
 
 const gib = 1024 ** 3
 const copy = (bytes: number): StagePlan => ({ action: 'copy', bytes })

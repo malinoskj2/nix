@@ -1,0 +1,177 @@
+namespace models
+
+/// A file of the models being loaded, and the most of it that was ever seen in memory or read.
+pub struct LoadFile { pub path: str, pub size: u64, pub seen: u64 }
+
+/// Follows how much of the models has reached memory. Only storage reads show here, not what the
+/// command does with them, so the lines call themselves estimates. Times are in milliseconds.
+pub struct Progress {
+    pub label: str
+    pub files: Vec<LoadFile>
+    pub total: u64
+    pub interval: u64
+    pub done: bool
+    active_at: u64
+    active_bytes: u64
+    last_at: u64
+    last_bytes: u64
+    idle_since: Option<u64>
+    next_idle_report: u64
+    reported: u64
+}
+
+fn Progress.new(label: str, move files: Vec<LoadFile>, interval: u64) -> Progress {
+    let total: u64 = 0
+    for file in files { total += file.size }
+    Progress {
+        label: label.clone()
+        files
+        total
+        interval
+        done: false
+        active_at: 0
+        active_bytes: 0
+        last_at: 0
+        last_bytes: 0
+        idle_since: .None
+        next_idle_report: 0
+        reported: 0
+    }
+}
+
+/// Counts what memory holds now and what was read before, and answers the bytes seen so far.
+fn Progress.count(mut progress: Progress, seen: std.Map<str, u64>) -> u64 {
+    let bytes: u64 = 0
+    for file in mut progress.files {
+        file.seen = std.num.min(file.size, std.num.max(file.seen, seen.get_cloned(file.path) ?? 0))
+        bytes += file.seen
+    }
+    bytes
+}
+
+fn Progress.begin(mut progress: Progress, now: u64, bytes: u64) -> str {
+    progress.last_at = now
+    progress.last_bytes = bytes
+    progress.active_at = now
+    progress.active_bytes = bytes
+    progress.reported = now
+    let loading = "loading ${progress.label}: ${human(progress.total)} in ${progress.files.len()} files"
+    if bytes >= progress.total {
+        progress.done = true
+        return "$loading, all already in page cache, so there is no storage progress to report"
+    }
+    let cached = if bytes > 0 { ", ${human(bytes)} already in page cache" } else { "" }
+    "$loading$cached; progress every ${duration(progress.interval)}"
+}
+
+/// The line to print for this sample, when it is time for one.
+fn Progress.sample(mut progress: Progress, now: u64, bytes: u64) -> Option<str> {
+    if progress.done { return .None }
+    let last_at = progress.last_at
+    let last_bytes = progress.last_bytes
+    progress.last_at = now
+    progress.last_bytes = bytes
+    // Memory is counted in whole pages, so a file can read a few bytes short of its size.
+    if bytes + 4096 * progress.files.len() >= progress.total {
+        progress.done = true
+        return .Some("all ${human(progress.total)} of ${progress.label} reached memory after ${duration(now - progress.active_at)} (estimate; the command may still be loading it)")
+    }
+    if bytes > last_bytes {
+        if progress.idle_since.is_some() {
+            progress.active_at = last_at
+            progress.active_bytes = last_bytes
+        }
+        progress.idle_since = .None
+        progress.next_idle_report = 0
+        if now - progress.reported < progress.interval { return .None }
+        progress.reported = now
+        let seconds = std.num.max(1.0, (now - progress.active_at).to_f64() / 1000.0)
+        let speed = (bytes - progress.active_bytes).to_f64() / seconds
+        return .Some("${progress.label} in page cache or read: ${transfer(bytes, progress.total, speed)} (estimate)")
+    }
+    let since = progress.idle_since ?? last_at
+    progress.idle_since = .Some(since)
+    let idle = now - since
+    if idle < 2 * progress.interval || idle < progress.next_idle_report { return .None }
+    progress.next_idle_report = 2 * std.num.max(2 * progress.interval, idle)
+    progress.reported = now
+    .Some("nothing more of ${progress.label} reached memory for ${duration(idle)}; ${human(bytes)} of ${human(progress.total)} so far")
+}
+
+/// The milliseconds between progress lines, or 0 for none.
+fn progress_interval() -> u64 needs { std.sys.Env } {
+    let usual: u64 = 30_000
+    let text = (broker.setting("LOCAL_MODELS_LOAD_PROGRESS_SECONDS") ?? "").trim()
+    let seconds = std.num.parse_f64(text) ?? -1.0
+    if !(seconds >= 0.0 && seconds < 1_000_000.0) { return usual }
+    if seconds == 0.0 { 0 } else { (std.num.max(1.0, seconds) * 1000.0).to_u64() }
+}
+
+/// Adds every regular file under `path` once, following links.
+fn add_files(path: str, mut known: Vec<str>, mut files: Vec<LoadFile>) needs { std.sys.Fs } {
+    let .Ok(found) = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) else { return }
+    let id = "${found.dev}:${found.inode}"
+    if known.contains(id) { return }
+    known.push(id)
+    if found.kind == .File { files.push(LoadFile { path: std.sys.Fs.resolve(path) ?? path.clone(), size: found.len, seen: 0 }) }
+    if found.kind != .Dir { return }
+    let entries = std.sys.Fs.list(path) ?? []
+    for entry in entries { add_files(std.path.join(path, entry.name), mut known, mut files) }
+}
+
+const BATCH: u64 = 256
+
+/// How much of each file the page cache holds, which counts pages that were read or mapped alike.
+fn resident(files: Vec<LoadFile>) -> std.Map<str, u64> needs { std.sys.Process } {
+    let held = std.Map.new<str, u64>()
+    let from: u64 = 0
+    while from < files.len() {
+        let argv: Vec<str> = ["fincore", "--json", "--bytes", "--output", "RES,FILE", "--"]
+        for i in from..std.num.min(files.len(), from + BATCH) { argv.push(files[i].path.clone()) }
+        from += BATCH
+        let .Ok(ran) = try kit.outcome(argv, 30) else { continue }
+        let report = std.json.Value.parse(ran.stdout) ?? .Null
+        for row in broker.items_at(report, "fincore") {
+            let size = broker.value_at(row, "res")
+            let bytes = size.as_u64() ?? (std.text.parse_u64(size.as_str() ?? "") ?? 0)
+            if broker.text_at(row, "file") is .Some(path) { held.insert(path, bytes) }
+        }
+    }
+    held
+}
+
+/// Raises the counts to how far the command and its children have read in the files they have open,
+/// which still counts pages that memory has dropped since.
+fn add_positions(pid: u64, files: Vec<LoadFile>, mut seen: std.Map<str, u64>) needs { std.sys.Fs } {
+    for process in process_tree(pid) {
+        let open = std.sys.Fs.list("/proc/$process/fd") ?? []
+        for fd in open {
+            let target = std.sys.Fs.read_link("/proc/$process/fd/${fd.name}") ?? ""
+            if !files.any({ file => file.path == target }) { continue }
+            let info = std.sys.Fs.read_text("/proc/$process/fdinfo/${fd.name}") ?? ""
+            let position = if groups(r"(?m)^pos:\s*(\d+)", info) is .Some(found) { std.text.parse_u64(found.text(1)) ?? 0 } else { 0 }
+            let before = seen.get_cloned(target) ?? 0
+            seen.insert(target, std.num.max(position, before))
+        }
+    }
+}
+
+priv fn process_tree(root: u64) -> Vec<u64> needs { std.sys.Fs } {
+    let parents: Vec<(u64, u64)> = []
+    let processes = std.sys.Fs.list("/proc") ?? []
+    for process in processes {
+        let id: Option<u64> = try std.text.parse_u64(process.name)
+        let .Some(pid) = id else { continue }
+        let line = std.sys.Fs.read_text("/proc/$pid/stat") ?? ""
+        if groups(r"\) \S (\d+) [^)]*\z", line) is .Some(found) { parents.push((pid, std.text.parse_u64(found.text(1)) ?? 0)) }
+    }
+    let tree: Vec<u64> = [root]
+    let next: u64 = 0
+    while next < tree.len() {
+        for (pid, parent) in parents {
+            if parent == tree[next] && !tree.contains(pid) { tree.push(pid) }
+        }
+        next += 1
+    }
+    tree
+}

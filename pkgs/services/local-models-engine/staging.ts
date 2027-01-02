@@ -1,7 +1,6 @@
 import { watch } from 'node:fs'
 import type { FSWatcher } from 'node:fs'
 import { lstat, readdir, stat } from 'node:fs/promises'
-import { createConnection } from 'node:net'
 import { join } from 'node:path'
 import { z } from 'zod'
 
@@ -12,7 +11,6 @@ import { duration, human } from './transfer.ts'
 export const stagingMarker = 'staging.json'
 export const maxRequestBytes = 4096
 export const maxRequestAliases = 16
-const replyTimeoutMs = 5000
 
 export const requestSchema = z.strictObject({
   version: z.literal(1),
@@ -40,52 +38,6 @@ export function requestSocket(env: NodeJS.ProcessEnv = process.env): string {
   if (configured !== undefined && configured !== '') return configured
   const runtime = env['XDG_RUNTIME_DIR']
   return join(runtime !== undefined && runtime !== '' ? runtime : `/run/user/${process.getuid?.() ?? 0}`, 'local-models', 'stage.sock')
-}
-
-export type RequestResult = { readonly reply: StageReply } | { readonly problem: string }
-
-// The host service identifies the caller from the connection itself, so the request carries no identity.
-export async function sendRequest(
-  socketPath: string, kind: StageRequest['kind'], aliases: readonly string[], timeoutMs = replyTimeoutMs,
-): Promise<RequestResult> {
-  const wanted = [...new Set(aliases.map(alias => aliasName.parse(alias)))]
-  if (wanted.length === 0) return { reply: { accepted: [], refused: {} } }
-  if (wanted.length > maxRequestAliases) return { problem: `at most ${maxRequestAliases} aliases per request` }
-  return new Promise<RequestResult>(resolve => {
-    const socket = createConnection(socketPath)
-    let text = ''
-    const finish = (result: RequestResult): void => {
-      socket.destroy()
-      resolve(result)
-    }
-    socket.setTimeout(timeoutMs, () => { finish({ problem: `no reply from ${socketPath} within ${duration(timeoutMs)}` }) })
-    socket.once('error', error => { finish({ problem: `${socketPath}: ${error.message}` }) })
-    socket.setEncoding('utf8').on('data', (data: string) => {
-      text += data
-      const end = text.indexOf('\n')
-      if (end === -1) {
-        if (text.length > maxRequestBytes * 4) finish({ problem: 'oversized reply' })
-        return
-      }
-      const parsed = replySchema.safeParse(parseJson(text.slice(0, end)))
-      finish(parsed.success ? { reply: parsed.data } : { problem: lineProblem(text.slice(0, end)) })
-    })
-    socket.once('end', () => { finish({ problem: 'the stage service closed the connection without a reply' }) })
-    socket.write(`${JSON.stringify({ version: 1, kind, aliases: wanted } satisfies StageRequest)}\n`)
-  })
-}
-
-function parseJson(text: string): unknown {
-  try {
-    return JSON.parse(text)
-  } catch (error) {
-    return { invalid: String(error) }
-  }
-}
-
-function lineProblem(line: string): string {
-  const error = z.object({ error: z.string().max(200) }).safeParse(parseJson(line))
-  return error.success ? error.data.error : 'malformed reply'
 }
 
 export async function hasCopy(directories: ReadonlyMap<string, string>, alias: string, key: string): Promise<boolean> {

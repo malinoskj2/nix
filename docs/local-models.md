@@ -300,11 +300,11 @@ and the journal, and retry is manual. A later run reads rotated credentials.
 ## Pruning
 
 The tiered deployment preserves canonical files and previous views. Sync
-does not delete them, and `local-models prune` refuses to apply removals.
+does not delete them, and `local-models prune --apply` refuses to remove them.
 This protects direct readers, including sandboxes and voice processes that
 can resolve a path before they open its files.
 
-Use `local-models prune --dry-run` for a read-only preview. It lists stale
+`local-models prune` is a read-only preview. It lists stale
 aliases, views, and unreferenced media paths known to the catalog. Keep all
 candidates until the rollback window is closed and a maintenance operation
 has reviewed the exact paths, inventoried sole copies, verified a backup,
@@ -318,7 +318,7 @@ On home, `local-models retire-ssd` previews SSD cleanup for VecShape,
 Hunyuan3D-2 and 2mv, Dory 1.0, Wan 2.1 FLF2V, both
 Qwen3.8 27B GGUFs, VFIMamba, EMA-VFI, and GMFSS. Once the updated
 catalog is deployed, stop any direct consumers of the retired files and
-run `node pkgs/services/local-models/archive-retired-models.mjs --preview` from
+run `node pkgs/services/local-models-engine/archive-retired-models.mjs --preview` from
 the Nix checkout on home. The helper plans missing Wan FLF and Qwen
 archive files from the configured scratch SSD. Use `--apply` to copy
 them with rsync and publish them at the pinned snapshot paths. Existing
@@ -438,7 +438,7 @@ ready, with where the scan found it, ready to send to Tohru as one message.
 `--json` prints the same results with every source location and unresolved
 call, and `ready` for the overall verdict. The command exits 0 only when every
 reference is ready and no load is unresolved, 1 otherwise, and 2 on a usage
-error or unreadable catalog. `--source-catalog FILE` (or
+error or when it can't check, as with an unreadable catalog. `--source-catalog FILE` (or
 `LOCAL_MODELS_SOURCE_CATALOG`) replaces the default
 `~/nix/pkgs/services/local-models/catalog.json`.
 
@@ -672,9 +672,19 @@ working or done status.
 
 ## Validation and rollout
 
-`nix build .#checks.x86_64-linux.local-models .#checks.x86_64-linux.local-models-activation`
-builds the Node package and runs fixture tests with generated files and
-loopback HTTP. The package check covers offline reuse, repair, import, resume,
+```bash
+nix build '.#local-models.tests.unit' '.#local-models.tests.run' '.#local-models.tests.commands' \
+  '.#checks.x86_64-linux.local-models-activation'
+```
+
+`local-models` is the command, written in Blood. It answers `preflight` and
+`status`, asks for copies and starts commands under `run`. It hands every other
+command to `local-models-engine`, the TypeScript program that owns the stores
+and that the host's sync, stage and rebalance services run directly. `run` also
+asks the engine which copy to load, and takes over its leases.
+
+`tests.commands` builds the engine and runs its fixture tests against the command,
+with generated files and loopback HTTP. They cover offline reuse, repair, import, resume,
 lock contention and recovery, Parquet reference extraction, and pruning. The
 activation check verifies the rendered systemd units and exercises dry runs,
 first and repeated activation, and the profile's sync policy in a temporary home.

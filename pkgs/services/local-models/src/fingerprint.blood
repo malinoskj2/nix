@@ -1,0 +1,121 @@
+namespace models
+
+// The host sync hashes the catalog as it understands it, without the keys it doesn't know in these places.
+const TIERS: [str; 2] = ["scratch", "install"]
+const TIER: [str; 6] = ["store", "maxBytes", "modelBelowBytes", "freeBytes", "mount", "mountSpec"]
+const MOUNT: [str; 2] = ["types", "source"]
+
+/// The identity that the host sync records in its readiness report for this catalog.
+fn fingerprint(catalog: std.json.Value) -> str {
+    let known = catalog.clone()
+    if catalog.get_view("cacheTiers") is .Some(tiers) {
+        let kept = broker.with(std.json.Value.parse("{}") ?? .Null, "scratch", .Null)
+        kept = broker.without(kept, "scratch")
+        for name in TIERS {
+            if tiers.get_view(name) is .Some(tier) {
+                let fields = only(tier, TIER)
+                if tier.get_view("mountSpec") is .Some(mount) { fields = broker.with(fields, "mountSpec", only(mount, MOUNT)) }
+                kept = broker.with(kept, name, fields)
+            }
+        }
+        known = broker.with(known, "cacheTiers", kept)
+    }
+    if catalog.get_view("storeMounts") is .Some(mounts) && mounts is .Object { keys, values } {
+        let kept = mounts.clone()
+        for i in 0..keys.len() { kept = broker.with(kept, keys[i], only(values[i], MOUNT)) }
+        known = broker.with(known, "storeMounts", kept)
+    }
+    digest(canonical(known))
+}
+
+fn text_fingerprint(text: str) -> str { digest(quoted(text)) }
+
+priv fn digest(text: str) -> str { std.enc.hex_str(std.crypto.sha256(std.bytes.of_str(text))) }
+
+priv fn only(object: std.json.Value, allowed: [str]) -> std.json.Value {
+    let kept = object.clone()
+    if object is .Object { keys, .. } {
+        for i in 0..keys.len() {
+            if !allowed.any({ name => name == keys[i] }) { kept = broker.without(kept, keys[i]) }
+        }
+    }
+    kept
+}
+
+/// JSON with sorted keys, spaces after separators and nothing outside ASCII.
+priv fn canonical(value: std.json.Value) -> str {
+    let text: str = ""
+    write_canonical(mut text, value)
+    text
+}
+
+priv fn write_canonical(mut text: str, value: std.json.Value) {
+    match value {
+        .Null => text.push("null"),
+        .Bool { value: flag } => text.push("$flag"),
+        .Number { value: number } => text.push(plain_number(number.text)),
+        .Str { value: words } => text.push(quoted(words)),
+        .List { items } => {
+            text.push("[")
+            for i in 0..items.len() {
+                if i > 0 { text.push(", ") }
+                write_canonical(mut text, items[i])
+            }
+            text.push("]")
+        },
+        .Object { keys, values } => {
+            let order: Vec<u64> = []
+            for i in 0..keys.len() { order.push(i) }
+            order.sort_by { (a: u64, b: u64) -> std.Ordering => keys[a].cmp(keys[b]) }
+            text.push("{")
+            for i in 0..order.len() {
+                if i > 0 { text.push(", ") }
+                text.push(quoted(keys[order[i]]))
+                text.push(": ")
+                write_canonical(mut text, values[order[i]])
+            }
+            text.push("}")
+        },
+    }
+}
+
+/// A number the way JavaScript prints it: whole numbers have no fraction or exponent.
+priv fn plain_number(text: str) -> str {
+    if text == "-0" { return "0" }
+    if std.bytes.of_str(text).all({ c => c == '-' || c >= '0' && c <= '9' }) { return text.clone() }
+    let number = std.num.parse_f64(text) ?? 0.0
+    if number == number.trunc() && number.abs() < 9_007_199_254_740_992.0 { return "${number.to_i64()}" }
+    std.json.Value.from_f64(number).encode()
+}
+
+priv fn quoted(text: str) -> str {
+    let out = "\""
+    for c in text.chars() {
+        let code: u32 = c
+        match code {
+            0x22 => out.push("\\\""),
+            0x5c => out.push("\\\\"),
+            0x08 => out.push("\\b"),
+            0x09 => out.push("\\t"),
+            0x0a => out.push("\\n"),
+            0x0c => out.push("\\f"),
+            0x0d => out.push("\\r"),
+            _ => if code >= 0x20 && code < 0x7f {
+                std.text.push_scalar(mut out, code)
+            } else if code > 0xffff {
+                let rest = code - 0x10000
+                push_escape(mut out, 0xd800 + (rest >> 10))
+                push_escape(mut out, 0xdc00 + (rest & 0x3ff))
+            } else {
+                push_escape(mut out, code)
+            },
+        }
+    }
+    out.push("\"")
+    out
+}
+
+priv fn push_escape(mut out: str, unit: u32) {
+    out.push("\\u")
+    for shift in [12u32, 8, 4, 0] { out.push("0123456789abcdef"[((unit >> shift) & 15).to_u64()..((unit >> shift) & 15).to_u64() + 1]) }
+}
