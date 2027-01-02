@@ -1,4 +1,6 @@
+import contextlib
 import importlib.util
+import io
 import os
 from pathlib import Path
 import shutil
@@ -131,6 +133,30 @@ class LaunchTest(SandboxSteamTest):
         self.assertEqual(env["SSL_CERT_FILE"], "/run/agent-egress/ca-bundle.crt")
         user = self.module.vdf.loads(self.module.LOGIN_USERS.read_text())["users"]["7656"]
         self.assertEqual(user["WantsOfflineMode"], "1")
+
+    def test_help_starts_nothing(self):
+        before = self.module.LOGIN_USERS.read_text()
+        for args in (["--help"], ["-h"], ["-silent", "--help"], ["--online", "-h"]):
+            output = io.StringIO()
+            with contextlib.redirect_stdout(output):
+                self.main(*args)
+            self.assertTrue(output.getvalue().startswith("Usage: sandbox-steam "), args)
+        self.assertEqual(self.calls, [])
+        self.assertIsNone(self.exec_call)
+        self.assertEqual(self.module.LOGIN_USERS.read_text(), before)
+
+    def test_online_counts_anywhere_before_the_separator(self):
+        self.display(0, SWAY_LOCK, "sway", 739)
+        for args, passed, offline in (
+            (["--online", "-silent"], ["-silent"], "0"),
+            (["-silent", "--online"], ["-silent"], "0"),
+            (["-applaunch", "1", "--", "--online", "--help"], ["-applaunch", "1", "--online", "--help"], "1"),
+        ):
+            with self.assertRaises(Executed):
+                self.main(*args)
+            self.assertEqual(self.exec_call[1][5:], passed)
+            user = self.module.vdf.loads(self.module.LOGIN_USERS.read_text())["users"]["7656"]
+            self.assertEqual(user["WantsOfflineMode"], offline)
 
     def test_refuses_when_display_up_fails(self):
         self.display(0, SWAY_LOCK, "sway", 739)
