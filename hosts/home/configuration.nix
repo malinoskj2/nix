@@ -374,6 +374,7 @@ in
         ];
     })
     nix-land
+    nix-land.bash
     orca-restart
     repo-land
     switch-and-reset-sandboxes

@@ -1,0 +1,87 @@
+namespace nixland
+
+const SHOWN_LINES: u64 = 40
+const FIRST_ERROR_BYTES: u64 = 200
+const DEPENDENCY_FAILED: str = "10"
+
+/// The first error a step wrote, from its own log rather than the landing's whole log.
+fn first_error(log: str) -> str needs { std.sys.Fs } {
+    let found = ""
+    landing.for_each_line(log) { line =>
+        if found.is_empty() && (line.starts_with("error") || line.starts_with("✘  ")) {
+            found = line[0..line.floor_char_boundary(FIRST_ERROR_BYTES)].clone()
+        }
+    }
+    found
+}
+
+/// The lines about failed builds in a build's log, for the person at the terminal.
+fn failure_lines(log: str) -> Vec<str> needs { std.sys.Fs } {
+    let shown: Vec<str> = []
+    landing.for_each_line(log) { line =>
+        let about_build = line.starts_with("error: Cannot build") || line.starts_with("error: builder for")
+            || line.trim_start().starts_with("Reason: builder") || line.starts_with("✘  ")
+        if about_build && shown.len() < SHOWN_LINES { shown.push(line.clone()) }
+    }
+    shown
+}
+
+/// The derivations whose own builder failed, not those that only lost a dependency, as Nix or iets
+/// reports them.
+pub struct FailedBuilds {
+    names: Vec<str> = []
+    /// The derivation the line before could not build, whose reason comes next.
+    awaiting: str = ""
+}
+
+fn failed_builds(log: str) -> Vec<str> needs { std.sys.Fs } {
+    let failed = FailedBuilds {}
+    landing.for_each_line(log) { line => failed.read(line) }
+    failed.names.sort()
+    failed.names.dedup()
+    failed.names.clone()
+}
+
+fn FailedBuilds.read(mut f: FailedBuilds, line: str) {
+    let status = status_in(line)
+    if quoted_after(line, "Cannot build '") is .Some(path) {
+        f.awaiting = ""
+        if status.is_empty() {
+            f.awaiting = path.clone()
+        } else if status != DEPENDENCY_FAILED {
+            f.add(path)
+        }
+        return
+    }
+    if !f.awaiting.is_empty() && line.trim_start().starts_with("Reason: builder failed") {
+        let path = f.awaiting.clone()
+        f.add(path)
+    }
+    f.awaiting = ""
+    let .Some(path) = quoted_after(line, "builder for '") else { return }
+    if line.starts_with("error: builder for '") || (!status.is_empty() && status != DEPENDENCY_FAILED) { f.add(path) }
+}
+
+fn FailedBuilds.add(mut f: FailedBuilds, path: str) {
+    let name = base_name(path)
+    let hashed = name.len() > 33 && name.byte(32) == '-'
+        && landing.every_byte(name[0..32]) { b => std.text.is_ascii_digit(b) || std.text.is_ascii_lower(b) }
+    let plain = if hashed { name[33..name.len()].clone() } else { path.clone() }
+    f.names.push(std.text.strip_suffix(plain, ".drv") ?? plain)
+}
+
+/// What stands between `opening` and the next quote.
+fn quoted_after(line: str, opening: str) -> Option<str> {
+    let pair = std.text.split_once(line, opening) catch { std.NotFound { .. } => return .None }
+    .Some(pair.after.split("'")[0].clone())
+}
+
+/// The number in iets's `(status N:`, or nothing.
+fn status_in(line: str) -> str {
+    let parts = line.split("(status ")
+    for i in 1..parts.len() {
+        let digits = parts[i].skip_bytes(0) { b => std.text.is_ascii_digit(b) }
+        if digits > 0 && parts[i][digits..parts[i].len()].starts_with(":") { return parts[i][0..digits].clone() }
+    }
+    ""
+}

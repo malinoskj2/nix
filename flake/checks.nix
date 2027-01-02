@@ -507,6 +507,8 @@
             safe-git = self'.packages.safe-git.tests.safe-git;
             safe-git-unit = self'.packages.safe-git.tests.unit;
             nix-land = self'.packages.nix-land.tests.landing;
+            nix-land-bash = self'.packages.nix-land.tests.bash;
+            nix-land-unit = self'.packages.nix-land.tests.unit;
             host-check-mapping =
               let
                 host = hostSystem: {

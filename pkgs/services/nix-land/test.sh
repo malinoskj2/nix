@@ -12,7 +12,7 @@ git config --global init.defaultBranch main
 git config --global hook.betterleaks-push-gate.event pre-push
 git config --global hook.betterleaks-push-gate.command true
 git config --global url."$root/origin.git".insteadOf git@example.com:nix.git
-printf '#!/bin/sh\nexit 0\n' >stubs/bot-sandbox-refresh
+printf '#!/bin/sh\necho "$@" >"%s/refreshed"\necho restarted a bot\n' "$root" >stubs/bot-sandbox-refresh
 
 cat >nix-stub.bash <<'STUB'
 set -u
@@ -169,7 +169,7 @@ chmod +x stubs/*
 export PATH=$root/stubs:$PATH
 
 setup() {
-  rm -rf origin.git nix switched nix-calls check-runs batch-runs checks oom-bump structure-error cgroup prepared fail-prepare bad-drv
+  rm -rf origin.git nix switched refreshed nix-calls check-runs batch-runs checks oom-bump structure-error cgroup prepared fail-prepare bad-drv
   mkdir checks oom-bump
   touch supports-prepare
   default_structure
@@ -232,6 +232,8 @@ if git -C nix rev-parse --verify --quiet refs/remotes/origin/gone; then
   exit 1
 fi
 [[ $(<prepared) == "$merged" && $(<switched) == "--activate-prepared $merged 00000000-0000-0000-0000-000000000001" ]]
+# Without --yes, bot-sandbox-refresh restarts nothing.
+[[ $(<refreshed) == --yes ]]
 git -C nix merge-base --is-ancestor "$reviewed" "$merged"
 if grep -qx host-home check-runs || git -C nix rev-parse --verify --quiet refs/nix-land/prepare; then exit 1; fi
 if git -C nix worktree list --porcelain | grep -v "^worktree $root/nix$" | grep -q '^worktree '; then
@@ -265,7 +267,11 @@ if grep -qx host-home check-runs || git -C nix rev-parse --verify --quiet refs/n
 
 setup
 out=$(land --no-switch work --expect "$(work_sha)")
-[[ $out == LANDED* && ! -e prepared && ! -e switched && $(grep -cx host-home check-runs) == 1 ]]
+[[ $out == LANDED* && ! -e prepared && ! -e switched && ! -e refreshed && $(grep -cx host-home check-runs) == 1 ]]
+
+setup
+out=$(land --no-refresh work --expect "$(work_sha)")
+[[ $out == LANDED* && -e switched && ! -e refreshed ]]
 
 setup
 git -C nix commit --quiet --allow-empty -m unpushed

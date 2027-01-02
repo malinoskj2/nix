@@ -1,0 +1,116 @@
+namespace nixland
+
+const WORKTREE_FILE_BYTES: u64 = 65_536
+
+/// The commit to land and the name it lands under.
+pub struct Found {
+    branch: str
+    sha: str
+}
+
+/// Resolves the branch or worktree, and refuses it when it is no longer at the expected commit.
+fn find_source(mut s: landing.Session, o: Options, repo: str) -> Found needs { landing.World } fails { landing.Stopped } {
+    let (branch, ref, place) = match o.source {
+        .Branch { name } => (name.clone(), "refs/heads/$name", "refs/heads/$name"),
+        .Worktree { path } => {
+            let (name, full) = linked_worktree(mut s, repo, path)?
+            ("worktree/$name", "worktrees/$name/HEAD", full)
+        },
+    }
+    let .Some(sha) = commit_at(mut s, repo, ref)? else { fail preflight("cannot resolve $ref to a commit") }
+    if sha != o.expected { fail preflight("expected pinned commit ${o.expected}, found $sha in $place") }
+    Found { branch, sha }
+}
+
+/// The name of a linked worktree in the repository, and its full path. Its files are read as data
+/// and HEAD is resolved from the guarded repository, since Git in the worker's directory could
+/// load a config of its own.
+fn linked_worktree(mut s: landing.Session, repo: str, path: str) -> (str, str)
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let full = std.sys.Fs.resolve(path) catch { std.sys.IoError { .. } => fail preflight("worktree path does not exist") }
+    let _ = std.sys.Fs.stat(full) catch { std.sys.IoError { .. } => fail preflight("worktree path does not exist") }
+    let .Some(admins) = s.run(git(repo, ["rev-parse", "--path-format=absolute", "--git-path", "worktrees"]))?.text() else {
+        fail preflight("cannot find the worktrees of $repo")
+    }
+    let gitfile = "$full/.git"
+    let .Some(pointer) = landing.read_regular(gitfile, WORKTREE_FILE_BYTES) else {
+        fail preflight("$full is not a linked worktree")
+    }
+    if !pointer.contains("\n") { fail preflight("cannot read $gitfile") }
+    let name = std.text.strip_prefix(pointer.split("\n")[0], "gitdir: $admins/") ?? ""
+    if name.is_empty() || name.contains("/") || !s.run(git("", ["check-ref-format", "refs/heads/worktree/$name"]))?.ok() {
+        fail preflight("$full is not linked to $repo")
+    }
+    if !is_registered("$admins/$name", gitfile) { fail preflight("$full is not registered in $repo") }
+    (name, full)
+}
+
+/// Whether the repository's own record of a worktree points back at it, with no links on the way.
+fn is_registered(admin: str, gitfile: str) -> bool needs { landing.World } {
+    let found: Option<bool> = try {
+        landing.is_dir(std.os.lstat(admin)?) && landing.is_regular(std.os.lstat("$admin/HEAD")?)
+    }
+    (found ?? false)
+        && landing.without_newlines(landing.read_regular("$admin/gitdir", WORKTREE_FILE_BYTES) ?? "") == gitfile
+}
+
+/// Merges the pinned commit into main in a clone outside every sandbox mount: a linked worktree's
+/// own records would sit in `.git/worktrees`, which sandboxes write. Fetching also checks the
+/// hash of every object.
+fn merge_source(mut s: landing.Session, o: Options, repo: str, source: Found) -> Merge
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let .Some(base) = commit_at(mut s, repo, "refs/heads/main")? else { fail preflight("no local main") }
+    if !o.dry_run { check_origin(mut s, repo, base)? }
+    let Found { branch, sha } = source.clone()
+    if s.run(git(repo, ["merge-base", "--is-ancestor", sha.clone(), base.clone()]))?.ok() {
+        fail preflight("$branch is already in main")
+    }
+    let .Some(behind) = s.run(git(repo, ["rev-list", "--count", "$sha..$base"]))?.text() else {
+        fail preflight("cannot compare $branch with main")
+    }
+    s.say("$branch at ${sha[0..12]}, main at ${base[0..12]}, branch is $behind commit(s) behind main")
+
+    let clone = s.private_dir(TOOL) catch { std.sys.IoError { .. } => fail preflight("cannot create the temporary clone") }
+    let steps = [
+        git("", ["init", "--quiet", "--template=", clone.clone()]),
+        git(clone, [
+            "fetch", "--quiet", "--no-tags", repo.clone(), "refs/heads/main:refs/land/main", "$sha:refs/land/branch",
+        ]),
+    ]
+    for step in steps { if !s.run(logged(step))?.ok() { fail preflight("cannot create the temporary clone") } }
+    if !is_at(mut s, clone, "refs/land/main", base)? || !is_at(mut s, clone, "refs/land/branch", sha)? {
+        fail preflight("main or the branch moved while cloning; run nix-land again")
+    }
+    if !s.run(logged(git(clone, ["branch", "--", branch.clone(), sha.clone()])))?.ok() {
+        fail preflight("cannot create the landing branch")
+    }
+    if !s.run(logged(git(clone, ["switch", "--quiet", "--detach", base.clone()])))?.ok() {
+        fail preflight("cannot check out main in the clone")
+    }
+
+    s.say("merging $branch into main")
+    if !s.run(logged(git(clone, ["merge", "--no-edit", sha.clone(), "-m", "Merge branch '$branch'"])))?.ok() {
+        let conflicts = s.run(git(clone, ["diff", "--name-only", "--diff-filter=U"]))?.text() ?? ""
+        if conflicts.is_empty() { fail landing.stopped("merge", "git merge failed; see the log") }
+        let files = conflicts.lines()
+        files.truncate(10)
+        fail landing.stopped("merge", "$branch is $behind commit(s) behind main and conflicts with it in: ${std.text.join(files, ",")}; rebase it on main")
+    }
+    let .Some(merged) = commit_at(mut s, clone, "HEAD")? else { fail landing.stopped("merge", "cannot read the merged commit") }
+    Merge { repo: repo.clone(), branch, base, merged, clone }
+}
+
+/// Fetches origin, and refuses a local main that differs from it: that holds commits nobody
+/// pushed, possibly a sandbox's. Pruning happens here because sandboxes can't rewrite packed-refs.
+fn check_origin(mut s: landing.Session, repo: str, base: str) needs { landing.World } fails { landing.Stopped } {
+    s.say("fetching origin")
+    if !s.run(logged(git(repo, ["fetch", "--quiet", "--prune", "origin"])))?.ok() {
+        fail preflight("git fetch --prune origin failed")
+    }
+    let .Some(remote) = commit_at(mut s, repo, "refs/remotes/origin/main")? else { fail preflight("origin has no main") }
+    if remote != base { fail preflight("local main ($base) is not origin/main ($remote); reconcile them first") }
+}

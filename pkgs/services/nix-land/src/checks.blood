@@ -1,0 +1,145 @@
+namespace nixland
+
+const CHECKS: [str; 4] = ["no-committed-secrets", "betterleaks-allowlist", "rust-lints-library", "ts-lints"]
+const PREPARE_REF: str = "refs/nix-land/prepare"
+const HASH_LETTERS: str = "0123456789abcdefghijklmnopqrstuvwxyz"
+
+/// The Nix steps of one landing, which read nothing but the merged commit.
+pub struct Checks {
+    memory: Memory
+    merge: Merge
+    flake: str
+    system: str = ""
+    /// Where the latest builds stay linked. The links outlive the clone and the sweep of `.tmp`.
+    roots: str = ""
+    /// What the step that ran last printed and logged. Both can be larger than memory should hold.
+    out: str
+    err: str
+}
+
+fn Checks.start(mut s: landing.Session, memory: Memory, merge: Merge) -> Checks
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let dir = s.private_dir("nix-land-step") catch { std.sys.IoError { .. } => fail preflight("cannot create a temporary log") }
+    let plain = landing.every_byte(merge.clone) { b => std.text.is_ascii_alnum(b) || b == '/' || b == '.' || b == '_' || b == '-' }
+    if !plain {
+        fail check_failed("the temporary clone's path ${merge.clone} has characters nix-land won't quote")
+    }
+    Checks {
+        memory: memory.clone(),
+        merge: merge.clone(),
+        flake: "git+file://${merge.clone}?rev=${merge.merged}",
+        out: "$dir/out",
+        err: "$dir/err",
+    }
+}
+
+fn check_failed(reason: str) -> landing.Stopped { landing.stopped("flake-check", reason) }
+
+/// Validates the flake's structure and outputs, then builds the checks that are not hosts.
+fn Checks.run_checks(mut c: Checks, mut s: landing.Session) needs { landing.World } fails { landing.Stopped } {
+    c.system = c.step(mut s, "reading the local system", ["config", "show", "system"])?
+    if !is_system(c.system) { fail check_failed("unexpected local system ${c.system}") }
+    c.check_structure(mut s)?
+
+    let .Some(home) = std.sys.Env.var_non_empty("HOME") else { fail check_failed("HOME is not set") }
+    c.roots = "$home/.local/state/nix-land"
+    std.sys.Fs.make_dir_all(c.roots) catch { std.sys.IoError { .. } => fail check_failed("cannot create ${c.roots}") }
+    let targets: Vec<str> = []
+    for name in CHECKS { targets.push("${c.flake}#checks.${c.system}.$name") }
+    if c.build(mut s, "non-host checks", 4, "checks", targets)? { return }
+    let failed = failed_builds(c.err)
+    for line in failure_lines(c.err) { std.sys.Stdio.eprintln(line) }
+    fail check_failed(if failed.is_empty() { "no build failed; ${first_error(c.err)}" } else {
+        "failed builds: ${std.text.join(failed, ", ")}"
+    })
+}
+
+/// Builds home as the flake's own check, for a landing that doesn't switch to it.
+fn Checks.build_home(mut c: Checks, mut s: landing.Session) needs { landing.World } fails { landing.Stopped } {
+    let check = "checks.${c.system}.host-home"
+    s.say("building $check")
+    if !c.build(mut s, check, 1, "home", ["${c.flake}#$check"])? {
+        fail check_failed("$check failed: ${first_error(c.err)}")
+    }
+}
+
+/// Has the host-switch service build home from this exact commit and derivation, and answers the
+/// ID that activates it.
+fn Checks.prepare_home(mut c: Checks, mut s: landing.Session) -> str needs { landing.World } fails { landing.Stopped } {
+    s.say("evaluating home's derivation")
+    let wanted = "${c.flake}#nixosConfigurations.home.config.system.build.toplevel.drvPath"
+    let derivation = c.step(mut s, "evaluating home's derivation", ["eval", "--raw", "--pure-eval", wanted])?
+    if !landing.is_derivation(derivation, "/nix/store", HASH_LETTERS) {
+        fail check_failed("unexpected home derivation $derivation")
+    }
+    let merged = c.merge.merged.clone()
+    // The service copies the commit from this ref into its own repository.
+    let import = git(c.merge.repo, [
+        "fetch", "--quiet", "--no-tags", "--no-write-fetch-head", c.merge.clone.clone(), "+$merged:$PREPARE_REF",
+    ])
+    if !s.run(logged(import))?.ok() { fail check_failed("cannot import $merged for the home build") }
+    let _ = c.memory.gate(mut s, "building home")?
+    s.say("preparing home at $merged")
+    let prepared = c.capture(mut s, move landing.call(["host-switch", "--prepare", merged.clone(), derivation]))?
+    s.append(c.out)
+    s.append(c.err)
+    if !prepared { fail check_failed("home preparation failed for $merged: ${landing.last_line(landing.read_text(c.err))}") }
+    let id = landing.without_newlines(landing.read_text(c.out))
+    if !landing.is_uuid(id) { fail check_failed("host-switch did not return a preparation ID for $merged") }
+    id
+}
+
+/// Runs one evaluation and answers what it printed.
+fn Checks.step(mut c: Checks, mut s: landing.Session, what: str, args: Vec<str>) -> str
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let _ = c.memory.gate(mut s, what)?
+    s.note("$TOOL: $what")
+    let worked = c.capture(mut s, move c.nix(args))?
+    s.append(c.err)
+    if !worked { fail check_failed("$what failed: ${first_error(c.err)}") }
+    landing.without_newlines(landing.read_text(c.out))
+}
+
+/// Builds `targets` with what memory allows, and once more with the least when that runs out.
+fn Checks.build(mut c: Checks, mut s: landing.Session, what: str, job_limit: i64, link: str, targets: Vec<str>) -> bool
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    let smallest = false
+    loop {
+        let room = c.memory.gate(mut s, what)?
+        let size = if smallest { SMALLEST } else { c.memory.budget(room, job_limit) }
+        let flags = "--max-jobs ${size.jobs} --cores ${size.cores}"
+        s.say("$what ($flags)")
+        s.note("$TOOL: $what $flags")
+        let kills: Option<i64> = if size == SMALLEST { .None } else { c.memory.oom_kills() }
+        let args: Vec<str> = ["build", "--max-jobs", "${size.jobs}", "--cores", "${size.cores}", "--print-build-logs",
+            "--pure-eval", "--out-link", "${c.roots}/$link"]
+        args.append_cloned(targets)
+        let worked = c.capture(mut s, move c.nix(args))?
+        s.append(c.err)
+        if worked { break true }
+        if size == SMALLEST || !c.memory.ran_out(kills, c.err) { break false }
+        let again = "$what hit memory limits; retrying with --max-jobs 1 --cores 4"
+        s.say(again)
+        s.note("$TOOL: $again")
+        smallest = true
+    }
+}
+
+fn Checks.nix(c: Checks, args: Vec<str>) -> landing.Call {
+    let argv: Vec<str> = ["nix"]
+    argv.append_cloned(args)
+    landing.Call { argv, name: "nix ${args[0]}", cwd: c.merge.clone.clone() }
+}
+
+fn Checks.capture(c: Checks, mut s: landing.Session, move call: landing.Call) -> bool
+    needs { landing.World }
+    fails { landing.Stopped }
+{
+    s.run(landing.Call { out: .File { path: c.out.clone() }, err: .File { path: c.err.clone() }, ..call })?.ok()
+}

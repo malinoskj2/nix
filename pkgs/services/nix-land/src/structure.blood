@@ -1,0 +1,64 @@
+namespace nixland
+
+/// What `structure.nix` lists of a flake.
+pub struct Structure {
+    problems: Vec<str>
+    checks: Vec<str>
+    hosts: Vec<str>
+}
+
+/// Validates the lock file and every output of the pinned flake in one pure evaluation. That can't
+/// import even a store path, so the expression goes in as text.
+fn Checks.check_structure(mut c: Checks, mut s: landing.Session) needs { landing.World } fails { landing.Stopped } {
+    let path = std.sys.Env.var_non_empty("NIX_LAND_STRUCTURE") ?? ""
+    let expression = landing.without_newlines(landing.read_text(path))
+    if expression.is_empty() { fail check_failed("cannot read $path") }
+    s.say("evaluating flake structure and outputs for ${c.system}")
+    // `--no-update-lock-file` makes an incomplete flake.lock fail here. Under iets it also makes
+    // this one call fall back to Nix, which is why the builds leave it out.
+    let listing = c.step(mut s, "evaluating flake structure and outputs", [
+        "eval", "--json", "--pure-eval", "--no-update-lock-file", "--expr",
+        "($expression\n) { flake = \"${c.flake}\"; system = \"${c.system}\"; }",
+    ])?
+    s.note(listing)
+    let .Some(found) = Structure.parse(listing) else { fail check_failed("the flake's output listing is incomplete") }
+    if !found.problems.is_empty() { fail check_failed("flake structure: ${std.text.join(found.problems, "; ")}") }
+    if !found.hosts.contains("home") || !found.checks.contains("host-home") {
+        fail check_failed("nixosConfigurations.home and checks.${c.system}.host-home are required")
+    }
+    for name in CHECKS { if !found.checks.contains(name) { fail check_failed("checks.${c.system}.$name is missing") } }
+}
+
+fn Structure.parse(text: str) -> Option<Structure> {
+    let parsed: Option<std.json.Value> = try { std.json.Value.parse(text)? }
+    let .Some(listing) = parsed else { return .None }
+    for name in ["packages", "devShells", "apps"] { if strings_in(listing, name).is_none() { return .None } }
+    if !(listing.get_view("formatter") is .Some(formatter)) || !formatter.is_bool() { return .None }
+    let .Some(problems) = strings_in(listing, "problems") else { return .None }
+    let .Some(checks) = strings_in(listing, "checks") else { return .None }
+    let .Some(hosts) = strings_in(listing, "hosts") else { return .None }
+    .Some(Structure { problems, checks, hosts })
+}
+
+fn strings_in(listing: std.json.Value, name: str) -> Option<Vec<str>> {
+    let .Some(list) = listing.get_view(name) else { return .None }
+    if !list.is_array() { return .None }
+    let found: Vec<str> = []
+    for i in 0..list.len() {
+        let text: Option<str> = if list.at_view(i) is .Some(entry) { entry.as_str() } else { .None }
+        let .Some(string) = text else { return .None }
+        found.push(string)
+    }
+    .Some(found)
+}
+
+/// Whether `text` is a platform name such as `x86_64-linux`.
+fn is_system(text: str) -> bool {
+    let parts = text.split("-")
+    if parts.len() != 2 { return false }
+    for part in parts {
+        let plain = landing.every_byte(part) { b => std.text.is_ascii_lower(b) || std.text.is_ascii_digit(b) || b == '_' }
+        if !plain { return false }
+    }
+    true
+}
