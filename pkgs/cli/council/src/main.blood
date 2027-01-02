@@ -1,0 +1,90 @@
+namespace council
+
+const TOOL: str = "council"
+const MAX_PROMPT: u64 = 400_000
+
+const PREAMBLE: str = "You are one member of a review council. Two other models answer the same request independently, and the caller weighs all three.
+Work read-only: never edit, create or delete files, commit, push or change any state. Reading files and running read-only commands is fine.
+Answer from the repository and the context given here: don't search the web or fetch URLs, and keep your investigation proportionate, since the caller is waiting on all three answers.
+Answer the request below. For a review, list each finding with its location, what is wrong, a concrete failure scenario and your confidence. Say plainly when you find nothing.
+"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Ask Codex, Claude and Gemini the same question in parallel.\n\nThe members work read-only in the current folder, and each run costs one agent session per member. Every answer is kept in full in the run's folder. Standard output has the status lines and the answers, shortened to 9,000 bytes.",
+    after_help: "Exit codes: 0 when every member answered, 3 when some failed, 4 when all failed, 2 for a refused command line, 1 for anything else.\n\nExample:\n  council --prompt-file .tmp/council-request.md --context-file .tmp/change.diff",
+)
+pub struct Args {
+    @cli.Command(value_name: "FILE", help: "The request: what to review or decide, why, and what to focus on")
+    prompt_file: str
+    @cli.Command(value_name: "FILE", help: "A diff, file list or other material to send along; may be repeated")
+    context_file: Vec<str>
+    @cli.Command(alias: "out-dir", value_name: "DIR", help: "Folder to create for the run [default: a new one in .tmp/council at the top of the checkout]")
+    out: Option<str>
+    @cli.Command(value_name: "SECONDS", default: "900", help: "How long each member may take")
+    timeout: u64
+    @cli.Command(value_name: "LIST", default: "codex,claude,gemini", help: "Members to ask, separated by commas")
+    members: str
+}
+
+pub fn main() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Stdio }
+{
+    let code: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
+    let refused = provide { std.tasks.PoolTasks } {
+        kit.run<Args>(TOOL) { args => try { code.store(convene(args, this_host())?, .SeqCst) } }
+    }
+    if refused != 0 { refused } else { code.load(.SeqCst).to_u8() }
+}
+
+/// Asks the members and prints the report. Answers the exit code.
+fn convene(args: Args, host: Host) -> u64
+    needs { std.sys.Clock, std.sys.Fs, std.sys.ProcSys, std.sys.Process, std.sys.Random, std.sys.Stdio, std.tasks.Tasks }
+    fails { kit.Failed }
+{
+    let members = members_in(args.members)?
+    if args.timeout == 0 { fail kit.usage("--timeout must be at least 1 second") }
+    let prompt = prompt_from(args.prompt_file, args.context_file)?
+    let folder = run_folder(args.out ?? "")?
+    let prompt_file = "$folder/prompt.md"
+    write_private(prompt_file, prompt)?
+
+    let request = Request { prompt, prompt_file, folder: folder.clone(), timeout_s: args.timeout, host: host.clone() }
+    let distinct: Vec<Member> = []
+    for member in members { if !distinct.contains(member) { distinct.push(member) } }
+    let answers = std.tasks.for_n_bounded(distinct.len(), distinct.len()) { i => ask(distinct[i], request) }
+    let results: Vec<Outcome> = []
+    for member in members { for answer in answers { if answer.member == member { results.push(answer.clone()) } } }
+    report(results, folder)?
+
+    let failed = results.len()
+    for result in results { if result.status == "ok" { failed -= 1 } }
+    if failed == 0 { 0 } else if failed == results.len() { 4 } else { 3 }
+}
+
+fn members_in(list: str) -> Vec<Member> fails { kit.Failed } {
+    let members: Vec<Member> = []
+    for part in list.split(",") {
+        match part.trim() {
+            "" => {},
+            "codex" => members.push(.Codex),
+            "claude" => members.push(.Claude),
+            "gemini" => members.push(.Gemini),
+            other => fail kit.usage("--members has '$other'; choose from codex, claude and gemini"),
+        }
+    }
+    if members.is_empty() { fail kit.usage("--members is empty; choose from codex, claude and gemini") }
+    members
+}
+
+fn prompt_from(request: str, contexts: [str]) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let size = size_of(request)?
+    for path in contexts { size += size_of(path)? }
+    if size > MAX_PROMPT { fail kit.usage("the prompt and context are $size bytes, over $MAX_PROMPT; pass less context") }
+    let parts: Vec<str> = [PREAMBLE, "## Request\n\n${strict_text(request)?}"]
+    for path in contexts {
+        let place = std.sys.Fs.resolve(path) ?? path.clone()
+        parts.push("## Context: $place\n\n${strict_text(path)?}")
+    }
+    std.text.join(parts, "\n\n")
+}

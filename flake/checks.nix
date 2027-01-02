@@ -468,7 +468,7 @@
                   node ${../users/jesse/check-agent-instructions.ts} "$MANIFEST"
                   touch "$out"
                 '';
-            council = self'.packages.council.tests.council;
+            council = self'.packages.council.tests.unit;
             qwen-prompt = self'.packages.qwen-prompt.tests.launchers;
             basalt-pack-identity = self'.packages.basalt.tests.packIdentity;
             agent-sandbox-node = self'.packages.agent-sandbox.nodeTests;
