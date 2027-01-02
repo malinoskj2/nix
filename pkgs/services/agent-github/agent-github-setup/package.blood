@@ -1,0 +1,9 @@
+Package {
+    name: "agent-github-setup"
+    entry: "setup.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Random, .Stdio]
+    deps: [
+        Dep { name: "kit", caps: [.Env, .Process, .Stdio] }
+        Dep { name: "broker", caps: [.Env, .Fs, .Net] }
+    ]
+}

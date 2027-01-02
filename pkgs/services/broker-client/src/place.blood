@@ -1,0 +1,100 @@
+namespace broker
+
+/// The socket named in the environment variable `name`, or else the first of `usual` that
+/// exists, or else the last.
+pub fn socket_path(name: str, usual: [str]) -> str needs { std.sys.Env, std.sys.Fs } {
+    if setting(name) is .Some(path) { return path }
+    for path in usual { if exists(path) { return path.clone() } }
+    usual[usual.len() - 1].clone()
+}
+
+/// An environment variable's value, or `.None` when it is unset or empty.
+pub fn setting(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+pub fn exists(path: str) -> bool needs { std.sys.Fs } { std.sys.Fs.exists(path) ?? false }
+
+/// The current folder with every link resolved.
+pub fn here() -> str needs { std.sys.Fs } fails { std.sys.IoError } { std.sys.Fs.resolve(".")? }
+
+/// The closest folder from `start` upward that is a Git worktree.
+pub fn worktree(start: str) -> Option<str> needs { std.sys.Fs } {
+    let dir = start.clone()
+    loop {
+        if exists(std.path.join(dir, ".git")) { return .Some(dir) }
+        let parent: Option<str> = try std.path.parent(dir)
+        let .Some(above) = parent else { return .None }
+        if above == dir { return .None }
+        dir = above
+    }
+}
+
+/// A new folder whose name starts with `start` and that only this user can open. The caller
+/// removes it. A name somebody else took is never used.
+pub fn private_folder(start: str) -> str needs { std.sys.Fs } fails { std.sys.IoError } {
+    let (process, first) = std.sys.Fs.temp_seed("")
+    for attempt in 0..100 {
+        let path = "$start-$process-${first.wrapping_add(attempt)}"
+        match try std.sys.Fs.create_dir_mode(path, 0o700) {
+            .Ok(_) => return path,
+            .Err(std.sys.IoError { kind: .Exists, .. }) => continue,
+            .Err(e) => fail e,
+        }
+    }
+    fail std.sys.io(.Exists, start)
+}
+
+/// `name` in the folder for temporary files.
+pub fn temporary(name: str) -> str needs { std.sys.Env } { std.path.join(std.sys.temp_dir(), name) }
+
+/// Who asks, for a broker's log.
+pub fn caller(cwd: str, root: str) -> std.json.Value needs { std.sys.Env } {
+    let caller = std.json.object()
+    caller.push("cwd", text(cwd))
+    caller.push("root", text(root))
+    caller.push("sandbox", text(std.sys.Env.hostname() ?? ""))
+    caller.push("session", text(std.sys.Env.var("ORCA_WORKTREE_ID") ?? ""))
+    caller.finish()
+}
+
+/// The bot whose home is the current folder: a real folder directly in `~/.orca/bots`. Host
+/// commands pick a bot's socket by this, so a link into or out of that folder never counts.
+pub fn bot_here() -> Option<str> needs { std.sys.Env, std.sys.Fs } {
+    let .Some(home) = setting("HOME") else { return .None }
+    let .Some(current) = resolved(".") else { return .None }
+    let .Some(bots) = resolved(std.path.join(home, ".orca/bots")) else { return .None }
+    let cwd = current.clone()
+    if setting("PWD") is .Some(logical) && logical.starts_with("/") && resolved(logical) == .Some(current.clone()) {
+        cwd = std.path.normalize(logical)
+    }
+    let parent: Option<str> = try std.path.parent(cwd)
+    let .Some(above) = parent else { return .None }
+    if resolved(above) != .Some(bots.clone()) { return .None }
+    let name = std.path.file_name(cwd) ?? ""
+    let folder = std.path.join(bots, name)
+    if !is_bot_name(name) || is_link(folder) || current != folder { return .None }
+    .Some(name)
+}
+
+/// Lower-case letters, digits and hyphens after a first letter, at most 32 in all.
+pub fn is_bot_name(name: str) -> bool {
+    if name.is_empty() || name.len() > 32 || !is_lower(name.byte(0)) { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if !is_lower(c) && !is_digit(c) && c != '-' { return false }
+    }
+    true
+}
+
+pub fn is_digit(c: u8) -> bool { c >= '0' && c <= '9' }
+
+priv fn is_lower(c: u8) -> bool { c >= 'a' && c <= 'z' }
+
+priv fn resolved(path: str) -> Option<str> needs { std.sys.Fs } { try std.sys.Fs.resolve(path) }
+
+priv fn is_link(path: str) -> bool needs { std.sys.Fs } {
+    let found: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+    found is .Some(stat) && stat.kind == .Symlink
+}

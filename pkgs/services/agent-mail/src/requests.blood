@@ -1,0 +1,170 @@
+namespace mail
+
+/// Just under the two minutes after which an agent's shell tool gives up, so that an agent still
+/// sees what to do about a send whose outcome is unknown.
+const PATIENCE: u64 = 90
+
+const MAX_TEXT: u64 = 1_048_576
+
+fn request_for(args: Args) -> std.json.Value
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if args.agent is .Some && args.action is .Grant | .Expect | .Revoke {
+        fail kit.usage("--agent before the command chooses a mailbox, which grant, expect and revoke don't use")
+    }
+    let request = std.json.object()
+    match args.action {
+        .Identity { action, .. } => request.push("op", broker.text(if action is .Create { "identity-create" } else { "identity-status" })),
+        .List { unread, limit, .. } => {
+            request.push("op", broker.text("list"))
+            request.push("new", .Bool { value: unread })
+            request.push("limit", std.json.Value.from_u64(limit))
+        },
+        .Read { id, .. } => {
+            request.push("op", broker.text("get"))
+            request.push("id", broker.text(id))
+        },
+        .Send { to, cc, subject, text, text_file, reply_to, grant, .. } => {
+            if to.is_empty() { fail kit.usage("send needs --to; run '$TOOL send --help'") }
+            request.push("op", broker.text("send"))
+            request.push("to", texts(to))
+            request.push("cc", texts(cc))
+            request.push("subject", broker.text(subject))
+            request.push("text", broker.text(body(text, text_file)?))
+            push_unless_empty(mut request, "replyTo", reply_to)
+            push_unless_empty(mut request, "grant", grant)
+        },
+        .Sent { .. } => request.push("op", broker.text("sent")),
+        .Grants { all, .. } => {
+            request.push("op", broker.text("grants"))
+            if all { request.push("agent", if args.agent is .Some(agent) { broker.text(agent) } else { std.json.Value.Null }) }
+        },
+        .Grant { agent, purpose, ttl, to, senders, max_sends, .. } => {
+            if to.is_empty() { fail kit.usage("grant needs --to; run '$TOOL grant --help'") }
+            push_grant(mut request, agent, purpose, ttl)?
+            request.push("to", texts(to))
+            request.push("from", texts(senders))
+            request.push("maxSends", std.json.Value.from_u64(max_sends))
+        },
+        .Expect { agent, purpose, ttl, senders, .. } => {
+            if senders.is_empty() { fail kit.usage("expect needs --from; run '$TOOL expect --help'") }
+            push_grant(mut request, agent, purpose, ttl)?
+            request.push("to", broker.list([]))
+            request.push("from", texts(senders))
+            request.push("maxSends", std.json.Value.from_u64(0))
+        },
+        .Revoke { id, .. } => {
+            request.push("op", broker.text("revoke"))
+            request.push("id", broker.text(id))
+        },
+    }
+    request.finish()
+}
+
+priv fn texts(words: [str]) -> std.json.Value { broker.list([broker.text(word) for word in words]) }
+
+priv fn push_unless_empty(mut request: std.json.ObjectBuilder, key: str, given: Option<str>) {
+    if given is .Some(value) && !value.is_empty() { request.push(key, broker.text(value)) }
+}
+
+priv fn push_grant(mut request: std.json.ObjectBuilder, agent: str, purpose: str, ttl: str) fails { kit.Failed } {
+    request.push("op", broker.text("grant"))
+    request.push("agent", broker.text(agent))
+    request.push("purpose", broker.text(purpose))
+    request.push("ttl", std.json.Value.from_u64(seconds_of(ttl)?))
+}
+
+fn seconds_of(ttl: str) -> u64 fails { kit.Failed } {
+    let wrong = "--ttl takes seconds or a number with s, m, h or d, not '$ttl'"
+    if ttl.is_empty() { fail kit.usage(wrong) }
+    let end = ttl.len() - 1
+    let (digits, unit) = match ttl.byte(end) {
+        's' => (ttl[0..end].clone(), 1u64),
+        'm' => (ttl[0..end].clone(), 60u64),
+        'h' => (ttl[0..end].clone(), 3600u64),
+        'd' => (ttl[0..end].clone(), 86400u64),
+        _ => (ttl.clone(), 1u64),
+    }
+    let count: Option<u64> = try std.num.parse_u64(digits)
+    let .Some(number) = count else { fail kit.usage(wrong) }
+    if number > 1_000_000_000 { fail kit.usage(wrong) }
+    number * unit
+}
+
+fn body(text: Option<str>, file: Option<str>) -> str needs { std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    if text is .Some(given) { return given.clone() }
+    let path = file ?? ""
+    let bytes = try {
+        if path.is_empty() || path == "-" {
+            std.sys.Stdio.read_all_bytes(MAX_TEXT)?
+        } else {
+            let bytes = std.bytes.Bytes.new()
+            std.sys.Fs.read_into(path, mut bytes)?
+            bytes
+        }
+    } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read the message text from ${if path.is_empty() || path == "-" { "standard input" } else { path }}: ${kind.message()}"),
+    }
+    let decoded: Option<str> = try bytes.to_str()
+    let .Some(words) = decoded else { fail kit.failed("the message text must be valid UTF-8") }
+    words.replace("\r\n", "\n").replace("\r", "\n")
+}
+
+fn in_sandbox() -> bool needs { std.sys.Env } { broker.setting("AGENT_MAIL_SOCKET") is .Some }
+
+fn root() -> str needs { std.sys.Env } { broker.setting("AGENT_MAIL_ROOT") ?? "/run/agent-broker/mail" }
+
+/// The socket of the chosen mailbox: the sandbox's own, or on the host that of `agent` or of the
+/// bot home this runs in. The broker takes the socket as the caller's identity.
+fn mailbox(agent: Option<str>) -> str needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let chosen = agent ?? ""
+    if broker.setting("AGENT_MAIL_SOCKET") is .Some(path) {
+        if !chosen.is_empty() {
+            fail kit.failed("--agent only works on the host; this sandbox's mailbox is fixed by its launcher")
+        }
+        if !broker.exists(path) {
+            fail kit.failed("this sandbox has no mailbox: only bots get one (launched from ~/.orca/bots/<name>); workers have none")
+        }
+        return path
+    }
+    let found: Option<str> = if chosen.is_empty() { broker.bot_here() } else { .Some(chosen.clone()) }
+    let .Some(bot) = found else {
+        fail kit.failed("no mailbox for this session: only bots have one, found from a bot home (~/.orca/bots/<name>); workers have none")
+    }
+    if !broker.is_bot_name(bot) { fail kit.failed("bad agent name '$bot'") }
+    let path = "${root()}/agent/$bot/mail.sock"
+    if !broker.exists(path) {
+        fail kit.failed("no mailbox socket for $bot at $path; is agent-broker-mail running and $bot in agentBroker.mail.agents?")
+    }
+    path
+}
+
+fn control_socket() -> str needs { std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    if in_sandbox() {
+        fail kit.failed("grants are recorded on the host, never from a sandbox. Ask Jesse in chat; he runs the agent-mail grant command on the host (or asks Tohru to in a desktop chat)")
+    }
+    let path = "${root()}/control.sock"
+    if !broker.exists(path) {
+        fail kit.failed("the mail broker's control socket $path is missing; check systemctl status agent-broker-mail")
+    }
+    path
+}
+
+fn ask(path: str, request: std.json.Value, is_send: bool) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let reply = broker.ask(path, request.encode(), broker.Asking { seconds: PATIENCE, half_close: false }) catch {
+        lost => {
+            let next = if is_send && lost.may_have_acted() {
+                "The message may have been sent: check '$TOOL sent' before sending it again"
+            } else {
+                "Tell Jesse if it stays that way"
+            }
+            fail kit.failed("the mail broker ${lost.reason()}. $next")
+        },
+    }
+    if broker.refusal(reply) is .Some(reason) { fail kit.failed(reason) }
+    reply
+}

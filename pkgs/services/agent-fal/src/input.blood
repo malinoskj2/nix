@@ -1,0 +1,207 @@
+namespace fal
+
+const MIB: u64 = 1_048_576
+const MAX_UPLOAD: u64 = 50_331_648
+const MAX_UPLOADS: u64 = 8
+
+/// Where the command runs, and the only folder it may read from and write to.
+struct Place { cwd: str, root: str }
+
+struct Upload { name: str, content_type: str, data: str }
+
+struct Input { fields: Vec<(str, std.json.Value)>, uploads: Vec<Upload> }
+
+fn place() -> Place needs { std.sys.Fs } fails { kit.Failed } {
+    let cwd = broker.here() catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read the current folder: ${kind.message()}"),
+    }
+    Place { cwd: cwd.clone(), root: broker.worktree(cwd) ?? cwd }
+}
+
+fn inside(path: str, root: str) -> bool { path == root || root == "/" || path.starts_with("$root/") }
+
+fn Place.absolute(place: Place, path: str) -> str { std.path.normalize(std.path.join(place.cwd, path)) }
+
+fn allowed_file(path: str, place: Place) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let target = place.absolute(path)
+    let found: Option<str> = if broker.exists(target) { try std.sys.Fs.resolve(target) } else { .None }
+    let .Some(real) = found else { fail kit.failed("$path doesn't exist") }
+    if !inside(real, place.root) {
+        fail kit.failed("$path is outside ${place.root}; fal only uploads files from your own worktree")
+    }
+    let stat = std.sys.Fs.lstat(real) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $path: ${kind.message()}"),
+    }
+    if stat.kind != .File { fail kit.failed("$path isn't a regular file") }
+    if stat.len > MAX_UPLOAD { fail kit.failed("$path is over ${MAX_UPLOAD / MIB} MiB") }
+    real
+}
+
+/// Creates `path` and answers its real name. The closest folder that exists is checked first, so
+/// a link out of the worktree creates nothing behind it.
+fn allowed_dir(path: str, place: Place) -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let target = place.absolute(path)
+    if !inside(target, place.root) {
+        fail kit.failed("$path is outside ${place.root}; fal only writes into your own worktree")
+    }
+    try {
+        let existing = target.clone()
+        while !broker.exists(existing) { existing = std.path.parent(existing)? }
+        if !inside(std.sys.Fs.resolve(existing)?, place.root) { fail kit.failed("$path resolves outside ${place.root}") }
+        std.sys.Fs.make_dir_all(target)?
+        let real = std.sys.Fs.resolve(target)?
+        if !inside(real, place.root) { fail kit.failed("$path resolves outside ${place.root}") }
+        real
+    } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot create $path: ${kind.message()}"),
+        NotFound { .. } => fail kit.failed("cannot create $path"),
+        kit.Failed { kind, message, code } => fail kit.Failed { kind, message, code },
+    }
+}
+
+fn build_input(input: Option<str>, files: [str], settings: [str], place: Place) -> Input
+    needs { std.sys.Fs, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let built = Input { fields: [], uploads: [] }
+    if input is .Some(path) {
+        let parsed: Option<std.json.Value> = try std.json.Value.parse(input_text(path, place)?)
+        let .Some(value) = parsed else { fail kit.failed("--input doesn't hold valid JSON") }
+        if !(value is .Object) { fail kit.failed("--input must hold a JSON object") }
+        if built.with_uploads(value, place)? is .Object { keys, values } {
+            for i in 0..keys.len() { built.put(keys.get(i), values.get(i).clone()) }
+        }
+    }
+    for setting in settings {
+        let (key, raw) = pair(setting, "--set needs KEY=VALUE")?
+        let parsed: Option<std.json.Value> = try std.json.Value.parse(raw)
+        built.assign(key, parsed ?? broker.text(raw))?
+    }
+    for file in files {
+        let (key, path) = pair(file, "--file needs KEY=PATH")?
+        let reference = built.upload(path, place)?
+        built.assign(key, reference)?
+    }
+    built
+}
+
+priv fn input_text(path: str, place: Place) -> str needs { std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    let bytes: Vec<u8> = if path == "-" {
+        let read = std.sys.Stdio.read_all_bytes(MAX_UPLOAD) catch {
+            std.sys.IoError { kind, .. } => fail kit.failed("cannot read the input from stdin: ${kind.message()}"),
+        }
+        read.into_vec()
+    } else {
+        contents(allowed_file(path, place)?, path)?
+    }
+    std.text.from_utf8_lossy(bytes)
+}
+
+priv fn contents(real: str, path: str) -> Vec<u8> needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.read(real) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot read $path: ${kind.message()}"),
+    }
+}
+
+priv fn pair(spec: str, needs_what: str) -> (str, str) fails { kit.Failed } {
+    let at = spec.find("=") ?? 0
+    if at == 0 { fail kit.usage("$needs_what, not $spec") }
+    (spec[0..at].clone(), spec[at + 1..spec.len()].clone())
+}
+
+/// `value` with every `@file:PATH` text replaced by a reference to that file's upload.
+fn Input.with_uploads(mut built: Input, value: std.json.Value, place: Place) -> std.json.Value
+    needs { std.sys.Fs }
+    fails { kit.Failed }
+{
+    match value {
+        .Str { value: text } => if text.starts_with("@file:") { built.upload(text["@file:".len()..text.len()], place)? } else { value.clone() },
+        .List { items } => {
+            let list: Vec<std.json.Value> = []
+            for i in 0..items.len() { list.push(built.with_uploads(items.get(i), place)?) }
+            broker.list(list)
+        },
+        .Object { keys, values } => {
+            let object = std.json.object()
+            for i in 0..keys.len() { object.push(keys.get(i), built.with_uploads(values.get(i), place)?) }
+            object.finish()
+        },
+        _ => value.clone(),
+    }
+}
+
+fn Input.upload(mut built: Input, path: str, place: Place) -> std.json.Value needs { std.sys.Fs } fails { kit.Failed } {
+    if built.uploads.len() >= MAX_UPLOADS { fail kit.failed("at most $MAX_UPLOADS files per request") }
+    let real = allowed_file(path, place)?
+    let name = std.path.file_name(real) ?? ""
+    built.uploads.push(Upload {
+        name: upload_name(name),
+        content_type: content_type(std.text.ascii_lower_str(std.path.extension(name) ?? "")),
+        data: std.enc.base64_str(contents(real, path)?, .Standard),
+    })
+    broker.text("@upload:${built.uploads.len() - 1}")
+}
+
+/// `name` with each run of other characters as one `_`, cut to its last 120.
+fn upload_name(name: str) -> str {
+    let clean: str = ""
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        if c < 128 && is_plain(c) { clean.push_byte(c) } else if i == 0 || is_plain(name.byte(i - 1)) { clean.push("_") }
+    }
+    if clean.is_empty() { return "file" }
+    if clean.len() > 120 { clean[clean.len() - 120..clean.len()].clone() } else { clean }
+}
+
+fn is_plain(c: u8) -> bool { is_letter_or_digit(c) || c == '.' || c == '_' || c == '-' }
+
+fn is_letter_or_digit(c: u8) -> bool {
+    let lower = std.text.ascii_lower(c)
+    broker.is_digit(c) || lower >= 'a' && lower <= 'z'
+}
+
+fn content_type(extension: str) -> str {
+    match extension {
+        "png" => "image/png",
+        "jpg" | "jpeg" => "image/jpeg",
+        "webp" => "image/webp",
+        "gif" => "image/gif",
+        "mp4" => "video/mp4",
+        "webm" => "video/webm",
+        "mov" => "video/quicktime",
+        "wav" => "audio/wav",
+        "mp3" => "audio/mpeg",
+        "glb" => "model/gltf-binary",
+        "gltf" => "model/gltf+json",
+        "obj" => "model/obj",
+        "stl" => "model/stl",
+        "usdz" => "model/vnd.usdz+zip",
+        "mtl" | "txt" => "text/plain",
+        "json" => "application/json",
+        _ => "application/octet-stream",
+    }
+}
+
+fn Input.put(mut built: Input, key: str, move value: std.json.Value) {
+    for i in 0..built.fields.len() {
+        if built.fields[i].0 == key {
+            built.fields[i].1 = value
+            return
+        }
+    }
+    built.fields.push((key.clone(), value))
+}
+
+/// Sets `key`, or appends to its list when it is written `key[]`.
+fn Input.assign(mut built: Input, key: str, move value: std.json.Value) fails { kit.Failed } {
+    if !key.ends_with("[]") {
+        built.put(key, value)
+        return
+    }
+    let name = key[0..key.len() - 2].clone()
+    if name.is_empty() { fail kit.usage("bad key in $key") }
+    let list: Vec<std.json.Value> = []
+    for field in built.fields { if field.0 == name { list = broker.items(field.1) } }
+    list.push(value)
+    built.put(name, broker.list(list))
+}

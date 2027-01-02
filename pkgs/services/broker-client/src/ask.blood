@@ -1,0 +1,35 @@
+namespace broker
+
+/// How one request is asked and answered.
+@derive(Copy)
+pub struct Asking {
+    /// Seconds of silence after which the broker counts as gone.
+    pub seconds: u64
+    /// Whether the broker waits for the end of the request rather than the end of its line.
+    pub half_close: bool = true
+    /// The longest answer in bytes.
+    pub most: u64 = 67_108_864
+}
+
+/// Sends `request` as one line and reads the JSON object that answers it.
+pub fn ask(path: str, request: str, asking: Asking) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { Lost }
+{
+    let connection = Connection.open(path, asking.seconds)?
+    defer connection.close()
+    let _ = connection.send_text("$request\n")?
+    if asking.half_close { connection.finish_sending() }
+    connection.answer(asking.most)?
+}
+
+/// The next line as a JSON object.
+pub fn Connection.answer(mut connection: Connection, most: u64) -> std.json.Value
+    needs { std.sys.Net, std.sys.Poll }
+    fails { Lost }
+{
+    let .Some(line) = connection.line(most)? else { fail connection.lost(.Closed) }
+    let answer: Option<std.json.Value> = try std.json.Value.parse(line)
+    if answer is .Some(value) && value.is_object() { return value.clone() }
+    fail connection.lost(.Garbled)
+}

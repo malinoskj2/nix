@@ -83,9 +83,24 @@ let
       directory,
       description,
       runtimeInputs ? [ ],
+      runtimeEnv ? { },
       libraries ? [ ],
     }:
     let
+      wrapping =
+        lib.optionals (runtimeInputs != [ ]) [
+          "--prefix"
+          "PATH"
+          ":"
+          (lib.makeBinPath runtimeInputs)
+        ]
+        ++ lib.concatLists (
+          lib.mapAttrsToList (name: value: [
+            "--set"
+            name
+            "${value}"
+          ]) runtimeEnv
+        );
       tool = stdenvNoCC.mkDerivation (
         workspace pname (membersOf libraries // { ${pname} = withoutTests directory; })
         // {
@@ -102,8 +117,8 @@ let
           installPhase = ''
             runHook preInstall
             install -Dm755 "$NIX_BUILD_TOP/tool" "$out/bin/${pname}"
-            ${lib.optionalString (runtimeInputs != [ ]) ''
-              wrapProgram "$out/bin/${pname}" --prefix PATH : ${lib.makeBinPath runtimeInputs}
+            ${lib.optionalString (wrapping != [ ]) ''
+              wrapProgram "$out/bin/${pname}" ${lib.escapeShellArgs wrapping}
             ''}
             runHook postInstall
           '';

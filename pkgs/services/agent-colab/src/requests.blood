@@ -1,0 +1,87 @@
+namespace colab
+
+/// Seconds without a word after which the broker counts as gone. It hashes and stores files of up
+/// to 8 GiB before it answers a submit.
+const QUICK: u64 = 120
+const LONG: u64 = 900
+
+const MAX_LINE: u64 = 1_048_576
+
+/// Failed status calls in a row that `wait` sits out. The broker restarts within seconds and still
+/// knows the job.
+const TOLERATED: u64 = 20
+
+/// The `kind` of the failure for a job the broker doesn't have.
+const UNKNOWN_JOB: str = "unknown-job"
+
+fn socket() -> str needs { std.sys.Env, std.sys.Fs } {
+    broker.socket_path("AGENT_COLAB_SOCKET", ["/run/agent-colab-broker/colab.sock", "/run/agent-broker/colab/colab.sock"])
+}
+
+fn request(op: str) -> std.json.ObjectBuilder {
+    let request = std.json.object()
+    request.push("op", broker.text(op))
+    request
+}
+
+fn about(op: str, id: str) -> std.json.ObjectBuilder {
+    let request = request(op)
+    request.push("id", broker.text(id))
+    request
+}
+
+fn unreachable(lost: broker.Lost) -> kit.Failed {
+    if lost.trouble is .Missing {
+        return kit.failed("no Colab broker at ${lost.path}: it isn't enabled, or this sandbox started before it. Tell the user")
+    }
+    kit.failed("the Colab broker ${lost.reason()}. Tell the user if it stays that way")
+}
+
+/// Fails when `reply` is a refusal.
+fn accepted(reply: std.json.Value) fails { kit.Failed } {
+    if broker.refusal(reply) is .Some(reason) {
+        let failure = kit.failed(reason)
+        if broker.is_true(reply, "unknownJob") { failure.kind = UNKNOWN_JOB }
+        fail failure
+    }
+}
+
+fn ask(move request: std.json.ObjectBuilder) -> std.json.Value
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let asking = broker.Asking { seconds: QUICK, half_close: false }
+    let reply = broker.ask(socket(), request.finish().encode(), asking) catch { lost => fail unreachable(lost) }
+    accepted(reply)?
+    reply
+}
+
+/// Waits until the job has finished or `timeout` seconds have passed, and answers the job.
+fn wait(id: str, timeout: f64) -> std.json.Value
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Stdio, std.sys.Unix }
+    fails { kit.Failed }
+{
+    let set: Option<u64> = try std.num.parse_u64(broker.setting("AGENT_COLAB_POLL_MS") ?? "")
+    let every = set ?? 3000
+    let clock = std.time.Timer.start()
+    let shown: str = ""
+    let failures: u64 = 0
+    loop {
+        let over = (clock.elapsed_ms() + every).to_f64() > timeout * 1000.0
+        match try ask(about("status", id)) {
+            .Ok(reply) => {
+                failures = 0
+                let job = broker.value_at(reply, "job")
+                let line = describe(job)
+                if line != shown { say(line) }
+                shown = line
+                if is_finished(job) || over { return job }
+            },
+            .Err(failure) => {
+                failures += 1
+                if failure.kind == UNKNOWN_JOB || failures > TOLERATED || over { fail failure.clone() }
+            },
+        }
+        std.time.sleep(std.time.millis(every.to_i64()))
+    }
+}

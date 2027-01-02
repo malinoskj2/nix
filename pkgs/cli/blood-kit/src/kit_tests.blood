@@ -49,6 +49,22 @@ test "help is data, even beside other arguments" {
     assert help.stderr == ""
 }
 
+@derive(Copy, cli.Command)
+@cli.Command(about: "Count things")
+priv enum Action {
+    @cli.Command(help: "Count up")
+    Up
+}
+
+test "a lone help is --help unless the tool takes the word" {
+    provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        std.sys.Env.Test.push_arg("help")
+        assert kit.run<Action>("count") { _ => .Ok(()) } == 0
+        assert std.sys.Stdio.Capture.stdout_text()?.contains("Usage: count <COMMAND>")
+    }
+    assert run(["help"])?.stdout == "hi help\n"
+}
+
 test "a failure exits 1 and names the tool" {
     let failed = run(["nobody"])?
     assert failed.code == 1

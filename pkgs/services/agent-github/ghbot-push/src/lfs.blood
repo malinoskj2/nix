@@ -1,0 +1,133 @@
+namespace push
+
+const MAX_TOTAL: u64 = 4_294_967_296
+const MAX_POINTER: u64 = 1024
+
+/// A Git LFS object, as its pointer in a commit names it.
+@derive(Eq, Show)
+struct Pointer { oid: str, size: u64 }
+
+/// The Git LFS objects that the new commits point to and this checkout has. The broker checks
+/// them again, and GitHub says which it still needs.
+fn Checkout.lfs_uploads(checkout: Checkout, branch: str, excludes: Vec<str>) -> Vec<Upload>
+    needs { std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let pointers = checkout.pointers(branch, excludes)?
+    if pointers.is_empty() { return [] }
+    let (main, _) = checkout.run(["--main-of", checkout.path.clone()], [], "")?
+    let store = std.path.join(std.text.trim(std.text.from_utf8_lossy(main)), ".git")
+    let root = std.sys.Fs.resolve(store) catch { std.sys.IoError { kind, .. } => fail kit.failed("cannot read $store: ${kind.message()}") }
+    let uploads: Vec<Upload> = []
+    let total: u64 = 0
+    for pointer in pointers {
+        let path = "$root/lfs/objects/${pointer.oid[0..2]}/${pointer.oid[2..4]}/${pointer.oid}"
+        if !((try holds(path, pointer)) is .Ok(true)) { continue }
+        total += pointer.size
+        if total > MAX_TOTAL { fail kit.failed("LFS objects over 4 GiB in one push; push fewer commits at a time") }
+        uploads.push(Upload { path, size: pointer.size })
+    }
+    uploads
+}
+
+/// Whether the object's place in the checkout is a plain file, reached through no link, with the
+/// content that the pointer promises.
+fn holds(path: str, pointer: Pointer) -> bool needs { std.sys.Fs } fails { std.sys.IoError } {
+    if std.sys.Fs.resolve(path)? != path { return false }
+    let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+    defer std.sys.Fs.close_quiet(move file)
+    let found = std.sys.Fs.stat_fd(file)?
+    found.kind == .File && found.len == pointer.size && broker.sha256_of_open(file, "")? == pointer.oid
+}
+
+/// The pointers among the blobs of the new commits, by object id.
+priv fn Checkout.pointers(checkout: Checkout, branch: str, excludes: Vec<str>) -> Vec<Pointer>
+    needs { std.sys.Process }
+    fails { kit.Failed }
+{
+    let list: Vec<str> = ["rev-list", "--objects", "--no-object-names", "refs/heads/$branch"]
+    for commit in excludes { list.push(commit.clone()) }
+    let objects = std.text.from_utf8_lossy(checkout.git(list, "")?)
+    let ids: Vec<str> = [line.clone() for line in objects.split("\n") if is_object_id(line)]
+    if ids.is_empty() { return [] }
+    let sizes = std.text.from_utf8_lossy(checkout.git(["cat-file", "--batch-check=%(objecttype) %(objectname) %(objectsize)"], "${std.text.join(ids, "\n")}\n")?)
+    let small: Vec<str> = []
+    for line in sizes.split("\n") {
+        let words = line.split(" ")
+        if words.len() != 3 || words[0] != "blob" { continue }
+        let size: Option<u64> = try std.num.parse_u64(words[2])
+        if size is .Some(bytes) && bytes > 0 && bytes <= MAX_POINTER { small.push(words[1].clone()) }
+    }
+    if small.is_empty() { return [] }
+    let found = pointers_in(checkout.git(["cat-file", "--batch"], "${std.text.join(small, "\n")}\n")?)?
+    found.sort_by { a, b => a.oid.cmp(b.oid) }
+    found
+}
+
+/// Reads what `git cat-file --batch` printed: a line with the type and size before each blob.
+fn pointers_in(batch: std.bytes.Bytes) -> Vec<Pointer> fails { kit.Failed } {
+    let found: Vec<Pointer> = []
+    let at: u64 = 0
+    while at < batch.len() {
+        let end = std.bytes.find_byte(batch, at, batch.len(), '\n')
+        if end >= batch.len() { break }
+        let words = std.text.from_utf8_lossy(batch.view_range(at, end)).split(" ")
+        let size: Option<u64> = if words.len() == 3 && words[1] == "blob" { try std.num.parse_u64(words[2]) } else { .None }
+        let start = end + 1
+        let .Some(length) = size else { fail kit.failed("git cat-file returned unexpected output") }
+        if length > batch.len() - start { fail kit.failed("git cat-file returned unexpected output") }
+        if pointer_in(std.text.from_utf8_lossy(batch.view_range(start, start + length))) is .Some(pointer) {
+            add(mut found, pointer)?
+        }
+        at = start + length + 1
+    }
+    found
+}
+
+priv fn add(mut found: Vec<Pointer>, pointer: Pointer) fails { kit.Failed } {
+    for known in found {
+        if known.oid == pointer.oid {
+            if known.size != pointer.size { fail kit.failed("LFS pointers name ${pointer.oid} with two different sizes") }
+            return
+        }
+    }
+    found.push(pointer.clone())
+}
+
+/// Reads a pointer as git-lfs does: sorted "key value" lines after the version line.
+fn pointer_in(text: str) -> Option<Pointer> {
+    if text.is_empty() || text.byte(text.len() - 1) != '\n' { return .None }
+    let lines = text[0..text.len() - 1].clone().split("\n")
+    if lines[0] != "version https://git-lfs.github.com/spec/v1" { return .None }
+    let oid: str = ""
+    let size: Option<u64> = .None
+    let previous: str = ""
+    for line in lines[1..] {
+        let words = line.split(" ")
+        if words.len() != 2 || words[1].is_empty() || !is_key(words[0]) || words[0] <= previous { return .None }
+        previous = words[0].clone()
+        if words[0] == "oid" {
+            oid = std.text.strip_prefix(words[1], "sha256:") ?? ""
+            if oid.len() != 64 || !is_hex(oid) { return .None }
+        } else if words[0] == "size" {
+            size = try std.num.parse_u64(words[1])
+            if !is_size(words[1]) { return .None }
+        }
+    }
+    let .Some(bytes) = size else { return .None }
+    if oid.is_empty() || bytes > 9_007_199_254_740_991 { return .None }
+    .Some(Pointer { oid, size: bytes })
+}
+
+priv fn is_size(digits: str) -> bool {
+    digits.len() <= 16 && (digits == "0" || digits.byte(0) >= '1' && digits.byte(0) <= '9')
+}
+
+priv fn is_key(word: str) -> bool {
+    if word.is_empty() { return false }
+    for i in 0..word.len() {
+        let c = word.byte(i)
+        if !broker.is_digit(c) && !(c >= 'a' && c <= 'z') && c != '.' && c != '-' { return false }
+    }
+    true
+}

@@ -1,0 +1,43 @@
+namespace fal
+
+fn usd(value: f64) -> str {
+    let cents = std.f64.floor(value * 1000000.0 + 0.5) / 1000000.0
+    "$$${std.text.fmt_f64_fixed(cents, if value < 0.1 { 4 } else { 2 })}"
+}
+
+priv fn usd_at(value: std.json.Value, key: str) -> str { usd(broker.number_at(value, key) ?? 0.0) }
+
+/// The value at `key` as a person reads it: text as it is, anything else as JSON.
+fn shown(value: std.json.Value, key: str) -> str { plain(broker.value_at(value, key)) }
+
+fn plain(value: std.json.Value) -> str { value.as_str() ?? value.encode() }
+
+fn price_list(reply: std.json.Value) -> str {
+    let limits = broker.value_at(reply, "limits")
+    let today = broker.value_at(reply, "today")
+    let text: str = "caps: ${usd_at(limits, "perRequestUsd")} a request, ${usd_at(limits, "perDayUsd")} and ${shown(limits, "perDayRequests")} requests a UTC day; "
+    text.push("today ${usd_at(today, "spentUsd")} over ${shown(today, "requests")} requests\n")
+    for endpoint in broker.items_at(reply, "endpoints") { text.push(price_line(endpoint)) }
+    if broker.text_at(reply, "others") is .Some(others) { text.push("$others\n") }
+    text
+}
+
+priv fn price_line(endpoint: std.json.Value) -> str {
+    let unit = if broker.text_at(endpoint, "unitField") is .Some(field) { " per $field (max ${shown(endpoint, "maxUnits")})" } else { "" }
+    let extras: Vec<str> = []
+    for surcharge in broker.items_at(endpoint, "surcharges") { extras.push(surcharge_text(surcharge)) }
+    let surcharges = if extras.is_empty() { "" } else { " (${std.text.join(extras, ", ")})" }
+    "${broker.text_at(endpoint, "id") ?? ""}  ${usd_at(endpoint, "price")}$surcharges$unit  ${broker.text_at(endpoint, "description") ?? ""}\n"
+}
+
+priv fn surcharge_text(surcharge: std.json.Value) -> str {
+    let each = if broker.is_true(surcharge, "perItem") { " each" } else { "" }
+    let values = if broker.value_at(surcharge, "values").is_array() { "=${alternatives(surcharge, "values")}" } else { "" }
+    "+${usd_at(surcharge, "add")}$each ${alternatives(surcharge, "fields")}$values"
+}
+
+priv fn alternatives(value: std.json.Value, key: str) -> str {
+    let words: Vec<str> = []
+    for item in broker.items_at(value, key) { words.push(plain(item)) }
+    std.text.join(words, "|")
+}

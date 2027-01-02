@@ -153,8 +153,14 @@
               }).tests.unit;
             agent-egress = self'.packages.agent-egress.tests.egress;
             agent-github = self'.packages.agent-github.tests.github;
+            agent-github-client = self'.packages.agent-github.tests.unit;
+            agent-github-push-client = self'.packages.agent-github.tests.push-unit;
+            agent-github-setup = self'.packages.agent-github.tests.setup-unit;
             agent-github-push = self'.packages.agent-github.tests.push;
             agent-mail = self'.packages.agent-mail.tests.mail;
+            agent-vault = self'.packages.agent-vault.tests.services;
+            agent-vault-client = self'.packages.agent-vault.tests.unit;
+            agent-mail-client = self'.packages.agent-mail.tests.unit;
             media-inspect = self'.packages.media-inspect.tests.redaction;
             reddit-answers = self'.packages.reddit-answers.tests.cli;
             reddit-read = self'.packages.reddit-read.tests.read;
@@ -162,7 +168,9 @@
             venice-e2ee = self'.packages.venice-e2ee.tests.unit;
             web-mcp = self'.packages.web-mcp.tests.lifecycle;
             agent-fal = self'.packages.agent-fal.tests.fal;
+            agent-fal-client = self'.packages.agent-fal.tests.unit;
             agent-colab = self'.packages.agent-colab.tests.colab;
+            agent-colab-client = self'.packages.agent-colab.tests.unit;
             dev-bin = self'.packages.dev-bin.tests.install;
             drive-writes = self'.packages.drive-writes.tests.drives;
             target-sweep = self'.packages.target-sweep.tests.sweep;
@@ -215,6 +223,7 @@
             orca-restart = self'.packages.orca-restart.tests.unit;
             blood = self'.packages.blood.tests.program;
             blood-kit = self'.packages.blood-kit;
+            broker-client = self'.packages.broker-client;
             zsh-claude-command = self'.packages.zsh-claude-command.tests.widget;
             youtube-skills =
               pkgs.runCommand "youtube-skills-tests"

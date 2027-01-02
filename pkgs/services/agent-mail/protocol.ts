@@ -47,12 +47,6 @@ export function parseRequest(text: string): unknown {
   });
 }
 
-export function asciiJson(value: JsonObject, indent?: number): string {
-  return JSON.stringify(value, null, indent).replaceAll(/[\u007f-\uffff]/g, (char) =>
-    `\\u${char.charCodeAt(0).toString(16).padStart(4, "0")}`
-  );
-}
-
 export function truthy(value: unknown): boolean {
   if (Array.isArray(value)) return value.length !== 0;
   if (isObject(value)) return Object.keys(value).length !== 0;

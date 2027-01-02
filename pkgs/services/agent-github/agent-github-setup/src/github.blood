@@ -1,0 +1,140 @@
+namespace setup
+
+const MAX_ANSWER: str = "16777216"
+
+struct Answer { status: u64, body: std.json.Value }
+
+/// Asks GitHub's API. Any status but a 2xx or one of `allowed` is a failure. The token goes to curl
+/// on standard input, where no other user can see it.
+fn github(method: str, path: str, token: str, allowed: [u64]) -> Answer
+    needs { std.sys.Env, std.sys.Process }
+    fails { kit.Failed }
+{
+    let api = broker.setting("AGENT_GITHUB_API") ?? "https://api.github.com"
+    let settings = "url = \"$api$path\"\nrequest = \"$method\"\n"
+    if method == "POST" { settings = "${settings}data = \"\"\nheader = \"Content-Type:\"\n" }
+    for header in ["Accept: application/vnd.github+json", "X-GitHub-Api-Version: 2022-11-28", "User-Agent: agent-broker-github"] {
+        settings = "${settings}header = \"$header\"\n"
+    }
+    if !token.is_empty() { settings = "${settings}header = \"Authorization: Bearer $token\"\n" }
+    let argv: Vec<str> = [
+        "curl", "--disable", "--silent", "--show-error", "--globoff", "--max-time", "30", "--max-filesize", MAX_ANSWER,
+        "--write-out", "\n%{http_code}", "--config", "-",
+    ]
+    let ran = run_with(argv, settings, 40)?
+    if ran.code != 0 { fail kit.failed("GitHub is unreachable${reason(ran.said)}") }
+    let text = std.text.from_utf8_lossy(ran.output)
+    let lines = text.split("\n")
+    let last = lines[lines.len() - 1].clone()
+    let status = std.num.parse_u64(last) ?? 0
+    let body = text[0..text.len() - last.len() - 1]
+    let answer = if body.is_empty() { std.json.object().finish() } else { std.json.Value.parse(body) ?? std.json.Value.Null }
+    if (status < 200 || status >= 300) && !allowed.any({ other => other == status }) {
+        let message = clipped(said(answer, "message"), 200)
+        let detail = if message.is_empty() { "" } else { ": $message" }
+        fail kit.failed("GitHub answered $status for $method ${path.split("?")[0]}$detail")
+    }
+    Answer { status, body: answer }
+}
+
+/// A token that proves to GitHub, for ten minutes, that this is the App.
+fn app_token(app_id: u64, pem: str) -> str
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let claims = app_claims(app_id, std.sys.Clock.wall().ns / 1_000_000_000)
+    let folder = broker.private_folder(broker.temporary(TOOL)) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot create a temporary folder: ${kind.message()}"),
+    }
+    defer std.sys.Fs.remove_tree(folder) ?? ()
+    let unsigned = std.path.join(folder, "claims")
+    std.sys.Fs.write(unsigned, std.bytes.of_str(claims)) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot write $unsigned: ${kind.message()}"),
+    }
+    let signed = run_with(["openssl", "dgst", "-sha256", "-sign", "/dev/stdin", "-passin", "pass:", unsigned], pem, 30)?
+    if signed.code != 0 { fail kit.failed("openssl couldn't sign with the App's key${reason(signed.said)}") }
+    "$claims.${std.enc.base64_str(signed.output, .UrlNoPad)}"
+}
+
+fn app_claims(app_id: u64, now: i64) -> str {
+    let header = "{\"alg\":\"RS256\",\"typ\":\"JWT\"}"
+    let claims = "{\"iat\":${now - 60},\"exp\":${now + 540},\"iss\":\"$app_id\"}"
+    "${std.enc.base64_str(header, .UrlNoPad)}.${std.enc.base64_str(claims, .UrlNoPad)}"
+}
+
+fn read_key_file(path: str) -> str needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let stat = std.sys.Fs.stat(path) catch { std.sys.IoError { kind, .. } => fail kit.failed("cannot read $path: ${kind.message()}") }
+    let pem = if stat.len > 16_384 { "" } else { std.sys.Fs.read_text(path) ?? "" }
+    if !std.text.trim_start(pem).starts_with("-----BEGIN ") { fail kit.failed("$path isn't a PEM private key") }
+    if run_with(["openssl", "pkey", "-in", "/dev/stdin", "-noout", "-passin", "pass:"], pem, 30)?.code != 0 {
+        fail kit.failed("$path isn't a PEM private key")
+    }
+    pem
+}
+
+/// The names `secret` holds. It re-runs itself through sudo, which can't prompt from a web page, so
+/// this runs before any App exists: GitHub hands out a new App's key once, and a key that can't be
+/// stored would be lost with it.
+fn stored_secrets() -> Vec<str> needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    let ran = secret(["list"], "")?
+    if ran.code != 0 {
+        fail kit.failed("'secret list' failed${reason(ran.said)}; run 'sudo -v' and 'secret unlock' in this terminal, then start again")
+    }
+    let lines = std.text.from_utf8_lossy(ran.output).split("\n")
+    let names: Vec<str> = []
+    for i in 1..lines.len() {
+        let words = std.text.split_whitespace(lines[i])
+        if !words.is_empty() { names.push(words[0].clone()) }
+    }
+    names
+}
+
+fn secret(args: [str], input: str) -> Ran needs { std.sys.Env, std.sys.Process } fails { kit.Failed } {
+    let argv: Vec<str> = [broker.setting("AGENT_GITHUB_SECRET_COMMAND") ?? "secret"]
+    for arg in args { argv.push(arg.clone()) }
+    run_with(argv, input, 120)?
+}
+
+/// The end of what a program wrote to standard error, in brackets.
+fn reason(said: str) -> str {
+    let text = said.trim()
+    if text.is_empty() { "" } else { " (${text[std.text.floor_char_boundary(text, text.len().saturating_sub(300))..]})" }
+}
+
+/// How a program ended, with what it wrote.
+struct Ran { code: u8, output: std.bytes.Bytes, said: str }
+
+/// Runs `argv` with `input` on its standard input and stops it after `seconds`. It stays in this
+/// terminal's process group, so sudo can prompt and Ctrl-C reaches it.
+fn run_with(argv: Vec<str>, input: str, seconds: u64) -> Ran needs { std.sys.Process } fails { kit.Failed } {
+    let output = std.bytes.Bytes.new()
+    match try converse(argv, input, seconds, mut output) {
+        .Ok(ended) => Ran { code: if ended.status is .Code(code) { code } else { 1 }, output, said: ended.stderr.clone() },
+        .Err(std.sys.IoError { kind: .NotFound, .. }) => fail kit.failed("${argv[0]} is not installed or not on PATH"),
+        .Err(std.sys.IoError { kind: .TimedOut, .. }) => fail kit.failed("${argv[0]} did not finish within $seconds s"),
+        .Err(std.sys.IoError { kind, .. }) => fail kit.failed("cannot run ${argv[0]}: ${kind.message()}"),
+    }
+}
+
+priv fn converse(argv: Vec<str>, input: str, seconds: u64, mut output: std.bytes.Bytes) -> std.sys.Output
+    needs { std.sys.Process }
+    fails { std.sys.IoError }
+{
+    let command = std.sys.argv_command(argv)
+    std.sys.timeout(mut command, seconds * 1_000_000_000)
+    let options = std.sys.SpawnOptions { stdin: .Pipe, stdout: .Capture, stderr: .Capture, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(command, options)?
+    let fed = try child.write_all(input)
+    child.close_stdin()
+    let read = try { loop { if child.read_stdout_some(mut output)? == 0 { break } } }
+    // A program that stops before it has read its input says why on standard error.
+    if fed is .Err(std.sys.IoError { kind, .. }) && kind != .BrokenPipe {
+        child.abort()
+        fail std.sys.io(kind, "")
+    }
+    if read is .Err(std.sys.IoError { kind, .. }) {
+        child.abort()
+        fail std.sys.io(kind, "")
+    }
+    child.close()?
+}

@@ -27,7 +27,7 @@ Sandboxes started before the switch don't have the socket. Restart them.
 ## Running a job
 
 ```sh
-colab-job run --gpu L4 --limit 20 \
+colab-job run --gpu L4 --time-limit 20 \
   --code tools/render --setup 'bash setup.sh' --run 'python3 render.py' \
   --file model.safetensors=/path/to/model.safetensors \
   --input .tmp/scene --settings '{"seed":1}' --name 'scene, seed 1'
@@ -151,7 +151,7 @@ machine open:
 3. Start a small job:
 
    ```sh
-   colab-job run --gpu L4 --limit 5 --setup 'echo once >> setups' \
+   colab-job run --gpu L4 --time-limit 5 --setup 'echo once >> setups' \
      --run 'nvidia-smi; cat setups; cp setups "$COLAB_OUT/"; sleep 60' --out .tmp/colab-1
    ```
 
@@ -166,11 +166,11 @@ machine open:
    sandboxes used to mount.
 7. From a freshly started sandbox: `colab-job status`, and a job with a `--file` of about 1 GB. Submit the
    same job again and expect no `sending` line.
-8. Self-release: start a job with `--run 'sleep 1200' --limit 20`, then
+8. Self-release: start a job with `--run 'sleep 1200' --time-limit 20`, then
    `sudo systemctl stop agent-broker-colab`. About eleven minutes later
    `colab --public-api sessions` has to be empty. Start the broker again. It tries that job once more on a new
    machine, so cancel it, and check that the machine goes.
 9. Compare `sudo tail /var/lib/agent-broker-colab/ledger.jsonl` with the balance in Colab.
 
-For a long machine life, run a job of more than 30 minutes, such as `--run 'sleep 2400' --limit 45`. It has to finish on the
+For a long machine life, run a job of more than 30 minutes, such as `--run 'sleep 2400' --time-limit 45`. It has to finish on the
 machine it started on, and the journal must have no `MACHINE_LOST`.

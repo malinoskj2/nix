@@ -26,7 +26,7 @@ import { int, object, objects, Refused, string } from "./protocol.ts";
 import type { JsonObject } from "./protocol.ts";
 import { servePush } from "./push-server.ts";
 import { serve } from "./socket-server.ts";
-import { digest, snapshotOf } from "./item-sync.ts";
+import { digest, parseSnapshot } from "./item-sync.ts";
 import type { Snapshot } from "./item-sync.ts";
 import { State } from "./state.ts";
 import { actor, addressed, classify, contentOf, isFork, judge, ownerAuthorized } from "./trust.ts";
@@ -306,11 +306,10 @@ void test("read tokens are read-only, scoped to one repository and revocable onl
 });
 
 async function client(w: World, bot: string, args: string[], extra: Record<string, string> = {}) {
-  const command = process.env["AGENT_GITHUB_TEST_CLIENT"];
-  const program = command ?? process.execPath;
-  const argv = command === undefined ? [join(HERE, "client.ts"), ...args] : args;
+  const program = process.env["AGENT_GITHUB_TEST_CLIENT"];
+  assert.ok(program, "AGENT_GITHUB_TEST_CLIENT must name the built ghbot");
   const env: Record<string, string> = { PATH: process.env["PATH"] ?? "", AGENT_GITHUB_SOCKET: join(w.root, "agent", bot, "gh.sock"), ...extra };
-  const child = spawn(program, argv, { env, stdio: ["pipe", "pipe", "pipe"], cwd: w.dir });
+  const child = spawn(program, args, { env, stdio: ["pipe", "pipe", "pipe"], cwd: w.dir });
   let stdout = "";
   let stderr = "";
   child.stdout.setEncoding("utf8").on("data", (chunk: string) => { stdout += chunk; });
@@ -709,6 +708,13 @@ void test("ghbot inbox --pending gates the hourly automation", async (t) => {
   t.after(w.close);
   const empty = await client(w, "tohru", ["inbox", "--pending"]);
   assert.equal(empty.code, 1);
+  const unreachable = { AGENT_GITHUB_SOCKET: join(w.dir, "missing.sock") };
+  for (const precheck of [["inbox", "--sync", "--pending"], ["issue", "sync", "--all", "--check"]]) {
+    const broken = await client(w, "tohru", precheck, unreachable);
+    assert.equal(broken.code, 0, "a broken broker starts the run that reports it");
+    assert.match(broken.stderr, /no GitHub identity/);
+  }
+  assert.equal((await client(w, "tohru", ["inbox", "--pendin"])).code, 2);
   w.fake.addThread(REPO, { number: 40, author: OWNER, title: "New", body: "text with ~~~ fences" });
   const pending = await client(w, "tohru", ["inbox", "--sync", "--pending"]);
   assert.equal(pending.code, 0, pending.stderr);
@@ -754,6 +760,12 @@ void test("pushes go through Tohru's push socket with Tohru's App", { skip: proc
   assert.match(kanna.stderr, /doesn't push/);
 });
 
+function setupCommand(): string {
+  const program = process.env["AGENT_GITHUB_TEST_SETUP"];
+  assert.ok(program, "AGENT_GITHUB_TEST_SETUP must name the built agent-github-setup");
+  return program;
+}
+
 void test("the setup helper stores each key with secret and records only IDs", async (t) => {
   const dir = await mkdtemp(join(tmpdir(), "agent-github-setup-"));
   t.after(async () => rm(dir, { recursive: true, force: true }));
@@ -775,8 +787,7 @@ void test("the setup helper stores each key with secret and records only IDs", a
   await chmod(secret, 0o755);
   const out = join(dir, "apps.json");
   const port = 20000 + Math.floor(Math.random() * 20000);
-  const command = process.env["AGENT_GITHUB_TEST_SETUP"];
-  const child = spawn(command ?? process.execPath, [...(command === undefined ? [join(HERE, "setup.ts")] : []), "--port", String(port), "--out", out], {
+  const child = spawn(setupCommand(), ["--port", String(port), "--out", out], {
     env: { PATH: process.env["PATH"] ?? "", AGENT_GITHUB_API: fake.url, AGENT_GITHUB_SECRET_COMMAND: secret, HOME: dir },
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -976,8 +987,7 @@ void test("H4: the setup helper refuses other hosts, reused state and Apps it di
   const out = join(dir, "apps.json");
   await writeFile(out, JSON.stringify({ bots: { lucoa: { appId: 9, slug: 'x"; evil = "1' } } }));
   const port = 20000 + Math.floor(Math.random() * 20000);
-  const command = process.env["AGENT_GITHUB_TEST_SETUP"];
-  const child = spawn(command ?? process.execPath, [...(command === undefined ? [join(HERE, "setup.ts")] : []), "--port", String(port), "--out", out, "--owner-id", "1001"], {
+  const child = spawn(setupCommand(), ["--port", String(port), "--out", out, "--owner-id", "1001"], {
     env: { PATH: process.env["PATH"] ?? "", AGENT_GITHUB_API: fake.url, AGENT_GITHUB_SECRET_COMMAND: secret, HOME: dir },
     stdio: ["ignore", "pipe", "inherit"],
   });
@@ -1037,10 +1047,8 @@ void test("the setup helper adopts a hand-made App only when it matches the mani
   await writeFile(secret, `#!/bin/sh\nif [ "$1" = list ]; then echo NAME; cat ${dir}/stored 2>/dev/null; exit 0; fi\nprintf '%s %s\\n' "$1" "$2" >> ${secretLog}\necho "$2" >> ${dir}/stored\ncat >> ${secretLog}.stdin\n`);
   await chmod(secret, 0o755);
   const out = join(dir, "apps.json");
-  const command = process.env["AGENT_GITHUB_TEST_SETUP"];
-  const start = (args: string[]) => {
-    const port = 20000 + Math.floor(Math.random() * 20000);
-    const child = spawn(command ?? process.execPath, [...(command === undefined ? [join(HERE, "setup.ts")] : []), "--port", String(port), "--out", out, ...args], {
+  const start = (args: string[], port = 20000 + Math.floor(Math.random() * 20000)) => {
+    const child = spawn(setupCommand(), ["--port", String(port), "--out", out, ...args], {
       env: { PATH: process.env["PATH"] ?? "", AGENT_GITHUB_API: fake.url, AGENT_GITHUB_SECRET_COMMAND: secret, HOME: dir },
       stdio: ["ignore", "pipe", "pipe"],
     });
@@ -1101,6 +1109,13 @@ void test("the setup helper adopts a hand-made App only when it matches the mani
   });
   assert.match(await (await fetch(`${first.base}/nix`)).text(), /chad = \{ appId = 556; installationId = 888; botUserId = 910; repos = \[ \]; \};/);
 
+  const busy = await start([...adopt, "--rotate"], Number(new URL(first.base).port)).exited;
+  assert.equal(busy.code, 1);
+  assert.match(busy.stderr, /^agent-github-setup: port \d+ is in use; pass another with --port/);
+  assert.equal(await readFile(secretLog, "utf8"), "add github-app-chad-key\n", "nothing was replaced");
+  const typo = await start(["--bot", "chat"]).exited;
+  assert.equal(typo.code, 2);
+  assert.match(typo.stderr, /--bot: no manifest for chat; one of tohru, kanna, elma, lucoa, chad/);
   assert.match((await start(adopt).exited).stderr, /github-app-chad-key is already stored; pass --rotate/);
   fake.appInfo.set(556, { ...good, slug: "chad-ops" });
   const renamed = await start([...adopt, "--rotate"]).listening();
@@ -1110,6 +1125,57 @@ void test("the setup helper adopts a hand-made App only when it matches the mani
     chad: { appId: 556, slug: "chad-ops", clientId: "Iv1.chad", botUserId: 911, installationId: 888 },
   });
   assert.match(await (await fetch(`${renamed.base}/nix`)).text(), /chad = \{ appId = 556; installationId = 888; botUserId = 911; slug = &quot;chad-ops&quot;; repos = \[ \]; \};/);
+  assert.match(await (await fetch(`${renamed.base}/`)).text(), /Chad: created and installed/);
+  const again = await start(["--bot", "chad"]).listening();
+  assert.match(await (await fetch(`${again.base}/`)).text(), /Chad: created and installed/);
+  const replacing = await start(["--bot", "chad", "--rotate"]).listening();
+  assert.match(await (await fetch(`${replacing.base}/`)).text(), /<button>Create chad-bot1<\/button><\/form> Chad: created/);
+});
+
+void test("the setup helper keeps a new App's key until it is stored", async (t) => {
+  const dir = await mkdtemp(join(tmpdir(), "agent-github-retry-"));
+  t.after(async () => rm(dir, { recursive: true, force: true }));
+  const fake = new FakeGitHub();
+  await fake.start();
+  t.after(async () => fake.stop());
+  const { privateKey } = await rsaKeys();
+  const pem = privateKey.export({ type: "pkcs1", format: "pem" }).toString();
+  fake.conversions.set("code", {
+    id: 555, slug: "kanna-bot", client_id: "Iv1.abc", pem, owner: { login: "malinoskj2", id: 1001, type: "User" },
+    permissions: { ...MANIFESTS.kanna.default_permissions, metadata: "read" }, events: [],
+  });
+  const secret = join(dir, "secret");
+  await writeFile(secret, `#!/bin/sh\nif [ "$1" = list ]; then echo NAME; exit 0; fi\nif [ -e ${dir}/locked ]; then echo 'the store is <locked>' >&2; exit 1; fi\ncat > ${dir}/key\n`);
+  await chmod(secret, 0o755);
+  await writeFile(join(dir, "locked"), "");
+  const port = 20000 + Math.floor(Math.random() * 20000);
+  const child = spawn(setupCommand(), ["--port", String(port), "--out", join(dir, "apps.json"), "--bot", "kanna"], {
+    env: { PATH: process.env["PATH"] ?? "", AGENT_GITHUB_API: fake.url, AGENT_GITHUB_SECRET_COMMAND: secret, HOME: dir },
+    stdio: ["ignore", "pipe", "inherit"],
+  });
+  t.after(() => { child.kill(); });
+  await new Promise<void>((resolve) => { child.stdout.once("data", () => { resolve(); }); });
+  const silent = createConnection(port, "127.0.0.1");
+  t.after(() => { silent.destroy(); });
+  await once(silent, "connect");
+  const get = async (path: string) => {
+    const response = await fetch(`http://127.0.0.1:${port}${path}`);
+    return { status: response.status, body: await response.text() };
+  };
+  const retryLink = (body: string) => /href="(\/store\/kanna\?token=[0-9a-f]{32})"/.exec(body)?.[1] ?? "";
+  const state = /state=([0-9a-f]{32})/.exec((await get("/")).body)?.[1] ?? "";
+  const unnamed = await get(`/created/kanna?code=code&state=${state}`);
+  assert.equal(unnamed.status, 500, "GitHub doesn't know the bot user yet");
+  assert.match(unnamed.body, /GitHub answered 404 for GET \/users\/kanna-bot/);
+  fake.users.set("kanna-bot[bot]", { id: 909, login: "kanna-bot[bot]", type: "Bot" });
+  const locked = await get(retryLink(unnamed.body));
+  assert.equal(locked.status, 500);
+  assert.match(locked.body, /the store is &lt;locked&gt;/);
+  await rm(join(dir, "locked"));
+  assert.equal((await get(retryLink(unnamed.body))).status, 400, "an old link");
+  assert.equal((await get(retryLink(locked.body))).status, 200);
+  assert.equal(await readFile(join(dir, "key"), "utf8"), pem);
+  assert.equal((await get(retryLink(locked.body))).status, 400, "already stored");
 });
 
 void test("M1: only a push the broker made marks a head as broker-pushed", async () => {
@@ -1517,7 +1583,7 @@ function move(item: FakeItem, to: string, note?: string, actor: "owner" | "bot" 
 
 function snap(item: FakeItem): Snapshot {
   const { events: _events, ...rest } = item;
-  return snapshotOf(rest);
+  return parseSnapshot(rest);
 }
 
 async function sync(w: World, item: FakeItem, repo = REPO, bot = "tohru"): Promise<JsonObject> {
@@ -1697,7 +1763,7 @@ void test("reconciliation stops on a missing launcher and retries only a transie
   const args = ["issue", "sync", "--all"];
   const missing = await client(w, "tohru", args, env);
   assert.equal(missing.code, 1);
-  assert.match(missing.stderr, /ENOENT/);
+  assert.match(missing.stderr, /can't run/);
   assert.match(missing.stderr, /skipping 3 remaining/);
   const check = await client(w, "tohru", [...args, "--check"], env);
   assert.equal(check.code, 0);

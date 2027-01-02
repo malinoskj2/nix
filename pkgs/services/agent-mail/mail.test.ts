@@ -52,11 +52,11 @@ async function ask(path: string, line: string): Promise<JsonObject> {
   return response;
 }
 
-function portedCommand(kind: "client" | "broker"): { program: string; args: string[] } {
-  const wrapper = process.env[kind === "client" ? "MAIL_TEST_CLIENT" : "MAIL_TEST_BROKER"];
+function brokerCommand(): { program: string; args: string[] } {
+  const wrapper = process.env["MAIL_TEST_BROKER"];
   return wrapper !== undefined
     ? { program: wrapper, args: [] }
-    : { program: process.execPath, args: [join(HERE, `${kind}.ts`)] };
+    : { program: process.execPath, args: [join(HERE, "broker.ts")] };
 }
 
 async function fixture(t: TestContext, deadline?: number) {
@@ -127,9 +127,10 @@ async function fixture(t: TestContext, deadline?: number) {
   const client = async (args: string[], {
     extra = {}, cwd = home, input,
   }: { extra?: Record<string, string>; cwd?: string; input?: Buffer } = {}) => {
-    const { program, args: prefix } = portedCommand("client");
+    const program = process.env["MAIL_TEST_CLIENT"];
+    assert(program !== undefined, "set MAIL_TEST_CLIENT to a built agent-mail");
     try {
-      const execution = execute(program, [...prefix, ...args], { env: { ...env, ...extra }, cwd, timeout: 5000 });
+      const execution = execute(program, args, { env: { ...env, ...extra }, cwd, timeout: 5000 });
       execution.child.stdin?.end(input);
       const result = await execution;
       return { ...result, code: 0 };
@@ -318,7 +319,7 @@ void test("lost replies count against the hourly rate", async (t) => {
 
 async function startBroker(f: Awaited<ReturnType<typeof fixture>>, root: string, t: TestContext) {
   await mkdir(root, { recursive: true });
-  const { program, args } = portedCommand("broker");
+  const { program, args } = brokerCommand();
   const child = spawn(program, [...args, "--config", f.configPath, "--root", root, "--state", f.statePath], {
     env: f.env, stdio: ["ignore", "pipe", "pipe"],
   });
@@ -563,10 +564,10 @@ void test("client formats output, enforces socket selection, and uses exit codes
   assert.equal(ids(object(parseJson(result.stdout))).length, 1);
   result = await f.client(["list", "--limit", "x"]);
   assert.equal(result.code, 2);
-  assert.match(result.stderr, /invalid int value: 'x'/);
+  assert.match(result.stderr, /invalid value 'x' for '--limit <N>'/);
   result = await f.client(["send", "--help"]);
   assert.equal(result.code, 0);
-  assert.match(result.stdout, /^usage: agent-mail send/);
+  assert.match(result.stdout, /^Usage: agent-mail send/m);
 });
 
 void test("socket modes, request framing and length boundaries", async (t) => {

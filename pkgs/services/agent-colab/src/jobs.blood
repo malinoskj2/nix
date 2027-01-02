@@ -1,0 +1,49 @@
+namespace colab
+
+fn text_of(value: std.json.Value, key: str) -> str { broker.text_at(value, key) ?? "" }
+
+/// The value at `key` as JSON, which for a number is how the broker wrote it.
+priv fn shown(value: std.json.Value, key: str) -> str { broker.value_at(value, key).encode() }
+
+fn is_finished(job: std.json.Value) -> bool { text_of(job, "state") is "done" | "failed" | "cancelled" }
+
+fn code_of(job: std.json.Value) -> u8 {
+    if !is_finished(job) { 3 } else if text_of(job, "state") == "done" { 0 } else { 4 }
+}
+
+fn describe(job: std.json.Value) -> str {
+    let state = text_of(job, "state")
+    let note = text_of(job, "note")
+    let error = text_of(job, "error")
+    let detail = if state == "running" {
+        " (${text_of(job, "phase")} on ${text_of(job, "gpu")})"
+    } else if !note.is_empty() {
+        ": $note"
+    } else if !error.is_empty() {
+        ": ${text_of(job, "reason")}, $error"
+    } else {
+        ""
+    }
+    "${text_of(job, "id")} $state$detail"
+}
+
+fn named(job: std.json.Value) -> str { "${describe(job)}  ${text_of(job, "name")}" }
+
+fn overview(reply: std.json.Value) -> str {
+    let today = broker.value_at(reply, "today")
+    let balance = broker.value_at(reply, "balance")
+    let machine = broker.value_at(reply, "machine")
+    let problem = broker.value_at(reply, "problem")
+    let cap = if broker.number_at(today, "cap") is .Some { " of ${shown(today, "cap")}" } else { "" }
+    let left = if broker.number_at(balance, "units") is .Some { ", ${shown(balance, "units")} left on the account" } else { "" }
+    let lines: Vec<str> = ["${shown(today, "units")}$cap compute units used today$left"]
+    if machine.is_object() {
+        lines.push("machine ${text_of(machine, "id")}: ${text_of(machine, "gpu")}, ${text_of(machine, "state")} since ${text_of(machine, "opened")}, ${shown(machine, "hourly")} units an hour, ${shown(machine, "jobs")} jobs")
+    } else {
+        lines.push("no machine is running")
+    }
+    if !broker.is_true(reply, "signedIn") { lines.push("NO SIGN-IN: ask Jesse to run colab whoami on the desktop") }
+    if broker.text_at(problem, "text") is .Some(text) { lines.push("PROBLEM since ${text_of(problem, "since")}: $text") }
+    for job in broker.items_at(reply, "queue") { lines.push(named(job)) }
+    std.text.join(lines, "\n")
+}

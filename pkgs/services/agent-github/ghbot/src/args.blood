@@ -1,0 +1,263 @@
+namespace ghbot
+
+@derive(Copy, cli.Value)
+pub enum Event { Comment, RequestChanges }
+
+@derive(Copy, cli.Value)
+pub enum Conclusion { Success, Failure, Neutral }
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Act on GitHub as this bot's own GitHub App, through the host's GitHub broker.\n\nEach bot can write only what its role allows. Never pass the owner's gh login to a bot command.",
+    after_help: "Exit codes:\n  0 success, 1 failure, 2 refused command line\n  status: 1 also means that the repository hasn't opted in\n  inbox --pending, issue sync --all --check: 0 when there is work and also when it couldn't be\n  checked, so that an automation's precheck starts the run that reports it, and 1 only when\n  there is nothing to do\n  gh: the exit code of gh\n\nExamples:\n  ghbot whoami\n  ghbot status --repo owner/name\n  ghbot snapshot --repo owner/name --number 12 --number 18\n  ghbot gh pr diff 12 -R owner/name\n  ghbot gh api repos/owner/name/pulls/12/comments\n  ghbot read --repo owner/name --number 12\n  ghbot inbox --sync\n  ghbot inbox --ack ID ID\n  ghbot issue sync --repo owner/name --item 5\n  ghbot issue comment --repo owner/name --number 12 --body-file - <comment.md\n  ghbot pr open --repo owner/name --head fix --issue 12 --title 'Fix it' --body-file body.md\n  ghbot pr review --repo owner/name --number 13 --sha SHA --event comment --note 'src/a.ts:4:Typo'\n  ghbot check --repo owner/name --sha SHA --conclusion success --summary-file summary.md\n  ghbot evidence add --repo owner/name --number 12 before.png after.png\n  ghbot push --repo owner/name --branch fix --from ~/work/name\n  ghbot merge --repo owner/name --number 13 --sha SHA",
+)
+pub enum Args {
+    @cli.Command(help: "Show this bot, its App, repositories and allowed operations as JSON")
+    Whoami {
+        @cli.Command(help: "Accepted because this command always prints JSON")
+        json: bool
+    }
+    @cli.Command(help: "Say whether a repository's clone opted in to the GitHub flow (git config agent.github)")
+    Status {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(help: "Print the broker's answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Print the states of issues and pull requests, and the heads of the latter, as JSON")
+    Snapshot {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(value_name: "N", help: "An issue or pull request (required, repeatable, at most 50)")
+        number: Vec<u64>
+        @cli.Command(help: "Accepted because this command always prints JSON")
+        json: bool
+    }
+    @cli.Command(help: "Run stock gh with a read-only token for one repository: issue view|list, pr view|list|diff|checks, run view|list|watch with -R OWNER/NAME, or api for a GET of repos/OWNER/NAME/...")
+    Gh {
+        @cli.Command(positional: true, trailing_var_arg: true, allow_hyphen_values: true, help: "What to pass to gh, unchanged")
+        words: Vec<str>
+    }
+    @cli.Command(help: "Show an issue or pull request with every text labelled owner, bot:NAME or untrusted")
+    Read {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(value_name: "N", help: "The issue or pull request")
+        number: u64
+        @cli.Command(help: "Print the thread as JSON")
+        json: bool
+    }
+    @cli.Command(help: "List this bot's verified events")
+    Inbox {
+        @cli.Command(help: "Poll GitHub first")
+        sync: bool
+        @cli.Command(value_name: "OWNER/NAME", help: "Only this repository")
+        repo: Option<str>
+        @cli.Command(conflicts: "json", help: "Only count them, for an automation's precheck: exit 1 when there are none")
+        pending: bool
+        @cli.Command(value_name: "ID", help: "Remove this handled event (repeatable)")
+        ack: Vec<str>
+        @cli.Command(positional: true, help: "More handled events to remove, after --ack")
+        ids: Vec<str>
+        @cli.Command(help: "Print the events as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Create, sync, comment on or close issues")
+    Issue(Issue)
+    @cli.Command(help: "Open, close, comment on or review pull requests")
+    Pr(Pr)
+    @cli.Command(help: "Record this bot's check on a commit")
+    Check {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(help: "The full SHA of the commit that was checked")
+        sha: str
+        @cli.Command(help: "How the check ended")
+        conclusion: Conclusion
+        @cli.Command(value_name: "FILE", help: "The summary's text, or - for standard input")
+        summary_file: str
+        @cli.Command(help: "The check's title")
+        title: Option<str>
+        @cli.Command(help: "Print the broker's answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Store screenshots, videos and logs in the private evidence repository")
+    Evidence(Evidence)
+    @cli.Command(help: "Push a branch as Tohru's App (Tohru)")
+    Push {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(help: "The branch [default: the one checked out]")
+        branch: Option<str>
+        @cli.Command(long: "from", value_name: "FOLDER", help: "The checkout to push from [default: the current folder]")
+        folder: Option<str>
+    }
+    @cli.Command(help: "Merge a pull request at exactly this head (Tohru)")
+    Merge {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(value_name: "N", help: "The pull request")
+        number: u64
+        @cli.Command(help: "The full SHA of the pull request's head")
+        sha: str
+        @cli.Command(help: "Print the broker's answer as JSON")
+        json: bool
+    }
+}
+
+@derive(cli.Command)
+pub enum Issue {
+    @cli.Command(help: "Create the issue of an Orca item, or find the one it has")
+    Ensure {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(value_name: "ID", help: "The Orca item")
+        item: str
+        @cli.Command(help: "The issue's title")
+        title: str
+        @cli.Command(value_name: "FILE", help: "The issue's text, or - for standard input")
+        body_file: str
+        @cli.Command(help: "A label (repeatable)")
+        label: Vec<str>
+        @cli.Command(help: "Print the broker's answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Record that an Orca item belongs to a repository (Tohru)")
+    Link {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(value_name: "N", help: "The Orca item's number")
+        item: str
+        @cli.Command(help: "Print the broker's answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Create or update issues from their Orca items (Tohru)")
+    Sync {
+        @cli.Command(value_name: "OWNER/NAME", require: "item", help: "The repository of one item")
+        repo: Option<str>
+        @cli.Command(value_name: "N", require: "repo", help: "The Orca item's number")
+        item: Option<str>
+        @cli.Command(conflicts: "repo item", help: "Every linked item")
+        all: bool
+        @cli.Command(require: "all", help: "Only count the items that changed, for an automation's precheck: exit 1 when none did")
+        check: bool
+    }
+    @cli.Command(help: "List the owner comments and decisions that an older sync mirrored onto item issues (Tohru)")
+    Scrub {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(help: "Include the other comments it mirrored. Only this bot's own comments ever count")
+        mirrored: bool
+        @cli.Command(help: "Delete them")
+        apply: bool
+        @cli.Command(help: "Print the broker's answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Comment on an issue")
+    Comment {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(value_name: "N", help: "The issue")
+        number: u64
+        @cli.Command(value_name: "FILE", help: "The comment's text, or - for standard input")
+        body_file: str
+        @cli.Command(value_name: "ID", help: "The Orca item to name in the footer")
+        item: Option<str>
+        @cli.Command(help: "Print the broker's answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Close an issue (Tohru)")
+    Close {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(value_name: "N", help: "The issue")
+        number: u64
+        @cli.Command(value_name: "FILE", help: "A closing comment, or - for standard input")
+        body_file: Option<str>
+        @cli.Command(help: "Close it as not planned rather than completed")
+        not_planned: bool
+        @cli.Command(help: "Print the broker's answer as JSON")
+        json: bool
+    }
+}
+
+@derive(cli.Command)
+pub enum Pr {
+    @cli.Command(help: "Open a pull request for a branch the broker pushed (Tohru)")
+    Open {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(value_name: "BRANCH", help: "The branch to merge")
+        head: str
+        @cli.Command(value_name: "BRANCH", help: "The branch to merge into [default: the repository's own]")
+        base: Option<str>
+        @cli.Command(value_name: "N", help: "The issue it closes")
+        issue: u64
+        @cli.Command(help: "The pull request's title")
+        title: str
+        @cli.Command(value_name: "FILE", help: "The pull request's text, or - for standard input")
+        body_file: str
+        @cli.Command(value_name: "ID", help: "The Orca item to name in the footer")
+        item: Option<str>
+        @cli.Command(help: "Print the broker's answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Close a pull request without merging it (Tohru)")
+    Close {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(value_name: "N", help: "The pull request")
+        number: u64
+        @cli.Command(value_name: "FILE", help: "A closing comment, or - for standard input")
+        body_file: Option<str>
+        @cli.Command(help: "Print the broker's answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Comment on a pull request")
+    Comment {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(value_name: "N", help: "The pull request")
+        number: u64
+        @cli.Command(value_name: "FILE", help: "The comment's text, or - for standard input")
+        body_file: str
+        @cli.Command(value_name: "ID", help: "The Orca item to name in the footer")
+        item: Option<str>
+        @cli.Command(help: "Print the broker's answer as JSON")
+        json: bool
+    }
+    @cli.Command(help: "Review a pull request at exactly this head")
+    Review {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(value_name: "N", help: "The pull request")
+        number: u64
+        @cli.Command(help: "The full SHA of the head that was reviewed")
+        sha: str
+        @cli.Command(help: "The kind of review. Bots never approve")
+        event: Event
+        @cli.Command(value_name: "FILE", help: "The review's text, or - for standard input")
+        body_file: Option<str>
+        @cli.Command(value_name: "PATH:LINE:TEXT", help: "A note on a line (repeatable)")
+        note: Vec<str>
+        @cli.Command(help: "Print the broker's answer as JSON")
+        json: bool
+    }
+}
+
+@derive(cli.Command)
+pub enum Evidence {
+    @cli.Command(help: "Upload files and print Markdown links to them")
+    Add {
+        @cli.Command(value_name: "OWNER/NAME", help: "The repository")
+        repo: str
+        @cli.Command(value_name: "N", help: "The issue or pull request the evidence is for")
+        number: u64
+        @cli.Command(value_name: "FILE", help: "Post the links under this text as a comment. - reads standard input")
+        comment_file: Option<str>
+        @cli.Command(positional: true, help: "Files to upload, at most 12 MiB in all (at least one)")
+        files: Vec<str>
+        @cli.Command(help: "Print the broker's answer as JSON")
+        json: bool
+    }
+}

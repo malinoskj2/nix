@@ -605,14 +605,9 @@ await test("push server and installed client", { timeout: 600_000 }, async (t) =
     assert.match(result.stderr, /no push socket/);
   });
 
-  await scenario("CLI accepts help, abbreviated options, and positional branches", async () => {
-    const help = await f.client(["-h"], { NODE_OPTIONS: "--require=/nonexistent-fixture-module" });
-    assert.equal(help.code, 0);
-    assert.match(help.stdout, /^usage: ghbot-push/);
-    const ambiguous = await f.client(["--r", "origin"]);
-    assert.equal(ambiguous.code, 2);
-    assert.match(ambiguous.stderr, /ambiguous option/);
-    const repo = await f.client(["--rep=owner/other", "--", "trunk"]);
+  await scenario("the client takes a branch after --, and refuses an unknown option", async () => {
+    assert.equal((await f.client(["--rep=owner/other"])).code, 2);
+    const repo = await f.client(["--repo=owner/other", "--", "trunk"]);
     assert.equal(repo.code, 1);
     assert.match(repo.stderr, /isn't in this bot's agentBroker\.github\.bots repos/);
     assert(f.logs.some((line) => line.includes('"bot":"tohru"') && line.includes('"event":"refused"')));

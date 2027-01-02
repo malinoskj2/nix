@@ -1,0 +1,10 @@
+Package {
+    name: "fal"
+    entry: "fal.main"
+    caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    test_caps: [.Clock, .Env, .Fs, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "kit", caps: [.Env, .Process, .Stdio] }
+        Dep { name: "broker", caps: [.Env, .Fs, .Net] }
+    ]
+}

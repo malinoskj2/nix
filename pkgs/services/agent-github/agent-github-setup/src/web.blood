@@ -1,0 +1,191 @@
+namespace setup
+
+const LISTENER: u64 = 9_223_372_036_854_775_808
+const MAX_CLIENTS: u64 = 64
+const MAX_HEAD: u64 = 16_384
+
+/// A page with its HTTP status.
+@derive(Eq, Show)
+struct Page { status: u64, body: str }
+
+fn page(status: u64, body: str) -> Page { Page { status, body: body.clone() } }
+
+@derive(Eq, Show)
+struct Request { method: str, path: str, query: str, host: str }
+
+/// A browser's connection whose request hasn't arrived in full.
+priv struct Client {
+    priv raw: i32
+    priv fd: std.os.Fd
+    priv head: std.bytes.Bytes
+}
+
+fn listen(port: u16) -> std.os.Fd needs { std.sys.Net } fails { kit.Failed } {
+    let addr = std.sys.SocketAddr.V4 { ip: std.sys.Ipv4Addr.LOCALHOST, port }
+    let listener = std.sys.Net.listen(addr, std.sys.ListenOptions {}) catch {
+        std.sys.IoError { kind: .Other { code }, .. } if code == std.os.EADDRINUSE => fail kit.failed("port $port is in use; pass another with --port, or stop the $TOOL that is still running"),
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot listen on 127.0.0.1:$port: ${kind.message()}"),
+    }
+    move listener
+}
+
+/// Answers requests one at a time until the process is stopped. Browsers also open connections
+/// they may never use, so a silent one never holds up the others.
+fn serve(listener: std.os.Fd, mut desk: Desk)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    take_turns(listener, mut desk) catch { std.sys.IoError { kind, .. } => fail kit.failed("cannot serve the page: ${kind.message()}") }
+}
+
+priv fn take_turns(listener: std.os.Fd, mut desk: Desk)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    fails { std.sys.IoError }
+{
+    let clients = Vec.new_linear<Client>()
+    defer close_all(move clients)
+    std.sys.Net.set_nonblocking(listener, true)?
+    let poller = std.sys.Poll.open()?
+    defer std.sys.Poll.close(mut poller) ?? ()
+    std.sys.Poll.register_fd(mut poller, listener.borrow(), std.sys.Token { raw: LISTENER }, std.sys.Interest.of(.Readable))?
+    let ready = Vec.with_capacity(std.sys.POLL_BATCH)
+    loop {
+        let _ = std.sys.Poll.wait(mut poller, mut ready, .None)?
+        for i in 0..ready.len() {
+            if ready[i].token.raw == LISTENER {
+                accept_all(listener, mut poller, mut clients)
+            } else {
+                hear(ready[i].token.raw.to_i32(), mut poller, mut clients, mut desk)
+            }
+        }
+    }
+}
+
+priv fn close_all(move clients: Vec<Client>) needs { std.sys.Net } {
+    Vec.drain_with<Client>(move clients, |move client: Client| {
+        let Client { fd, .. } = move client
+        std.sys.Net.close_quiet(move fd)
+    })
+}
+
+priv fn take(mut clients: Vec<Client>, at: u64, mut poller: std.sys.Poller) -> Option<Client> needs { std.sys.Poll } {
+    try {
+        let client = clients.remove(at)?
+        std.sys.Poll.deregister(mut poller, client.raw) ?? ()
+        .Some(move client)
+    } catch { std.NotFound {} => .None }
+}
+
+priv fn hang_up(move client: Option<Client>) needs { std.sys.Net } {
+    if move client is .Some(gone) {
+        let Client { fd, .. } = move gone
+        std.sys.Net.close_quiet(move fd)
+    }
+}
+
+priv fn accept_all(listener: std.os.Fd, mut poller: std.sys.Poller, mut clients: Vec<Client>) needs { std.sys.Net, std.sys.Poll, std.sys.Stdio } {
+    loop {
+        match try std.sys.Net.accept_nonblocking(listener) {
+            .Err(std.sys.IoError { kind: .WouldBlock, .. }) => return,
+            .Err(std.sys.IoError { kind, .. }) => {
+                std.sys.Stdio.eprintln("$TOOL: a browser couldn't connect: ${kind.message()}")
+                return
+            },
+            .Ok(fd) => {
+                let raw = fd.borrow().raw_fd()
+                let watched = try std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: raw.to_u64() }, std.sys.Interest.of(.Readable))
+                if watched is .Err {
+                    std.sys.Net.close_quiet(move fd)
+                } else {
+                    if clients.len() == MAX_CLIENTS { hang_up(take(mut clients, 0, mut poller)) }
+                    clients.push_linear(Client { raw, fd: move fd, head: std.bytes.Bytes.new() })
+                }
+            },
+        }
+    }
+}
+
+/// Reads what a browser sent, and answers once its request is complete.
+priv fn hear(raw: i32, mut poller: std.sys.Poller, mut clients: Vec<Client>, mut desk: Desk)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Random, std.sys.Stdio }
+{
+    let at = clients.len()
+    let seen = clients.view_linear()
+    for i in 0..seen.len() { if seen[i].raw == raw { at = i } }
+    if at == clients.len() { return }
+    let .Some(client) = take(mut clients, at, mut poller) else { return }
+    let Client { fd, head, .. } = move client
+    let more = try std.sys.Net.recv_upto(fd, mut head, MAX_HEAD)
+    let text = std.text.from_utf8_lossy(head)
+    let open = match more {
+        .Ok(count) => count > 0,
+        .Err(std.sys.IoError { kind, .. }) => kind == .WouldBlock,
+    }
+    if open && !text.contains("\r\n\r\n") && head.len() < MAX_HEAD {
+        let watched = try std.sys.Poll.register_fd(mut poller, fd.borrow(), std.sys.Token { raw: raw.to_u64() }, std.sys.Interest.of(.Readable))
+        if watched is .Ok {
+            clients.push_linear(Client { raw, fd: move fd, head })
+            return
+        }
+    }
+    defer std.sys.Net.close_quiet(move fd)
+    if !text.contains("\r\n\r\n") { return }
+    let answer = match request_of(text) {
+        .Some(request) => desk.answer(request),
+        .None => page(400, "<p>That isn't a request this page understands.</p>"),
+    }
+    std.sys.Net.set_nonblocking(fd, false) ?? ()
+    std.sys.Net.send(fd, response(answer)) ?? ()
+}
+
+fn request_of(text: str) -> Option<Request> {
+    let lines = text.split("\r\n")
+    let words = lines[0].split(" ")
+    if words.len() != 3 || !words[1].starts_with("/") || !words[2].starts_with("HTTP/1.") { return .None }
+    let target = words[1].clone()
+    let parts = std.text.split_once(target, "?") ?? std.text.Pair { before: target.clone(), after: "" }
+    let host = ""
+    for i in 1..lines.len() {
+        let field = std.text.split_once(lines[i], ":") ?? std.text.Pair { before: "", after: "" }
+        if host.is_empty() && std.text.eq_ignore_ascii_case(field.before, "host") { host = field.after.trim().clone() }
+    }
+    .Some(Request { method: words[0].clone(), path: parts.before, query: parts.after, host })
+}
+
+/// The first value of `name` in the query.
+fn Request.param(request: Request, name: str) -> Option<str> {
+    for pair in request.query.split("&") {
+        let field = std.text.split_once(pair, "=") ?? std.text.Pair { before: pair.clone(), after: "" }
+        if field.before == name {
+            let value = ""
+            std.enc.push_percent_decode_form_lossy(mut value, field.after)
+            return .Some(value)
+        }
+    }
+    .None
+}
+
+priv fn phrase(status: u64) -> str {
+    match status {
+        200 => "OK",
+        400 => "Bad Request",
+        404 => "Not Found",
+        405 => "Method Not Allowed",
+        409 => "Conflict",
+        421 => "Misdirected Request",
+        _ => "Internal Server Error",
+    }
+}
+
+const STYLE: str = "<!doctype html><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width\"><title>GitHub App setup</title>\n<style>body{font:16px system-ui,sans-serif;max-width:46rem;margin:2rem auto;padding:0 1rem;background:#1e1e2e;color:#cdd6f4}\na{color:#89b4fa}button{font:inherit;padding:.4rem .9rem;border-radius:.4rem;border:1px solid #6c7086;background:#313244;color:inherit;cursor:pointer}\nli{margin:.6rem 0}pre{background:#181825;padding:1rem;overflow:auto;border-radius:.4rem}</style>"
+
+fn response(answer: Page) -> str {
+    let body = "$STYLE${answer.body}"
+    "HTTP/1.1 ${answer.status} ${phrase(answer.status)}\r\nContent-Type: text/html; charset=utf-8\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\nContent-Length: ${body.len()}\r\nConnection: close\r\n\r\n$body"
+}
+
+fn escaped(text: str) -> str {
+    let out = text.replace("&", "&amp;")
+    for pair in [("<", "&lt;"), (">", "&gt;"), ("\"", "&quot;"), ("'", "&#39;")] { out = out.replace(pair.0, pair.1) }
+    out
+}

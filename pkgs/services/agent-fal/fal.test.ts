@@ -7,7 +7,6 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import type { TestContext } from "node:test";
-import { fileURLToPath } from "node:url";
 import { parseConfig } from "./config.ts";
 import type { Config } from "./config.ts";
 import { Fal } from "./fal.ts";
@@ -19,7 +18,6 @@ import { createListener } from "./socket-server.ts";
 import { listen } from "./unix-socket.ts";
 
 const KEY = "test-key-id:test-key-secret";
-const HERE = fileURLToPath(new URL(".", import.meta.url));
 const ID = "764cabcf-b745-4b3e-ae38-1200304cf45b";
 const NOON = Date.parse("2026-12-16T12:00:00Z");
 
@@ -389,10 +387,10 @@ test("uploads go to fal's presigned URL without the key, and only to fal hosts",
 });
 
 async function runClient(cwd: string, socket: string, args: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
-  const wrapper = process.env["FAL_TEST_CLIENT"];
-  const [program, prefix] = wrapper === undefined ? [process.execPath, [join(HERE, "client.ts")]] : [wrapper, []];
+  const program = process.env["FAL_TEST_CLIENT"];
+  assert.ok(program !== undefined, "set FAL_TEST_CLIENT to a built fal");
   return new Promise((resolve) => {
-    execFile(program, [...prefix, ...args], { cwd, env: { ...process.env, AGENT_FAL_SOCKET: socket } }, (error, stdout, stderr) => {
+    execFile(program, args, { cwd, env: { ...process.env, AGENT_FAL_SOCKET: socket } }, (error, stdout, stderr) => {
       resolve({ code: error === null ? 0 : typeof error.code === "number" ? error.code : 1, stdout, stderr });
     });
   });
@@ -428,7 +426,14 @@ test("two selected files reserve the full staging budget until delivery", { time
     release.resolve();
   }
   for (const result of await pending) assert.equal(result.code, 0, result.stderr);
-  assert.equal((await select()).code, 0);
+  // The broker frees a delivery's slots when its connection closes, which can be after the client has exited.
+  let next = await select();
+  for (let tries = 0; next.code !== 0 && tries < 50; tries++) {
+    assert.match(next.stderr, /broker is busy/);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    next = await select();
+  }
+  assert.equal(next.code, 0, next.stderr);
 });
 
 test("an oversized bundle can be listed and recovered one output at a time", async (t) => {

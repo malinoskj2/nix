@@ -1,0 +1,9 @@
+Package {
+    name: "agent-mail"
+    entry: "mail.main"
+    caps: [.Env, .Fs, .Net, .Process, .Stdio]
+    deps: [
+        Dep { name: "kit", caps: [.Env, .Process, .Stdio] }
+        Dep { name: "broker", caps: [.Env, .Fs, .Net] }
+    ]
+}

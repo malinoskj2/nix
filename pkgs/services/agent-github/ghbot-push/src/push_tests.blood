@@ -1,0 +1,65 @@
+namespace push.tests
+
+priv const OID: str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef"
+
+priv fn pointer(rest: str) -> Option<push.Pointer> { push.pointer_in("version https://git-lfs.github.com/spec/v1\n$rest") }
+
+test "a remote's URL names its GitHub repository" {
+    for url in ["https://github.com/a/b.git", "https://github.com/a/b", "https://github.com/a/b/", "git@github.com:a/b.git", "ssh://git@github.com/a/b.git/"] {
+        assert push.github_repo(url) == .Some("a/b")
+    }
+    for url in ["https://github.com/a", "https://github.com/a/b/c", "https://gitlab.com/a/b", "http://github.com/a/b", "https://github.com//b", "/srv/a/b.git"] {
+        assert push.github_repo(url) == .None
+    }
+}
+
+test "only a pointer that git-lfs would accept counts" {
+    assert pointer("oid sha256:$OID\nsize 12\n") == .Some(push.Pointer { oid: OID.clone(), size: 12 })
+    assert pointer("ext-0-x sha256:1\noid sha256:$OID\nsize 0\n") is .Some
+    for wrong in ["oid sha256:$OID\n", "size 12\n", "size 12\noid sha256:$OID\n", "oid sha256:$OID\nsize 012\n", "oid sha256:$OID\nsize 12", "oid md5:$OID\nsize 1\n", "oid sha256:abc\nsize 1\n", "oid sha256:$OID\nsize 99999999999999999\n", "oid sha256:$OID\nsize 1 2\n", "oid sha256:$OID\nsize -1\n"] {
+        assert pointer(wrong) == .None
+    }
+    assert push.pointer_in("") == .None
+    assert push.pointer_in("version 2\noid sha256:$OID\nsize 1\n") == .None
+}
+
+priv fn batch(blobs: [str]) -> std.bytes.Bytes {
+    let out = std.bytes.Bytes.new()
+    for blob in blobs { out.push_str("1111 blob ${blob.len()}\n$blob\n") }
+    out
+}
+
+test "pointers are found between other small blobs, binary ones included" {
+    let text = "version https://git-lfs.github.com/spec/v1\noid sha256:$OID\nsize 12\n"
+    let found = batch(["\n\n", text.clone(), "x"])
+    found.push_str("2222 blob 3\n")
+    found.push_byte(0xff)
+    found.push_byte('\n')
+    found.push_byte(0xfe)
+    found.push_byte('\n')
+    let again = batch([text.clone()])
+    found.push_bytes(again)
+    assert push.pointers_in(found)? == [push.Pointer { oid: OID.clone(), size: 12 }]
+    assert (try push.pointers_in(batch([text, text.replace("size 12", "size 13")]))) is .Err
+    let odd = std.bytes.Bytes.new()
+    odd.push_str("1111 missing\n")
+    assert (try push.pointers_in(odd)) is .Err
+}
+
+test "an object must be a plain file that matches its pointer" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("push")?
+        defer dir.close_quiet()
+        let root = std.sys.Fs.resolve(dir.path())?
+        let path = "$root/object"
+        std.sys.Fs.write(path, std.bytes.of_str("abc"))?
+        let known = push.Pointer { oid: "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad", size: 3 }
+        assert push.holds(path, known)?
+        assert !push.holds(path, push.Pointer { oid: known.oid.clone(), size: 4 })?
+        assert !push.holds(path, push.Pointer { oid: OID.clone(), size: 3 })?
+        let link = "$root/link"
+        std.sys.Fs.symlink(path, link)?
+        assert !push.holds(link, known)?
+        assert !push.holds(root, known)?
+    }
+}

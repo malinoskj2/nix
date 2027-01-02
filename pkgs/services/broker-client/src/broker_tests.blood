@@ -1,0 +1,222 @@
+namespace broker.tests
+
+priv fn said(mut connection: broker.Connection) -> str needs { std.sys.Net, std.sys.Poll } {
+    match try connection.answer(1000) {
+        .Ok(value) => value.encode(),
+        .Err(lost) => lost.reason(),
+    }
+}
+
+priv fn received(peer: std.os.Fd) -> str needs { std.sys.Net } fails { std.sys.IoError, std.Malformed } {
+    let bytes = std.bytes.Bytes.new()
+    let _ = std.sys.Net.recv_upto(peer, mut bytes, 1000)?
+    bytes.to_str()?
+}
+
+/// A broker that is one listening socket, driven by the test itself.
+priv linear struct Fake { dir: std.r#test.TempDir, path: str, listener: std.os.Fd }
+
+priv fn Fake.start() -> Fake needs { std.sys.Env, std.sys.Fs, std.sys.Unix } fails { std.sys.IoError } {
+    let dir = std.r#test.TempDir.with_prefix("broker")?
+    let path = "${dir.path()}/b.sock"
+    match try std.sys.Unix.listen(path, 4) {
+        .Ok(listener) => Fake { dir: move dir, path, listener: move listener },
+        .Err(e) => {
+            dir.close_quiet()
+            fail e
+        },
+    }
+}
+
+priv fn Fake.stop(move fake: Fake) needs { std.sys.Fs, std.sys.Net } {
+    let Fake { dir, listener, .. } = move fake
+    std.sys.Net.close_quiet(move listener)
+    dir.close_quiet()
+}
+
+/// Takes the waiting connection, says `text` and hangs up.
+priv fn Fake.say(fake: Fake, text: str) needs { std.sys.Net, std.sys.Unix } fails { std.sys.IoError } {
+    let peer = std.sys.Unix.accept(fake.listener)?
+    defer std.sys.Net.close_quiet(move peer)
+    std.sys.Net.send(peer, text)?
+}
+
+priv fn trouble(path: str) -> Option<broker.Trouble> needs { std.sys.Net, std.sys.Poll, std.sys.Unix } {
+    match try broker.ask(path, "{}", broker.Asking { seconds: 1 }) {
+        .Ok(_) => .None,
+        .Err(lost) => .Some(lost.trouble),
+    }
+}
+
+test "a request and its answer are one line each" {
+    provide { std.sys.Host } {
+        let fake = Fake.start()?
+        defer fake.stop()
+        let connection = broker.Connection.open(fake.path, 5)?
+        defer connection.close()
+        assert connection.send_text("{\"op\":\"list\"}\n")?
+        connection.finish_sending()
+        let peer = std.sys.Unix.accept(fake.listener)?
+        defer std.sys.Net.close_quiet(move peer)
+        assert received(peer)? == "{\"op\":\"list\"}\n"
+        assert received(peer)? == ""
+        std.sys.Net.send(peer, "{\"ok\":true}\nrest")?
+        assert said(mut connection) == "{\"ok\":true}"
+    }
+}
+
+test "a refusal sent during an upload stops it and is still read" {
+    provide { std.sys.Host } {
+        let fake = Fake.start()?
+        defer fake.stop()
+        let connection = broker.Connection.open(fake.path, 5)?
+        defer connection.close()
+        let peer = std.sys.Unix.accept(fake.listener)?
+        defer std.sys.Net.close_quiet(move peer)
+        std.sys.Net.send(peer, "{\"ok\":false}\n")?
+        let body = std.bytes.Bytes.new()
+        body.resize(8_000_000, 7)
+        assert !connection.send(body)?
+        assert said(mut connection) == "{\"ok\":false}"
+    }
+}
+
+test "a refusal is read after the broker hung up on the upload" {
+    provide { std.sys.Host } {
+        let fake = Fake.start()?
+        defer fake.stop()
+        let connection = broker.Connection.open(fake.path, 5)?
+        defer connection.close()
+        fake.say("{\"ok\":false}\n")?
+        assert !connection.send_text("late")?
+        assert said(mut connection) == "{\"ok\":false}"
+    }
+}
+
+test "files follow the answer byte for byte" {
+    provide { std.sys.Host } {
+        let fake = Fake.start()?
+        defer fake.stop()
+        let connection = broker.Connection.open(fake.path, 5)?
+        defer connection.close()
+        fake.say("{\"ok\":true}\nabc\ndeREST")?
+        assert said(mut connection) == "{\"ok\":true}"
+        let saved = "${fake.path}.out"
+        let file = std.sys.Fs.open(saved, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move file)
+        connection.receive_file(file, 6)?
+        assert std.sys.Fs.read_text(saved)? == "abc\nde"
+    }
+}
+
+test "a file shorter than announced is a failure" {
+    provide { std.sys.Host } {
+        let fake = Fake.start()?
+        defer fake.stop()
+        let connection = broker.Connection.open(fake.path, 5)?
+        defer connection.close()
+        let source = "${fake.path}.in"
+        std.sys.write_text(source, "abc")?
+        let file = std.sys.Fs.open(source, .Read)?
+        defer std.sys.Fs.close_quiet(move file)
+        let refused = try {
+            let _ = connection.send_file(file, 4)?
+            false
+        } catch {
+            std.sys.IoError { kind, .. } => kind is .UnexpectedEof,
+            broker.Lost { .. } => false,
+        }
+        assert refused
+    }
+}
+
+test "a missing, a stopped and a silent broker are told apart" {
+    provide { std.sys.Host } {
+        let fake = Fake.start()?
+        defer fake.stop()
+        assert trouble("${fake.path}.none") == .Some(.Missing)
+        assert trouble(fake.path) == .Some(.Silent)
+        let stopped = "${fake.path}.stopped"
+        std.sys.Net.close(std.sys.Unix.listen(stopped, 1)?)?
+        assert trouble(stopped) == .Some(.Stopped)
+    }
+}
+
+test "an answer that ends early or isn't an object is a failure" {
+    provide { std.sys.Host } {
+        let early = "closed the connection early"
+        let garbled = "sent an answer this command doesn't understand"
+        for (sent, want) in [("{\"ok\"", early.clone()), ("[1]\n", garbled.clone()), ("no\n", garbled), ("", early)] {
+            let fake = Fake.start()?
+            defer fake.stop()
+            let connection = broker.Connection.open(fake.path, 5)?
+            defer connection.close()
+            fake.say(sent)?
+            assert said(mut connection) == want
+        }
+    }
+}
+
+test "a bot name is plain" {
+    provide { std.sys.Host } {
+        assert broker.is_bot_name("vanille-2")
+        for name in ["", "Bot", "2bot", "a_b", "..", "a/b", "a".repeat(33)] { assert !broker.is_bot_name(name) }
+    }
+}
+
+test "a file's digest covers the prefix first" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("digest")?
+        defer dir.close_quiet()
+        let path = "${dir.path()}/file"
+        std.sys.write_text(path, "bc")?
+        let abc = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert broker.sha256_of_file(path, "a")? == abc
+        std.sys.write_text(path, "abc")?
+        assert broker.sha256_of_file(path, "")? == abc
+    }
+}
+
+test "the worktree is the closest folder upward with .git" {
+    provide { std.sys.Host } {
+        let dir = std.r#test.TempDir.with_prefix("worktree")?
+        defer dir.close_quiet()
+        let root = "${dir.path()}/repo"
+        std.sys.Fs.make_dir_all("$root/a/b")?
+        std.sys.write_text("$root/.git", "gitdir: elsewhere\n")?
+        assert broker.worktree("$root/a/b") == .Some(root)
+    }
+}
+
+test "a received file can be hashed on the way" {
+    provide { std.sys.Host } {
+        let fake = Fake.start()?
+        defer fake.stop()
+        let connection = broker.Connection.open(fake.path, 5)?
+        defer connection.close()
+        fake.say("abcREST")?
+        let saved = "${fake.path}.out"
+        let file = std.sys.Fs.open(saved, .CreateNew)?
+        defer std.sys.Fs.close_quiet(move file)
+        assert connection.receive_hashed(file, 3)? == "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+        assert std.sys.Fs.read_text(saved)? == "abc"
+    }
+}
+
+test "an object's fields change in place" {
+    let object = std.json.Value.parse("{\"a\":1.50,\"b\":2}")?
+    assert broker.with(object, "a", .Null).encode() == "{\"a\":null,\"b\":2}"
+    assert broker.with(object, "c", .Null).encode() == "{\"a\":1.50,\"b\":2,\"c\":null}"
+    assert broker.without(object, "a").encode() == "{\"b\":2}"
+}
+
+test "a private folder is new and its owner's alone" {
+    provide { std.sys.Host } {
+        let first = broker.private_folder(broker.temporary("broker-test"))?
+        defer std.sys.Fs.remove_tree(first) ?? ()
+        let second = broker.private_folder(broker.temporary("broker-test"))?
+        defer std.sys.Fs.remove_tree(second) ?? ()
+        assert first != second
+        assert std.sys.Fs.stat(first)?.mode % 0o1000 == 0o700
+    }
+}
