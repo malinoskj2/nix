@@ -53,8 +53,27 @@ sudo systemd-tmpfiles --create --prefix=/var/lib/host-switch
 `nix-land`, `repo-land` and `host-switch` are written in Blood. The Bash versions they replaced are
 installed too, as `nix-land-bash`, `repo-land-bash` and `host-switch-bash`, so a fault in a new one
 never blocks its own fix. They take the same options and use the same locks and service.
-`nix-land-bash` calls `host-switch-bash`. Both versions check the repository with the same
-`git-repo-guard`, so a fault in that one needs the fresh clone below.
+`nix-land-bash` calls `host-switch-bash`.
+
+Both versions and the service check a repository with the same `git-repo-guard`. There is one copy
+of that security check on purpose, so if it's the guard that refuses a good repository or crashes,
+nothing lands and nothing switches, in Blood or in Bash. Publish its fix from a fresh clone, which
+needs no guard because no sandbox can reach it:
+
+```sh
+clone=$(mktemp -d)
+git clone https://github.com/malinoskj2/nix.git "$clone/nix"
+cd "$clone/nix"
+git fetch ~/nix refs/heads/BRANCH
+git merge --no-edit FETCH_HEAD
+git diff origin/main
+git push origin main
+nh os switch "$clone/nix"
+nix run '.#git-repo-guard' -- ~/nix && git -C ~/nix pull --ff-only
+```
+
+Read the diff before the push, since nothing else has checked it. The last line brings `~/nix` up
+to date once the fixed guard accepts it.
 
 ## Rolling back
 
