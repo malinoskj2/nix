@@ -5,9 +5,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSyn
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { test } from 'node:test'
-import { fileURLToPath } from 'node:url'
 
-const script = resolve(process.argv[2] ?? fileURLToPath(new URL('./target-sweep.sh', import.meta.url)))
+const program = resolve(process.argv[2])
 const bash = process.env.TEST_BASH ?? execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim()
 const day = 86400_000
 const old = new Date(Date.now() - 30 * day)
@@ -44,7 +43,6 @@ function fixture() {
     TARGET_SWEEP_PROC: proc,
     TARGET_SWEEP_ORCA_WAIT: '3',
     TARGET_SWEEP_ORCA_RETRY: '1',
-    TARGET_SWEEP_READ_TIMEOUT: '1',
   }
   const git = (...args) => execFileSync('git', args, { cwd: repo, env, encoding: 'utf8' })
   git('init', '-q', '-b', 'main')
@@ -93,8 +91,9 @@ esac
   }
   function run(...args) {
     // Bound the sweep and everything it starts, in case a read is ever unbounded.
-    return spawnSync(bash, ['-c', 'ulimit -v 2097152 && exec "$@"', 'sweep', bash, '-o', 'errexit', '-o', 'nounset',
-      '-o', 'pipefail', script, ...args], { env, encoding: 'utf8', timeout: 120_000 })
+    if (args.length === 0) args = ['--yes']
+    return spawnSync(bash, ['-c', 'ulimit -v 2097152 && exec "$@"', 'sweep', program, ...args],
+      { env, encoding: 'utf8', timeout: 120_000 })
   }
   const state = name => {
     const file = join(home, 'state', 'target-sweep', name)
@@ -104,7 +103,6 @@ esac
 }
 
 const realDu = execFileSync(bash, ['-c', 'command -v du'], { encoding: 'utf8' }).trim()
-const realJq = execFileSync(bash, ['-c', 'command -v jq'], { encoding: 'utf8' }).trim()
 
 function stub(f, name, body) {
   writeFileSync(join(f.bin, name), `#!${bash}\n${body}\n`)
@@ -363,14 +361,28 @@ test('pins a worktree whose path does not resolve to itself', () => {
   }
 })
 
-test('pins a worktree whose Orca row jq cannot read', () => {
+test('sweeps the worktrees of a project registered through a symlink', () => {
   const f = fixture()
   try {
-    const pinned = f.worktree('pinned')
+    const path = f.worktree('idle')
+    const alias = join(f.root, 'alias')
+    symlinkSync(f.repo, alias)
+    writeFileSync(join(f.root, 'repos.json'), JSON.stringify({ ok: true, result: { repos: [{ kind: 'git', path: alias }] } }))
+    f.writePs()
+    const result = f.run()
+    assert.equal(result.status, 0, result.stderr)
+    assert.ok(!existsSync(join(path, 'target')), result.stdout)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('pins a worktree whose Orca row has unexpected fields', () => {
+  const f = fixture()
+  try {
+    const pinned = f.worktree('pinned', { liveTerminalCount: 'two' })
     const idle = f.worktree('idle')
     f.writePs()
-    stub(f, 'jq', `for a in "$@"; do [[ $a == ${JSON.stringify(pinned)} ]] && exit 5; done
-exec ${realJq} "$@"`)
     const result = f.run()
     assert.equal(result.status, 0, result.stderr)
     assert.ok(existsSync(join(pinned, 'target', 'CACHEDIR.TAG')))
@@ -438,15 +450,51 @@ test('skips oversized and FIFO gitdir and .git files without hanging', () => {
   }
 })
 
-test('records an unexpected exit as a failure', () => {
+test('records a malformed repository list as a failure', () => {
   const f = fixture()
   try {
-    f.worktree('idle')
+    const path = f.worktree('idle')
     writeFileSync(join(f.root, 'repos.json'), '{"ok": true, "result": {"repos": 7}}')
     f.writePs()
     const result = f.run()
-    assert.notEqual(result.status, 0)
-    assert.match(f.state('last'), / failed exited with status \d+\n$/u)
+    assert.equal(result.status, 1)
+    assert.ok(existsSync(join(path, 'target', 'CACHEDIR.TAG')))
+    assert.match(f.state('last'), / failed orca repo list reply is malformed; nothing removed\n$/u)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('does nothing without --yes, with both modes or with an unusable age', () => {
+  const f = fixture()
+  try {
+    const path = f.worktree('idle')
+    f.writePs()
+    for (const args of [['--days', '14'], ['--yes', '--dry-run'], ['--yes', '--days', '-1'], ['--yes', '--days'],
+      ['--yes', '--days', '99999'], ['--yes', 'extra']]) {
+      const result = f.run(...args)
+      assert.equal(result.status, 2, args.join(' '))
+      assert.ok(existsSync(join(path, 'target', 'CACHEDIR.TAG')), args.join(' '))
+    }
+    assert.equal(f.state('last'), undefined)
+    assert.equal(f.run('--yes', '--days', '030').status, 0)
+    assert.match(f.state('last'), / idle 30\+ days\n$/u)
+  } finally {
+    f.cleanup()
+  }
+})
+
+test('keeps a target directory that cannot be read in full', () => {
+  const f = fixture()
+  try {
+    const path = f.worktree('idle')
+    f.writePs()
+    chmodSync(join(path, 'target', 'debug'), 0o000)
+    const result = f.run()
+    chmodSync(join(path, 'target', 'debug'), 0o755)
+    assert.equal(result.status, 0, result.stderr)
+    assert.ok(existsSync(join(path, 'target', 'debug', 'build')))
+    assert.match(result.stderr, /kept .*target: find exited with status 1/u)
   } finally {
     f.cleanup()
   }

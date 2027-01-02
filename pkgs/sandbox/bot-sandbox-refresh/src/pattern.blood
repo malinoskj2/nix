@@ -1,0 +1,72 @@
+namespace refresh
+
+/// Whether a command line is the one `pattern` describes, word for word. A word of the pattern can
+/// hold `{store}` (a Nix store path up to the package's name), `{name}` (anything but a slash),
+/// `{any}`, `{digits}`, `{slug}` (lower case, digits and dashes) or `{flag}` (lower case and
+/// dashes). A last word that ends in `*` stands for any number of such words.
+fn runs(args: str, pattern: str) -> bool {
+    let words = args.split(" ")
+    let shapes = pattern.split(" ")
+    let last = shapes[shapes.len() - 1]
+    let fixed = if last.ends_with("*") { shapes.len() - 1 } else { shapes.len() }
+    if words.len() < fixed || (fixed == shapes.len() && words.len() > fixed) { return false }
+    for i in 0..words.len() {
+        let shape = if i < fixed { shapes[i].clone() } else { last[0..last.len() - 1].clone() }
+        if !fits(words[i], shape) { return false }
+    }
+    true
+}
+
+/// Whether all of `word` has the shape.
+fn fits(word: str, shape: str) -> bool { fits_from(std.bytes.of_str(word), 0, shape) }
+
+priv fn fits_from(word: [u8], from: u64, shape: str) -> bool {
+    if shape.is_empty() { return from == word.len() }
+    if !shape.starts_with("{") {
+        let literal = std.bytes.of_str(shape)
+        return from < word.len() && word[from] == literal[0] && fits_from(word, from + 1, shape[1..shape.len()])
+    }
+    let close = shape.find("}") ?? 0
+    let kind = shape[1..close]
+    let rest = shape[close + 1..shape.len()]
+    if kind == "store" {
+        let prefix = std.bytes.of_str("/nix/store/")
+        let hash = from + prefix.len()
+        if word.len() <= hash + 32 || word[from..hash] != prefix || word[hash + 32] != '-' { return false }
+        for i in hash..hash + 32 { if !belongs(word[i], "hash") { return false } }
+        return fits_from(word, hash + 33, rest)
+    }
+    let end = from
+    while end < word.len() && belongs(word[end], kind) {
+        end += 1
+        if fits_from(word, end, rest) { return true }
+    }
+    false
+}
+
+priv fn belongs(byte: u8, kind: str) -> bool {
+    let digit = byte >= '0' && byte <= '9'
+    let lower = byte >= 'a' && byte <= 'z'
+    match kind {
+        "name" => byte != '/',
+        "digits" => digit,
+        "hash" => lower || digit,
+        "slug" => lower || digit || byte == '-',
+        "flag" => lower || byte == '-',
+        _ => true,
+    }
+}
+
+fn one_of(text: str, words: [str]) -> bool {
+    for word in words { if word == text { return true } }
+    false
+}
+
+/// The first word of `line` and the rest, without the blanks around them.
+fn next_word(line: str) -> (str, str) {
+    let text = line.trim()
+    let bytes = std.bytes.of_str(text)
+    let end: u64 = 0
+    while end < bytes.len() && bytes[end] != ' ' && bytes[end] != '\t' { end += 1 }
+    (text[0..end].clone(), text[end..text.len()].trim())
+}

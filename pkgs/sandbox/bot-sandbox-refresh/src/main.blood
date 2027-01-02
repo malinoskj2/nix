@@ -1,0 +1,144 @@
+namespace refresh
+
+const TOOL: str = "bot-sandbox-refresh"
+
+@derive(Copy, cli.Command)
+@cli.Command(
+    about: "Stop the sandbox containers of idle Orca bots that run an older image than the current agent-sandbox one, so each bot's next message relaunches it, session resumed, on the new image.\n\nA bot is idle when `orca worktree ps` shows every workspace under its home with no working agent and every agent there done. Busy bots and bots Orca can't report on are skipped. Prints one line per bot: restarted, skipped or current.\n\nA restarted bot gets an Orca note, which asks for no reply, with its preview URLs only when the restart cost it something: a background job, server or preview, an app on its display, another session in the container or an active worker in its home, or when it can't tell. Otherwise the restart would only wake its idle chat, so no note is sent. A note Orca refuses, such as to a bot waiting on the sender's answer, and a bot Orca can't name are logged and skipped.",
+    after_help: "Environment:\n  BOT_SANDBOX_REFRESH_BOTS  The folder of the bots' homes [default: ~/.orca/bots]\n\nExit codes:\n  0 success, 1 Docker couldn't list or stop a sandbox, 2 refused command line\n\nExamples:\n  bot-sandbox-refresh --dry-run\n  bot-sandbox-refresh --yes",
+)
+pub struct Args {
+    @cli.Command(help: "Print which bots would restart and what it would cost them, and stop nothing")
+    dry_run: bool
+    @cli.Command(help: "Stop the outdated sandboxes of idle bots")
+    yes: bool
+}
+
+/// What a run was told: where the bots live, which image is current and what it may do.
+pub struct Options {
+    dry_run: bool
+    bots: str
+    image: str
+    preview_ports: str
+    proc: str
+    port_wait: std.time.Duration
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    kit.run<Args>(TOOL) { args => try refresh(args) }
+}
+
+fn refresh(args: Args)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if args.dry_run == args.yes { fail kit.usage("give --dry-run to see what would restart or --yes to restart it") }
+    let opts = options(args.dry_run)?
+    let bots = running_bots(opts.image)?
+    if bots.is_empty() {
+        kit.print("$TOOL: no bot sandboxes running\n")?
+        return
+    }
+    let failures: u64 = 0
+    for bot in bots {
+        if bot.stale.is_empty() {
+            kit.print("current ${bot.name}\n")?
+            continue
+        }
+        if busy_reason(opts, bot.name) is .Some(reason) {
+            kit.print("skipped ${bot.name} ($reason)\n")?
+            continue
+        }
+        if !restart(opts, bot)? { failures += 1 }
+    }
+    if failures > 0 { fail kit.failed("$failures bot(s) could not be restarted; try again once Docker answers") }
+}
+
+/// Stops the bot's outdated containers, which run with --rm, and tells it what that cost. Answers
+/// whether Docker stopped them.
+priv fn restart(opts: Options, bot: Bot) -> bool
+    needs { std.sys.Clock, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let cost = restart_cost(opts, bot)
+    if opts.dry_run {
+        kit.print("would restart ${bot.name} (${std.text.join(bot.stale, " ")}; ${cost ?? "nothing to lose, no mail"})\n")?
+        return true
+    }
+    let argv: Vec<str> = ["docker", "stop", "--time", "30"]
+    argv.append_cloned(bot.stale)
+    if (try kit.capture(argv, 0)) is .Err(failure) {
+        kit.print("failed ${bot.name} (docker stop: ${failure.message})\n")?
+        return false
+    }
+    kit.print("restarted ${bot.name} (${bot.stale.len()} container(s))\n")?
+    match cost {
+        .Some(reason) => {
+            kit.print("keeping ${bot.name}'s notice ($reason)\n")?
+            kit.print("${notify(opts, bot.name)}\n")?
+        },
+        .None => kit.print("notify ${bot.name} skipped (nothing running to lose)\n")?,
+    }
+    true
+}
+
+/// What the bot would lose to a restart, or `.None`.
+priv fn restart_cost(opts: Options, bot: Bot) -> Option<str> needs { std.sys.Fs, std.sys.Process } {
+    for container in bot.stale { if container_work(opts.proc, container) is .Some(work) { return .Some(work.clone()) } }
+    home_workers("${opts.bots}/${bot.name}")
+}
+
+priv fn options(dry_run: bool) -> Options needs { std.sys.Env } fails { kit.Failed } {
+    let .Some(image) = std.sys.Env.var_non_empty("AGENT_SANDBOX_IMAGE_REF") else { fail kit.failed("AGENT_SANDBOX_IMAGE_REF is not set") }
+    let .Some(preview_ports) = std.sys.Env.var_non_empty("AGENT_SANDBOX_PREVIEW_PORTS_TOOL") else {
+        fail kit.failed("AGENT_SANDBOX_PREVIEW_PORTS_TOOL is not set")
+    }
+    let bots = match std.sys.Env.var_non_empty("BOT_SANDBOX_REFRESH_BOTS") {
+        .Some(dir) => dir,
+        .None => {
+            let .Some(home) = std.sys.home_dir() else { fail kit.failed("HOME is not set") }
+            "$home/.orca/bots"
+        },
+    }
+    let wait = std.sys.Env.var_non_empty("BOT_SANDBOX_REFRESH_PORT_WAIT") ?? "0.25"
+    let seconds = std.num.parse_f64(wait) ?? -1.0
+    if !(seconds >= 0.0 && seconds <= 60.0) { fail kit.failed("BOT_SANDBOX_REFRESH_PORT_WAIT must be 0-60 seconds, not '$wait'") }
+    Options {
+        dry_run,
+        bots,
+        image,
+        preview_ports,
+        proc: std.sys.Env.var_non_empty("BOT_SANDBOX_REFRESH_PROC") ?? "/proc",
+        port_wait: std.time.millis((seconds * 1000.0).to_i64()),
+    }
+}
+
+/// A bot with its running containers that use another image than the current one.
+pub struct Bot { name: str, stale: Vec<str> = [] }
+
+priv fn running_bots(image: str) -> Vec<Bot> needs { std.sys.Process } fails { kit.Failed } {
+    let listing = kit.capture(["docker", "ps", "--filter", "name=^agent-sandbox-sandbox-bot-", "--format", "{{.Names}} {{.Image}}"], 120)?
+    let found: Map<str, Vec<str>> = Map.new()
+    for line in listing.split("\n") {
+        let (container, rest) = next_word(line)
+        let .Some(bot) = bot_of(container) else { continue }
+        let stale = found.lookup(bot) ?? []
+        if rest != image { stale.push(container) }
+        let _ = found.insert(bot, stale)
+    }
+    let names = [name.clone() for name in found.keys()]
+    names.sort()
+    [Bot { stale: found.lookup(name) ?? [], name: name.clone() } for name in names]
+}
+
+/// The bot of `agent-sandbox-sandbox-bot-<name>-h<hash>-<pid>`.
+fn bot_of(container: str) -> Option<str> {
+    let prefix = "agent-sandbox-sandbox-bot-"
+    if !container.starts_with(prefix) { return .None }
+    let rest = container[prefix.len()..container.len()].clone()
+    let parts = rest.split("-")
+    if parts.len() < 3 { return .None }
+    let name = std.text.join(parts[0..parts.len() - 2].to_vec(), "-")
+    let ends = fits("${parts[parts.len() - 2]}-${parts[parts.len() - 1]}", "h{digits}-{digits}")
+    if name.is_empty() || !ends { .None } else { .Some(name) }
+}

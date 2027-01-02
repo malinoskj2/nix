@@ -1,0 +1,146 @@
+namespace itemclose
+
+@derive(std.Json)
+priv struct Link {
+    kind: str = ""
+    neverStarted: bool = false
+    ref: Option<str> = .None
+    latest: Option<str> = .None
+    state: Option<str> = .None
+}
+
+@derive(std.Json)
+pub struct Item { status: str, links: Option<Vec<Link>> = .None }
+
+@derive(std.Json)
+priv struct ItemReply { item: Item }
+
+@derive(std.Json)
+priv struct WorkerRecord { dispatchId: str = "", worktreeId: Option<str> = .None }
+
+@derive(std.Json)
+priv struct WorkerReply { worker: WorkerRecord, server: std.json.Value = .Null }
+
+@derive(std.Json)
+priv struct Address { worktree: str = "" }
+
+@derive(std.Json)
+priv struct WorktreeRecord { id: str, address: Option<Address> = .None }
+
+@derive(std.Json)
+priv struct WorktreeReply { worktree: WorktreeRecord }
+
+/// What Orca says about a worktree it was asked for by ID.
+pub enum Presence {
+    Here { identity: str },
+    Gone,
+    Unverified { reason: str },
+}
+
+fn show_item(item: str) -> Item needs { std.sys.Process } fails { kit.Failed } {
+    let reply = kit.orca(["bot", "item", "show", item.clone(), "--environment", "local"])?
+    let shown = std.json.decode<ItemReply>(reply.encode()) catch {
+        error => fail kit.failed("orca bot item show $item gave an answer this tool can't read: $error"),
+    }
+    shown.item
+}
+
+/// The worktree of a dispatch that runs on this computer.
+fn worktree_of(dispatch: str) -> str needs { std.sys.Process } fails { kit.Failed } {
+    let reply = kit.orca(["orchestration", "worker-show", "--dispatch", dispatch.clone(), "--full", "--environment", "local"])?
+    let shown = std.json.decode<WorkerReply>(reply.encode()) catch {
+        error => fail kit.failed("orca orchestration worker-show gave an answer this tool can't read: $error"),
+    }
+    if !(shown.server is .Null) { fail kit.failed("it ran on another server") }
+    if shown.worker.dispatchId != dispatch { fail kit.failed("Orca answered for another dispatch") }
+    let id = shown.worker.worktreeId ?? ""
+    if id.is_empty() { fail kit.failed("Orca names no worktree for it") }
+    id
+}
+
+fn find_worktree(id: str) -> Presence needs { std.sys.Fs, std.sys.Process } {
+    let selector = "id:$id"
+    let reply = match try kit.orca_reply(["worktree", "show", "--worktree", selector.clone(), "--environment", "local"], 60) {
+        .Ok(reply) => reply,
+        .Err(failure) => return .Unverified { reason: failure.message.clone() },
+    }
+    if reply.ok {
+        let shown: Option<WorktreeReply> = try std.json.decode<WorktreeReply>(reply.result.encode())
+        let .Some(answer) = shown else { return .Unverified { reason: "Orca's answer has no worktree" } }
+        if answer.worktree.id != id { return .Unverified { reason: "Orca answered for another worktree" } }
+        return .Here { identity: answer.worktree.address.map { move address => address.worktree } ?? "" }
+    }
+    let .Some(error) = reply.error else { return .Unverified { reason: "Orca refused without a reason" } }
+    let named = match error.data.get_view("selector") {
+        .Some(value) => value.as_str() == .Some(selector),
+        .None => false,
+    }
+    // A vanished Orca selector alone is not proof that the checkout is gone.
+    if error.code == "selector_not_found" && named && nothing_at(path_of(id)) { return .Gone }
+    .Unverified { reason: error.message.clone() }
+}
+
+fn path_of(id: str) -> str {
+    let at: Option<u64> = try id.find("::")
+    match at {
+        .Some(at) => id[at + 2..id.len()].clone(),
+        .None => id.clone(),
+    }
+}
+
+/// Whether `path` is absolute and nothing is there, not even a broken link. A folder that can't be
+/// searched proves nothing.
+fn nothing_at(path: str) -> bool needs { std.sys.Fs } {
+    path.starts_with("/") && !(std.sys.Fs.exists(path) ?? true)
+}
+
+/// Dispatches of the item and whether each is settled, sorted by dispatch.
+fn dispatches(links: [Link]) -> Vec<(str, bool)> {
+    let found: Vec<(str, bool)> = []
+    for link in links {
+        if link.kind != "dispatch" || link.neverStarted { continue }
+        let settled = is_settled(link.state ?? "")
+        let first = link.latest.clone() ?? link.ref.clone() ?? ""
+        if !first.is_empty() { found.push((first.clone(), settled)) }
+        let original = link.ref.clone() ?? ""
+        if original != first && !original.is_empty() { found.push((original, true)) }
+    }
+    std.sort.sort_by_key(mut found) { entry => entry.0.clone() }
+    found
+}
+
+fn is_settled(state: str) -> bool { state == "completed" || state == "failed" || state == "stopped" }
+
+fn list_candidates(item: str, record: Item) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let .Some(links) = record.links else { fail kit.failed("Orca lists no links for item $item, so its workers are unknown") }
+    let unverified = false
+    let order: Vec<str> = []
+    let settled: Map<str, bool> = Map.new()
+    for (dispatch, finished) in dispatches(links) {
+        match try worktree_of(dispatch) {
+            .Ok(id) => {
+                if !settled.contains_str(id) { order.push(id.clone()) }
+                let _ = settled.insert(id.clone(), finished && (settled.lookup(id) ?? true))
+            },
+            .Err(failure) => {
+                std.sys.Stdio.eprintln("Left open: $dispatch (could not verify its worktree: ${failure.message})")
+                unverified = true
+            },
+        }
+    }
+    for id in order {
+        match find_worktree(id) {
+            .Gone => (),
+            .Unverified { reason } => {
+                std.sys.Stdio.eprintln("Left open: $id (could not verify worktree presence: $reason)")
+                unverified = true
+            },
+            .Here { .. } => if settled.lookup(id) ?? false {
+                kit.print("Explicit closeout candidate: id:$id\n")?
+            } else {
+                kit.print("Left open: id:$id (active or unknown linked worker)\n")?
+            },
+        }
+    }
+    if unverified { 1 } else { 0 }
+}

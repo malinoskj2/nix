@@ -4,7 +4,8 @@ import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
 import { test } from "node:test";
-import { parseArgs, Sweeper } from "./tmp-sweep.ts";
+
+const TMP_SWEEP = path.resolve(process.argv[2]);
 
 const NOW = Date.parse("2026-06-01T00:00:00Z");
 const DAY = 24 * 60 * 60 * 1000;
@@ -31,7 +32,7 @@ function put(file: string, content: string, ageDays: number): string {
   return file;
 }
 
-function fixture(orcaJson = '{"result":{"worktrees":[]}}') {
+function fixture(orcaJson = '{"ok":true,"result":{"worktrees":[]}}') {
   const base = fs.mkdtempSync(path.join(os.tmpdir(), "tmp-sweep-"));
   const root = path.join(base, "workspaces");
   const archive = path.join(base, "archive");
@@ -46,10 +47,10 @@ function fixture(orcaJson = '{"result":{"worktrees":[]}}') {
   git(main, "worktree", "add", "-q", "-b", "wt", repo);
   const orca = path.join(base, "orca");
   fs.writeFileSync(path.join(base, "orca.json"), orcaJson.replaceAll("REPO", repo));
-  fs.writeFileSync(path.join(base, "repos.json"), JSON.stringify({ result: { repos: [{ id: "proj-id", path: main }] } }));
+  fs.writeFileSync(path.join(base, "repos.json"), JSON.stringify({ ok: true, result: { repos: [{ id: "proj-id", path: main }] } }));
   fs.writeFileSync(
     path.join(base, "list.json"),
-    JSON.stringify({ result: { truncated: false, worktrees: [{ path: repo, repoId: "proj-id" }] } }),
+    JSON.stringify({ ok: true, result: { truncated: false, worktrees: [{ path: repo, repoId: "proj-id" }] } }),
   );
   fs.writeFileSync(
     orca,
@@ -63,13 +64,50 @@ function fixture(orcaJson = '{"result":{"worktrees":[]}}') {
 
 type Fixture = ReturnType<typeof fixture>;
 
-function options(f: Fixture, extra: string[] = []) {
-  return parseArgs(["--root", f.root, "--archive-root", f.archive, ...extra], {
-    HOME: f.base,
-    TMP_SWEEP_REQUIRE_NFS: "0",
-    TMP_SWEEP_NOW: new Date(NOW).toISOString(),
-    ORCA_CLI_COMMAND: f.orca,
+interface Sweep {
+  status: number | null;
+  lines: string[];
+  output: string;
+  seconds: number;
+}
+
+function runTool(f: Fixture, args: string[], env: NodeJS.ProcessEnv = {}): Sweep {
+  const started = Date.now();
+  // The address-space limit and the timeout turn a runaway or a hang into a failed test.
+  const r = spawnSync("bash", ["-c", 'ulimit -v 4194304; exec timeout --kill-after=5 120 "$@"', "_", TMP_SWEEP, ...args], {
+    encoding: "utf8",
+    env: {
+      ...process.env,
+      HOME: f.base,
+      TMP_SWEEP_REQUIRE_NFS: "0",
+      TMP_SWEEP_NOW: new Date(NOW).toISOString(),
+      ORCA_CLI_COMMAND: f.orca,
+      ...env,
+    },
   });
+  return { status: r.status, lines: r.stdout.split("\n"), output: r.stdout + r.stderr, seconds: (Date.now() - started) / 1000 };
+}
+
+function sweep(f: Fixture, env: NodeJS.ProcessEnv = {}): Sweep {
+  return runTool(f, ["--yes", "--root", f.root, "--archive-root", f.archive], env);
+}
+
+function dryRun(f: Fixture): Sweep {
+  return runTool(f, ["--dry-run", "--root", f.root, "--archive-root", f.archive]);
+}
+
+/** A PATH whose safe-git runs `script` before the sweep's given look at the tracked files. */
+function beforeTrackedCheck(f: Fixture, call: number, script: string): NodeJS.ProcessEnv {
+  const [bash, real] = execFileSync("bash", ["-c", "command -v bash safe-git"], { encoding: "utf8" }).trim().split("\n");
+  const bin = path.join(f.base, "bin");
+  const calls = path.join(f.base, "calls");
+  fs.mkdirSync(bin);
+  fs.writeFileSync(
+    path.join(bin, "safe-git"),
+    `#!${bash}\nif [[ " $* " == *" ls-files "* ]]; then echo >>'${calls}'; if [[ $(wc -l <'${calls}') == ${call} ]]; then\n${script}\nfi; fi\nexec '${real}' "$@"\n`,
+    { mode: 0o755 },
+  );
+  return { PATH: `${bin}:${process.env.PATH}` };
 }
 
 function populate(f: Fixture): void {
@@ -136,14 +174,14 @@ test("dry run changes nothing and plans what the real run does", () => {
   const f = fixture();
   populate(f);
   const before = fs.readdirSync(f.repo, { recursive: true }).sort();
-  const dry = new Sweeper(options(f, ["--dry-run"]));
-  assert.equal(dry.run(), 0);
+  const dry = dryRun(f);
+  assert.equal(dry.status, 0);
   assert.deepEqual(fs.readdirSync(f.repo, { recursive: true }).sort(), before);
   assert.deepEqual(fs.readdirSync(f.archive), []);
   assert.ok(!fs.existsSync(path.join(f.base, ".local/state/tmp-sweep/log")));
   assert.ok(dry.lines.some((l) => l.includes(": eligible")));
-  const real = new Sweeper(options(f));
-  assert.equal(real.run(), 0);
+  const real = sweep(f);
+  assert.equal(real.status, 0);
   assert.deepEqual(strip(dry.lines), strip(real.lines));
 });
 
@@ -160,17 +198,17 @@ test("an unreadable private overlay keeps the whole unit and its caches, even in
 
   fs.chmodSync(overlay, 0);
   try {
-    const dry = new Sweeper(options(f, ["--dry-run"]));
-    assert.equal(dry.run(), 0);
-    assert.ok(dry.lines.some((l) => l.includes(`keep ${seat}:`) && l.includes("EACCES") && l.includes(overlay)));
+    const dry = dryRun(f);
+    assert.equal(dry.status, 0);
+    assert.ok(dry.lines.some((l) => l.includes(`keep ${seat}:`) && l.includes("Permission denied") && l.includes(overlay)));
     assert.ok(!dry.lines.some((l) => l.includes(`archive ${seat}`) || l.includes(`delete cache ${seat}/`)));
     assert.ok(dry.lines.some((l) => l.includes(`archive ${f.tmp}/shots`)));
     assert.ok(dry.lines.some((l) => l.includes(`delete cache ${other}/.tmp/.pytest_cache`)));
     assert.ok(fs.existsSync(sibling) && fs.existsSync(junk));
     assert.deepEqual(fs.readdirSync(f.archive), []);
 
-    const real = new Sweeper(options(f));
-    assert.equal(real.run(), 0);
+    const real = sweep(f);
+    assert.equal(real.status, 0);
     assert.deepEqual(strip(real.lines), strip(dry.lines));
     assert.ok(!fs.existsSync(sibling) && !fs.existsSync(junk));
     assert.doesNotMatch(members(f), /seat/);
@@ -186,8 +224,8 @@ test("an unreadable cache tag discards descendant caches already scanned", () =>
   const child = put(path.join(f.tmp, "build/sub/__pycache__/old.pyc"), "cache", 60);
   fs.chmodSync(tag, 0);
   try {
-    const s = new Sweeper(options(f));
-    assert.equal(s.run(), 0);
+    const s = sweep(f);
+    assert.equal(s.status, 0);
     assert.ok(s.lines.some((l) => l.includes(`keep ${f.tmp}/build:`) && l.includes(tag)));
     assert.ok(fs.existsSync(child));
     assert.deepEqual(fs.readdirSync(f.archive), []);
@@ -204,9 +242,9 @@ test("an unreadable .tmp keeps its checkout and lets the next one run", () => {
   const safe = put(path.join(other, ".tmp/__pycache__/old.pyc"), "old", 60);
   fs.chmodSync(f.tmp, 0);
   try {
-    const s = new Sweeper(options(f));
-    assert.equal(s.run(), 0);
-    assert.ok(s.lines.some((l) => l.startsWith(`keep ${f.tmp}:`) && l.includes("EACCES")));
+    const s = sweep(f);
+    assert.equal(s.status, 0);
+    assert.ok(s.lines.some((l) => l.startsWith(`keep ${f.tmp}:`) && l.includes("Permission denied")));
     assert.ok(!fs.existsSync(safe));
   } finally {
     fs.chmodSync(f.tmp, 0o700);
@@ -217,18 +255,16 @@ test("an unreadable .tmp keeps its checkout and lets the next one run", () => {
 test("an unexpected scan error fails the run without hiding later plans", () => {
   const f = fixture();
   stale(f);
-  const opts = options(f, ["--dry-run"]);
-  opts.roots.unshift(path.join(f.root, "x".repeat(256)));
-  const s = new Sweeper(opts);
-  assert.equal(s.run(), 1);
-  assert.ok(s.lines.some((l) => l.includes("error ") && l.includes("ENAMETOOLONG")));
+  const s = runTool(f, ["--dry-run", "--root", path.join(f.root, "x".repeat(256)), "--root", f.root, "--archive-root", f.archive]);
+  assert.equal(s.status, 1);
+  assert.ok(s.lines.some((l) => l.includes("error ") && l.includes("File name too long")));
   assert.ok(s.lines.some((l) => l.includes(`archive ${f.tmp}/shots`)));
 });
 
 test("deletes only real caches and archives the rest of what is stale", () => {
   const f = fixture();
   populate(f);
-  assert.equal(new Sweeper(options(f)).run(), 0);
+  assert.equal(sweep(f).status, 0);
 
   assert.ok(!exists(f, "pkg/__pycache__"), "old __pycache__ deleted");
   assert.ok(exists(f, "pkg/mod.py"), "an entry whose cache was used recently stays");
@@ -264,7 +300,7 @@ test("preserves tracked cache files when .tmp itself is a Git checkout", () => {
   const file = put(path.join(f.tmp, ".pytest_cache/tracked"), "inner repository data", 90);
   git(f.tmp, "add", "-f", ".pytest_cache/tracked");
   age(file, 90);
-  assert.equal(new Sweeper(options(f)).run(), 0);
+  assert.equal(sweep(f).status, 0);
   assert.equal(fs.readFileSync(file, "utf8"), "inner repository data");
 });
 
@@ -274,7 +310,7 @@ test("preserves an aged tagged cache containing an asset named in tracked config
   git(f.repo, "add", "config");
   put(path.join(f.tmp, "artifacts/CACHEDIR.TAG"), TAG, 90);
   const file = put(path.join(f.tmp, "artifacts/sample.dat"), "referenced asset", 90);
-  assert.equal(new Sweeper(options(f)).run(), 0);
+  assert.equal(sweep(f).status, 0);
   assert.equal(fs.readFileSync(file, "utf8"), "referenced asset");
 });
 
@@ -284,16 +320,16 @@ test("a checkout pinned with a marker in .tmp is left alone", () => {
   put(path.join(f.tmp, "__pycache__/a.pyc"), "old", 45);
   put(path.join(f.tmp, ".tmp-sweep-keep"), "", 45);
   ageTree(f.tmp, 45);
-  assert.equal(new Sweeper(options(f)).run(), 0);
+  assert.equal(sweep(f).status, 0);
   assert.ok(exists(f, "shots/old.png") && exists(f, "__pycache__/a.pyc"));
 });
 
 test("archiving waits for a live Orca agent and for a readable Orca", () => {
-  for (const json of ['{"result":{"worktrees":[{"path":"REPO","liveTerminalCount":1}]}}', "not json"]) {
+  for (const json of ['{"ok":true,"result":{"worktrees":[{"path":"REPO","liveTerminalCount":1}]}}', "not json"]) {
     const f = fixture(json);
     put(path.join(f.tmp, "shots/old.png"), "old", 45);
     ageTree(path.join(f.tmp, "shots"), 45);
-    assert.equal(new Sweeper(options(f)).run(), 0);
+    assert.equal(sweep(f).status, 0);
     assert.ok(exists(f, "shots/old.png"));
     assert.deepEqual(fs.readdirSync(f.archive), []);
   }
@@ -303,15 +339,14 @@ test("keeps originals when the archive root is not NFS or not a plain path", () 
   const f = fixture();
   put(path.join(f.tmp, "shots/old.png"), "old", 45);
   ageTree(path.join(f.tmp, "shots"), 45);
-  const nfs = options(f);
-  nfs.requireNfs = true;
-  const s = new Sweeper(nfs);
-  assert.equal(s.run(), 0);
+  const s = sweep(f, { TMP_SWEEP_REQUIRE_NFS: "1" });
+  assert.equal(s.status, 0);
   assert.ok(s.lines.some((l) => l.includes("not eligible")));
-  const linked = options(f);
-  linked.archiveRoot = path.join(f.base, "archive-link");
-  fs.symlinkSync(f.archive, linked.archiveRoot);
-  assert.equal(new Sweeper(linked).run(), 0);
+  const linked = path.join(f.base, "archive-link");
+  fs.symlinkSync(f.archive, linked);
+  const t = runTool(f, ["--yes", "--root", f.root, "--archive-root", linked]);
+  assert.equal(t.status, 0);
+  assert.ok(t.lines.some((l) => l.includes("is not a plain directory path")));
   assert.ok(exists(f, "shots/old.png"));
   assert.deepEqual(fs.readdirSync(f.archive), []);
 });
@@ -323,8 +358,8 @@ test("refuses a destination that leaves the archive root through a symlink", () 
   const elsewhere = path.join(f.base, "local");
   fs.mkdirSync(elsewhere);
   fs.symlinkSync(elsewhere, path.join(f.archive, "proj"));
-  const s = new Sweeper(options(f));
-  assert.equal(s.run(), 1);
+  const s = sweep(f);
+  assert.equal(s.status, 1);
   assert.ok(exists(f, "shots/old.png"));
   assert.deepEqual(fs.readdirSync(elsewhere), []);
 });
@@ -335,16 +370,9 @@ test("an ancestor swapped for a symlink before removal deletes nothing outside .
   ageTree(path.join(f.tmp, "parent"), 10);
   const outside = path.join(f.base, "outside");
   put(path.join(outside, "__pycache__/valuable"), "keep", 0);
-  const s = new Sweeper(options(f));
-  const log = s.log.bind(s);
-  s.log = (line: string): void => {
-    log(line);
-    if (line.startsWith("delete cache ")) {
-      fs.renameSync(path.join(f.tmp, "parent"), path.join(f.tmp, "saved"));
-      fs.symlinkSync(outside, path.join(f.tmp, "parent"));
-    }
-  };
-  assert.equal(s.run(), 1);
+  const parent = path.join(f.tmp, "parent");
+  const s = sweep(f, beforeTrackedCheck(f, 2, `mv '${parent}' '${f.tmp}/saved'; ln -s '${outside}' '${parent}'`));
+  assert.equal(s.status, 1);
   assert.ok(fs.existsSync(path.join(outside, "__pycache__/valuable")));
 });
 
@@ -354,17 +382,11 @@ test("keeps entries whose content changes or that become tracked during the tran
   const staged = put(path.join(f.tmp, "a/staged.bin"), "old!", 45);
   const same = put(path.join(f.tmp, "a/same.bin"), "old!", 45);
   ageTree(path.join(f.tmp, "a"), 45);
-  const s = new Sweeper(options(f));
-  const log = s.log.bind(s);
-  s.log = (line: string): void => {
-    log(line);
-    if (line.startsWith("archived to ")) {
-      fs.writeFileSync(changed, "NEW!");
-      age(changed, 45);
-      git(f.repo, "add", "-f", ".tmp/a/staged.bin");
-    }
-  };
-  assert.equal(s.run(), 0);
+  const s = sweep(
+    f,
+    beforeTrackedCheck(f, 2, `printf 'NEW!' >'${changed}'; touch -d @${(NOW - 45 * DAY) / 1000} '${changed}'; git -C '${f.repo}' add -f .tmp/a/staged.bin`),
+  );
+  assert.equal(s.status, 0);
   assert.equal(fs.readFileSync(changed, "utf8"), "NEW!");
   assert.ok(fs.existsSync(staged));
   assert.ok(!fs.existsSync(same));
@@ -377,17 +399,77 @@ test("keeps originals when the transfer fails", () => {
   put(path.join(f.tmp, "shots/old.png"), "old", 45);
   ageTree(path.join(f.tmp, "shots"), 45);
   fs.writeFileSync(path.join(f.archive, "proj"), "not a directory");
-  const s = new Sweeper(options(f));
-  assert.equal(s.run(), 1);
+  const s = sweep(f);
+  assert.equal(s.status, 1);
   assert.ok(s.lines.some((l) => l.includes("originals kept")));
   assert.ok(exists(f, "shots/old.png"));
 });
 
-test("rejects bad arguments", () => {
-  assert.throws(() => parseArgs(["--junk-days", "x"], { HOME: "/h" }));
-  assert.deepEqual(parseArgs([], { HOME: "/h" }).roots, ["/h/orca/workspaces", "/h/projects"]);
-  const r = spawnSync(process.execPath, [path.join(import.meta.dirname, "tmp-sweep.ts"), "--bogus"]);
-  assert.equal(r.status, 2);
+test("a refused command line changes nothing", () => {
+  const f = fixture();
+  stale(f);
+  const where = ["--root", f.root, "--archive-root", f.archive];
+  for (const args of [
+    [],
+    where,
+    ["--dry-run", "--yes", ...where],
+    ["--yes", "--junk-days", "x", ...where],
+    ["--yes", "--bogus", ...where],
+    ["--root", "--dry-run"],
+    ["--yes", "--root", f.root, "--archive-root", "--dry-run"],
+    ["--yes", "--root", f.root, "--archive-root"],
+    ["--yes", "--archive-days", "--dry-run", ...where],
+    ["--yes", "--root", "", "--archive-root", f.archive],
+    ["--yes", ...where, "extra"],
+  ]) {
+    assert.equal(runTool(f, args).status, 2, args.join(" "));
+    assert.ok(exists(f, "shots/old.png"), args.join(" "));
+  }
+});
+
+test("a root that isn't there fails the run, unless it's a default one", () => {
+  const f = fixture();
+  const s = runTool(f, ["--dry-run", "--root", path.join(f.base, "gone")]);
+  assert.equal(s.status, 1);
+  assert.ok(s.lines.some((l) => l.includes("gone: No such file or directory")));
+  assert.equal(runTool(f, ["--dry-run", "--archive-root", f.archive], { HOME: f.archive }).status, 0);
+});
+
+test("archives an entry of thousands of files, each as its bytes hash", () => {
+  const f = fixture();
+  const dir = path.join(f.tmp, "many/with a fairly long directory name to fill the listing/and another level below it");
+  fs.mkdirSync(dir, { recursive: true });
+  for (let i = 0; i < 9000; i++) fs.writeFileSync(path.join(dir, `file number ${i} of the stale entry.txt`), `${i}\n`);
+  put(path.join(dir, "empty"), "", 45);
+  put(path.join(dir, "big.bin"), "0123456789abcdef".repeat(200_000), 45);
+  put(path.join(dir, `${"n".repeat(200)} é.txt`), "long name", 45);
+  fs.symlinkSync("t".repeat(300), path.join(dir, "long-link"));
+  ageTree(path.join(f.tmp, "many"), 45);
+  const hashes = execFileSync("bash", ["-c", `cd '${f.repo}' && find .tmp/many -type f -exec sha256sum -- {} + | LC_ALL=C sort`], {
+    encoding: "utf8",
+    maxBuffer: 1 << 26,
+  });
+  const s = sweep(f);
+  assert.equal(s.status, 0, s.output.slice(-2000));
+  assert.ok(!exists(f, "many"));
+  const manifest = fs.readdirSync(archiveDir(f)).find((n) => n.endsWith(".manifest.tsv"));
+  const rows = fs.readFileSync(path.join(archiveDir(f), manifest ?? ""), "utf8").split("\n").filter((l) => l && !l.startsWith("#"));
+  const files = rows.map((l) => l.split("\t")).filter((c) => c[2] === "file");
+  const listed = files.map((c) => `${c[4]}  ${c[1]}\n`);
+  assert.deepEqual(listed.sort(), hashes.split("\n").filter(Boolean).map((l) => `${l}\n`).sort());
+  const tar = fs.readdirSync(archiveDir(f)).find((n) => n.endsWith(".tar.zst")) ?? "";
+  const sum = execFileSync("sha256sum", [path.join(archiveDir(f), tar)], { encoding: "utf8" }).slice(0, 64);
+  assert.ok(fs.readFileSync(path.join(archiveDir(f), manifest ?? ""), "utf8").startsWith(`# archive\t${tar}\tsha256=${sum}\n# extraction root\t${f.repo}\n`));
+});
+
+test("an unfinished agent without a recent update no longer holds its checkout", () => {
+  for (const [days, kept] of [[1, true], [45, false]] as const) {
+    const agent = { state: "working", updatedAt: NOW - days * DAY };
+    const f = fixture(JSON.stringify({ ok: true, result: { worktrees: [{ path: "REPO", liveTerminalCount: 0, agents: [agent] }] } }));
+    stale(f);
+    assert.equal(sweep(f).status, 0);
+    assert.equal(exists(f, "shots/old.png"), kept, `${days} days`);
+  }
 });
 
 const PLANT = process.env["SAFE_GIT_PLANT"] ?? new URL("../safe-git/plant.sh", import.meta.url).pathname;
@@ -402,7 +484,7 @@ test("runs nothing a worktree or its main checkout configures", () => {
   const main = path.join(f.base, "repos", "proj");
   const marker = path.join(f.base, "marker");
   plant("plant_hostile", main, f.repo, marker);
-  assert.equal(new Sweeper(options(f)).run(), 0);
+  assert.equal(sweep(f).status, 0);
   assert.ok(!fs.existsSync(marker), "a planted program ran");
   assert.ok(exists(f, "notes/plan.md"), "tracked entry kept");
   assert.ok(exists(f, "named.png"), "referenced entry kept");
@@ -415,7 +497,7 @@ test("keeps everything in a worktree pointing at a git directory of its own", ()
   populate(f);
   const marker = path.join(f.base, "marker");
   plant("plant_gitdir", f.repo, path.join(f.base, "rogue"), marker);
-  new Sweeper(options(f)).run();
+  sweep(f).status;
   assert.ok(!fs.existsSync(marker), "a planted program ran");
   for (const kept of ["shots", "fake", "notes/plan.md"]) assert.ok(exists(f, kept), `${kept} kept`);
 });
@@ -442,7 +524,7 @@ test("names the archive after Orca's repository, not the checkout's .git pointer
   fs.writeFileSync(path.join(f.repo, ".git"), `gitdir: ${forged}\n`);
   const claimed = spawnSync("safe-git", ["--main-of", f.repo], { encoding: "utf8" });
   assert.equal(claimed.stdout.trim(), other, "the forged pointer passes safe-git's checks");
-  assert.equal(new Sweeper(options(f)).run(), 0);
+  assert.equal(sweep(f).status, 0);
   assert.ok(!exists(f, "shots"), "stale entry archived");
   assert.deepEqual(archivedUnder(f), ["proj"]);
 });
@@ -453,13 +535,13 @@ test("names a checkout Orca doesn't record, or records twice, after itself", () 
     stale(f);
     fs.writeFileSync(
       path.join(f.base, "repos.json"),
-      JSON.stringify({ result: { repos: [{ id: "proj-id", path: f.main }, { id: "other-id", path: "/x/other" }] } }),
+      JSON.stringify({ ok: true, result: { repos: [{ id: "proj-id", path: f.main }, { id: "other-id", path: "/x/other" }] } }),
     );
     fs.writeFileSync(
       path.join(f.base, "list.json"),
-      JSON.stringify({ result: { worktrees } }).replaceAll("REPO", f.repo),
+      JSON.stringify({ ok: true, result: { worktrees } }).replaceAll("REPO", f.repo),
     );
-    assert.equal(new Sweeper(options(f)).run(), 0);
+    assert.equal(sweep(f).status, 0);
     assert.deepEqual(archivedUnder(f), ["wt"]);
   }
 });
@@ -478,36 +560,13 @@ test("a FIFO at a checkout's git files neither hangs the sweep nor loses anythin
     const file = target(f);
     fs.rmSync(file, { force: true });
     execFileSync("mkfifo", [file]);
-    // The sweep runs in a child so a hang fails the test instead of blocking it.
-    const r = spawnSync(
-      "bash",
-      ["-c", 'ulimit -v 4194304; exec timeout --kill-after=5 60 "$@"', "_", process.execPath, path.join(import.meta.dirname, "tmp-sweep.ts"),
-        "--root", f.root, "--archive-root", f.archive],
-      {
-        encoding: "utf8",
-        env: { ...process.env, HOME: f.base, TMP_SWEEP_REQUIRE_NFS: "0", TMP_SWEEP_NOW: new Date(NOW).toISOString(), ORCA_CLI_COMMAND: f.orca },
-      },
-    );
+    const r = sweep(f);
     assert.notEqual(r.status, 124, `the sweep hung on ${file}`);
-    assert.equal(r.status, 1, `${file}: ${r.stdout}${r.stderr}`);
+    assert.equal(r.status, 1, `${file}: ${r.output}`);
     assert.ok(exists(f, "shots/old.png"), "nothing archived from a refused checkout");
     assert.deepEqual(archivedUnder(f), []);
   }
 });
-
-function sweepChild(f: Fixture, env: NodeJS.ProcessEnv = {}) {
-  const started = Date.now();
-  const r = spawnSync(
-    "bash",
-    ["-c", 'ulimit -v 4194304; exec timeout --kill-after=5 120 "$@"', "_", process.execPath, path.join(import.meta.dirname, "tmp-sweep.ts"),
-      "--root", f.root, "--archive-root", f.archive],
-    {
-      encoding: "utf8",
-      env: { ...process.env, HOME: f.base, TMP_SWEEP_REQUIRE_NFS: "0", TMP_SWEEP_NOW: new Date(NOW).toISOString(), ORCA_CLI_COMMAND: f.orca, ...env },
-    },
-  );
-  return { ...r, seconds: (Date.now() - started) / 1000 };
-}
 
 test("a FIFO .gitattributes stops checking its checkout after the first git timeout", () => {
   const f = fixture();
@@ -516,10 +575,10 @@ test("a FIFO .gitattributes stops checking its checkout after the first git time
     ageTree(path.join(f.tmp, name), 45);
   }
   execFileSync("mkfifo", [path.join(f.repo, ".gitattributes")]);
-  const r = sweepChild(f, { TMP_SWEEP_GIT_TIMEOUT: "2" });
-  assert.equal(r.status, 0, `${r.stdout}${r.stderr}`);
-  assert.equal(r.stdout.match(/timed out/g)?.length, 1, r.stdout);
-  assert.match(r.stdout, new RegExp(`keep ${f.repo}: safe-git: git grep timed out`));
+  const r = sweep(f, { TMP_SWEEP_GIT_TIMEOUT: "2" });
+  assert.equal(r.status, 0, r.output);
+  assert.equal(r.output.match(/timed out/g)?.length, 1, r.output);
+  assert.match(r.output, new RegExp(`keep ${f.repo}: safe-git: git grep timed out`));
   assert.ok(r.seconds < 6 * 2, `the sweep waited out a timeout per entry (${r.seconds}s)`);
   for (const name of ["a", "b", "c", "d", "e", "f"]) assert.ok(exists(f, `${name}/old.png`), `${name} kept`);
   assert.deepEqual(archivedUnder(f), []);
@@ -531,19 +590,19 @@ test("reads Orca's names past the default output buffer, and says once when it c
   const filler = Array.from({ length: 40_000 }, (_, i) => ({ path: `/nowhere/${"x".repeat(40)}/${i}`, repoId: "none" }));
   fs.writeFileSync(
     path.join(f.base, "list.json"),
-    JSON.stringify({ result: { truncated: false, worktrees: [...filler, { path: f.repo, repoId: "proj-id" }] } }),
+    JSON.stringify({ ok: true, result: { truncated: false, worktrees: [...filler, { path: f.repo, repoId: "proj-id" }] } }),
   );
   assert.ok(fs.statSync(path.join(f.base, "list.json")).size > 2 * 1024 * 1024);
-  const s = new Sweeper(options(f));
-  assert.equal(s.run(), 0);
+  const s = sweep(f);
+  assert.equal(s.status, 0);
   assert.deepEqual(archivedUnder(f), ["proj"]);
   assert.ok(!s.lines.some((l) => l.includes("repository names")));
 
   const g = fixture();
   stale(g);
   fs.writeFileSync(path.join(g.base, "repos.json"), "not json");
-  const t = new Sweeper(options(g));
-  assert.equal(t.run(), 0);
+  const t = sweep(g);
+  assert.equal(t.status, 0);
   assert.deepEqual(archivedUnder(g), ["wt"]);
   assert.equal(t.lines.filter((l) => l.includes("cannot read Orca's repository names")).length, 1);
 });
@@ -551,29 +610,9 @@ test("reads Orca's names past the default output buffer, and says once when it c
 test("a git timeout after the archive is written counts as a failure and keeps the originals", () => {
   const f = fixture();
   stale(f);
-  const real = execFileSync("bash", ["-c", "command -v safe-git"], { encoding: "utf8" }).trim();
-  const bin = path.join(f.base, "bin");
-  const flag = path.join(f.base, "stall");
-  fs.mkdirSync(bin);
-  fs.writeFileSync(
-    path.join(bin, "safe-git"),
-    `#!/bin/sh\nif [ -e '${flag}' ]; then echo 'safe-git: git ls-files timed out after 2s' >&2; exit 128; fi\nexec '${real}' "$@"\n`,
-    { mode: 0o755 },
-  );
-  const savedPath = process.env.PATH;
-  process.env.PATH = `${bin}:${savedPath}`;
-  try {
-    const s = new Sweeper(options(f));
-    const log = s.log.bind(s);
-    s.log = (line: string): void => {
-      log(line);
-      if (line.startsWith("archived to ")) fs.writeFileSync(flag, "");
-    };
-    assert.equal(s.run(), 1);
-    assert.ok(s.lines.some((l) => /^error archiving .*originals kept beside .*\.tar\.zst: .*timed out/.test(l)), s.lines.join("\n"));
-    assert.ok(s.lines.some((l) => l.startsWith(`keep ${f.repo}: `)));
-  } finally {
-    process.env.PATH = savedPath;
-  }
+  const s = sweep(f, beforeTrackedCheck(f, 2, "echo 'safe-git: git ls-files timed out after 2s' >&2; exit 128"));
+  assert.equal(s.status, 1);
+  assert.ok(s.lines.some((l) => /^error archiving .*originals kept beside .*\.tar\.zst: .*timed out/.test(l)), s.output);
+  assert.ok(s.lines.some((l) => l.startsWith(`keep ${f.repo}: `)));
   assert.ok(exists(f, "shots/old.png"));
 });

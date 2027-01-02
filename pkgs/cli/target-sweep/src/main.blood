@@ -1,0 +1,128 @@
+namespace sweep
+
+const TOOL: str = "target-sweep"
+const MAX_DAYS: u64 = 36_500
+
+@derive(Copy, cli.Command)
+@cli.Command(
+    about: "Remove the Cargo target directories of idle Orca worktrees.\n\nA target directory is one holding a valid CACHEDIR.TAG, in a linked worktree of an Orca git project. The worktree is idle when, for --days, Orca shows no activity in it and none of its agents has been updated, it has no live terminal, agent or process, its git index hasn't changed, and nothing in the target directory was built.\n\nMain checkouts and bot homes are never touched, nor any worktree Orca doesn't list, and nothing is removed when Orca can't be read in full. Git is never run: worktrees are read from their files, and only those whose .git file leads back to the repository are swept. What sandboxed agents can write is read 4096 bytes at most, and never from a link or FIFO.\n\nA target directory whose CACHEDIR.TAG is committed is swept like any other once the worktree is idle, and the index time can be set back by an agent in that worktree's own sandbox.\n\nEvery run but a dry run records its outcome in $$XDG_STATE_HOME/target-sweep/last, and the last successful one in last-ok there.",
+    after_help: "Environment:\n  TARGET_SWEEP_ORCA_WAIT   Seconds to retry Orca before giving up [default: 300]\n  TARGET_SWEEP_ORCA_RETRY  Seconds between those tries [default: 15]\n  TARGET_SWEEP_PROC        Where to read processes [default: /proc]\n\nExit codes:\n  0 success, 1 failure, 2 refused command line, 75 Orca or the process list can't be read yet\n\nExamples:\n  target-sweep --dry-run\n  target-sweep --yes --days 30",
+)
+pub struct Args {
+    @cli.Command(help: "Show what would be removed and remove nothing")
+    dry_run: bool
+    @cli.Command(help: "Remove the target directories")
+    yes: bool
+    @cli.Command(value_name: "N", default: "14", help: "Days a worktree must have been idle")
+    days: u64
+}
+
+pub fn main() -> u8
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    kit.run<Args>(TOOL) { args => try sweep(args) }
+}
+
+fn sweep(args: Args)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if args.dry_run == args.yes { fail kit.usage("give --dry-run to see what would be removed or --yes to remove it") }
+    if args.days > MAX_DAYS { fail kit.usage("--days must be at most $MAX_DAYS") }
+    if args.dry_run {
+        remove_idle(args)?
+        return
+    }
+    match try remove_idle(args) {
+        .Ok(summary) => record("ok", summary)?,
+        .Err(failure) => {
+            if (try record("failed", failure.message)) is .Err(unrecorded) {
+                std.sys.Stdio.eprintln("$TOOL: ${unrecorded.message}")
+            }
+            fail failure.clone()
+        },
+    }
+}
+
+fn remove_idle(args: Args) -> str
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let cutoff = std.time.wall_ns() / 1_000_000_000 - (args.days * 86_400).to_i64()
+    let orca = wait_for_orca()?
+    let proc = std.sys.Env.var_non_empty("TARGET_SWEEP_PROC") ?? "/proc"
+    if (try std.sys.Fs.read_link("$proc/self/cwd")) is .Err(_) || working_directories(proc).is_empty() {
+        fail not_yet("cannot read the working directories of processes; nothing removed")
+    }
+    let total: u64 = 0
+    let count: u64 = 0
+    let errors: u64 = 0
+    for worktree in linked_worktrees(orca.repositories) {
+        if active_reason(orca, worktree, proc, cutoff).is_some() { continue }
+        for inner in target_directories(worktree.path) {
+            let target = "${worktree.path}/$inner"
+            if !is_stale(target, cutoff) { continue }
+            let removed = try {
+                let bytes = size_of(target)?
+                if !args.dry_run {
+                    if is_process_in(proc, worktree.path) { continue }
+                    remove(worktree.path, inner)?
+                }
+                bytes
+            }
+            match removed {
+                .Ok(bytes) => {
+                    total += bytes
+                    count += 1
+                    kit.print("${iec(bytes)} $target\n")?
+                },
+                .Err(failure) => {
+                    std.sys.Stdio.eprintln("$TOOL: cannot remove $target: ${failure.message}")
+                    errors += 1
+                },
+            }
+        }
+    }
+    let verb = if args.dry_run { "would free" } else { "freed" }
+    let summary = "$verb ${iec(total)} from $count target dir(s) idle ${args.days}+ days"
+    kit.print("${now()?} $summary\n")?
+    if errors > 0 { fail kit.failed("$summary, but $errors could not be removed") }
+    summary
+}
+
+fn not_yet(message: str) -> kit.Failed { kit.Failed { kind: "failed", message: message.clone(), code: 75 } }
+
+fn now() -> str needs { std.sys.Clock } fails { kit.Failed } {
+    let local = std.time.local(.{ ns: std.time.wall_ns() }) catch { e => fail kit.failed("cannot read the time zone: ${e.kind.message()}") }
+    std.time.format_civil(local, "%Y-%m-%d %H:%M:%S")
+}
+
+/// `nix-health` reads `last` and `last-ok`.
+fn record(status: str, message: str) needs { std.sys.Clock, std.sys.Env, std.sys.Fs } fails { kit.Failed } {
+    let .Some(state) = std.sys.state_dir() else { fail kit.failed("cannot record this run: neither HOME nor XDG_STATE_HOME is set") }
+    let line = "${now()?} $status $message\n"
+    try {
+        std.sys.Fs.make_dir_all("$state/$TOOL")?
+        std.sys.Fs.write_atomic("$state/$TOOL/last", line)?
+        if status == "ok" { std.sys.Fs.write_atomic("$state/$TOOL/last-ok", line)? }
+    } catch {
+        e => fail kit.failed("cannot record this run in $state/$TOOL: ${e.kind.message()}"),
+    }
+}
+
+/// `bytes` as `numfmt --to=iec --suffix=B` writes it: rounded up, with one decimal below ten.
+fn iec(bytes: u64) -> str {
+    let units = ["", "K", "M", "G", "T", "P"]
+    let unit: u64 = 1
+    let index: u64 = 0
+    while index < 5 && bytes / unit >= 1024 {
+        unit *= 1024
+        index += 1
+    }
+    if index == 0 { return "${bytes}B" }
+    let tenths = bytes / unit * 10 + (bytes % unit * 10 + unit - 1) / unit
+    if tenths < 100 { return "${tenths / 10}.${tenths % 10}${units[index]}B" }
+    let whole = (bytes + unit - 1) / unit
+    if whole == 1024 && index < 5 { return "1.0${units[index + 1]}B" }
+    "$whole${units[index]}B"
+}

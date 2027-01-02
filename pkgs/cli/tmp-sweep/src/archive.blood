@@ -1,0 +1,220 @@
+namespace tmpsweep
+
+/// Carries out the plan, or only describes it in a dry run.
+fn execute(mut run: Run, plan: Plan, repo_name: str)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { GitTimeout }
+{
+    for cache in plan.caches { drop_cache(mut run, plan, cache)? }
+    if !plan.units.is_empty() { archive(mut run, plan, repo_name)? }
+}
+
+priv fn drop_cache(mut run: Run, plan: Plan, cache: Candidate)
+    needs { std.os.Libc, std.sys.Process, std.sys.Stdio }
+    fails { GitTimeout }
+{
+    let path = "${plan.tmp}/${cache.rel}"
+    run.log("delete cache $path (${size_text(cache.bytes)})")
+    if run.opts.dry_run { return }
+    let tracked = tracked_under_tmp(run.opts, plan.repo)?
+    if tracked.is_none() || is_tracked(tracked ?? [], cache.rel) {
+        run.log("kept $path: tracked by git or index unreadable")
+        return
+    }
+    if (try remove_cache(plan, cache)) is .Err(failure) { run.fail("$path: ${failure.reason}") }
+}
+
+priv fn archive(mut run: Run, plan: Plan, repo_name: str)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { GitTimeout }
+{
+    let rel_dest = "$repo_name/$TOOL/${base_name(plan.repo)}"
+    let bytes: u64 = 0
+    for unit in plan.units {
+        bytes += unit.bytes
+        run.log("archive ${plan.tmp}/${unit.rel}")
+    }
+    let target = try archive_device(run.opts)
+    let eligibility = match target {
+        .Ok(_) => "eligible",
+        .Err(failure) => "not eligible (${failure.reason})",
+    }
+    run.log("archive ${plan.units.len()} entr(ies), ${size_text(bytes)}, to ${run.opts.archive_root}/$rel_dest/: $eligibility")
+    let .Ok(device) = target else { return }
+    if run.opts.dry_run { return }
+    let staging = make_staging(run.opts, repo_name) catch { failure => {
+        run.fail("archiving ${plan.tmp}, originals kept: ${failure.reason}")
+        return
+    } }
+    defer std.os.remove_all(staging) ?? ()
+    transfer(mut run, plan, staging, rel_dest, device) catch {
+        Refused { reason } => run.fail("archiving ${plan.tmp}, originals kept: $reason"),
+        GitTimeout { message } => fail GitTimeout { message },
+    }
+}
+
+priv fn transfer(mut run: Run, plan: Plan, staging: str, rel_dest: str, device: u64)
+    needs { std.os.Libc, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { GitTimeout, Refused }
+{
+    let base = std.time.format_civil(std.time.utc(run.opts.now), "%Y%m%dT%H%M%S")
+    let archive = "$staging/$base.tar.zst"
+    let manifest = "$staging/$base.manifest.tsv"
+    let argv: Vec<str> = ["tar", "--format=gnu", "-I", "zstd -3 -T4", "-cf", archive.clone(), "-C", plan.repo.clone(), "--"]
+    for unit in plan.units { argv.push(".tmp/${unit.rel}") }
+    execute_command(argv)?
+    let members = read_archive(archive)?
+    let listing = manifest_text(plan.repo, "$base.tar.zst", hash_file(archive)?, members)
+    std.sys.write_text(manifest, listing) catch {
+        e => fail Refused { reason: "cannot write $manifest: ${e.kind.message()}" },
+    }
+
+    require_device(run.opts, device)?
+    put(run.opts.archive_root, device, rel_dest, [archive, manifest])?
+    let written = "${run.opts.archive_root}/$rel_dest/$base.tar.zst"
+    run.log("archived to $written")
+
+    require_device(run.opts, device)?
+    let found = tracked_under_tmp(run.opts, plan.repo) catch {
+        GitTimeout { message } => {
+            run.fail("archiving ${plan.tmp}, originals kept beside $written: $message")
+            fail GitTimeout { message }
+        },
+    }
+    let .Some(tracked) = found else { fail Refused { reason: "git ls-files failed before removal" } }
+    remove_archived(mut run, plan, members, tracked) catch {
+        Refused { reason } => fail Refused { reason: "removing originals: $reason" },
+    }
+    run.log("removed archived originals from ${plan.tmp}")
+}
+
+fn manifest_text(repo: str, archive: str, sha256: str, members: [Member]) -> str {
+    let rows = "# archive\t$archive\tsha256=$sha256\n# extraction root\t$repo\n# original path\tarchive member\ttype\tsize\tsha256\tlink target\n"
+    for member in members {
+        rows.push("$repo/${member.name}\t${member.name}\t${member.kind.word()}\t${member.size}\t${member.sha256}\t${member.link}\n")
+    }
+    rows
+}
+
+priv fn hash_file(path: str) -> str needs { std.os.Libc } fails { Refused } {
+    try {
+        let fd = std.os.open_bytes(path, std.os.O_RDONLY | std.os.O_CLOEXEC, 0)?
+        defer std.os.close(move fd) ?? ()
+        hash(fd)?
+    } catch {
+        error => fail refused(path, error),
+    }
+}
+
+priv fn make_staging(opts: Options, repo_name: str) -> str needs { std.sys.Fs, std.sys.Process } fails { Refused } {
+    std.sys.Fs.make_dir_all(opts.staging_dir) catch {
+        e => fail Refused { reason: "cannot create ${opts.staging_dir}: ${e.kind.message()}" },
+    }
+    execute_command(["mktemp", "-d", "--", "${opts.staging_dir}/$repo_name-XXXXXX"])?.trim()
+}
+
+priv fn execute_command(argv: Vec<str>) -> str needs { std.sys.Process } fails { Refused } {
+    let output = kit.outcome(argv, 0) catch { failure => fail Refused { reason: failure.message } }
+    if output.status != .Code(0) { fail Refused { reason: "${argv[0]} failed: ${output.stderr.trim()}" } }
+    output.stdout
+}
+
+/// The device of the archive root, if archives may go there.
+priv fn archive_device(opts: Options) -> u64 needs { std.os.Libc, std.sys.Fs } fails { Refused } {
+    let root = opts.archive_root.clone()
+    // Opening it mounts a share that is mounted on demand.
+    let dir = std.os.DirFd.open_dir(root) catch { error => fail refused(root, error) }
+    defer dir.close_quiet()
+    let real = std.sys.Fs.resolve(root) catch { e => fail Refused { reason: "$root: ${e.kind.message()}" } }
+    if real != root { fail Refused { reason: "$root is not a plain directory path" } }
+    if opts.require_nfs {
+        let mounts = std.sys.Fs.read_text("/proc/self/mountinfo") catch {
+            _ => fail Refused { reason: "cannot read /proc/self/mountinfo" },
+        }
+        if !mount_type(mounts, root).starts_with("nfs") { fail Refused { reason: "$root is not a mounted NFS share" } }
+    }
+    std.sys.stat_dev(stat_dir(dir, root)?)
+}
+
+/// The type of the filesystem `path` is on, by the text of mountinfo.
+fn mount_type(mounts: str, path: str) -> str {
+    let best = ""
+    let kind = ""
+    for line in mounts.split("\n") {
+        let fields = line.split(" ")
+        let separator: u64 = 0
+        while separator < fields.len() && fields[separator] != "-" { separator += 1 }
+        if separator + 1 >= fields.len() || separator < 5 { continue }
+        let point = fields[4].replace("\\040", " ")
+        let inside = path == point || path.starts_with(if point == "/" { "/" } else { "$point/" })
+        // The last mount on a point hides the earlier ones.
+        if inside && point.len() >= best.len() {
+            kind = fields[separator + 1].clone()
+            best = point
+        }
+    }
+    kind
+}
+
+priv fn require_device(opts: Options, device: u64) needs { std.os.Libc, std.sys.Fs } fails { Refused } {
+    if archive_device(opts)? != device { fail Refused { reason: "archive root changed device" } }
+}
+
+/// Copies files into `<root>/<rel_dest>`, which it creates, through directories it holds open.
+priv fn put(root: str, device: u64, rel_dest: str, files: Vec<str>)
+    needs { std.os.Libc, std.sys.Process }
+    fails { Refused }
+{
+    let dir = open_destination(root, device, rel_dest)?
+    defer dir.close_quiet()
+    for file in files {
+        let name = base_name(file)
+        match try dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) {
+            .Ok(_) => fail Refused { reason: "transfer: $name already exists in the destination" },
+            .Err(error) => if error.code != std.os.ENOENT { fail refused("transfer: $name", error) },
+        }
+    }
+    let argv: Vec<str> = ["rsync", "-a", "--partial", "--"]
+    argv.append_cloned(files)
+    argv.push(".")
+    let command = std.sys.argv_command(argv)
+    // rsync refuses a descriptor's /proc link as its destination, so it starts in the directory.
+    command.cwd = "/proc/self/fd/${dir.raw_fd()}"
+    let ran = std.sys.Process.run_status(command) catch { e => fail Refused { reason: "transfer: cannot run rsync: ${e.kind.message()}" } }
+    if ran.status != .Code(0) { fail Refused { reason: "transfer: rsync failed" } }
+    for file in files {
+        let name = base_name(file)
+        let arrived = stat_child(dir, name)?
+        let sent = lstat(file) catch { failure => fail Refused { reason: "transfer: ${failure.reason()}" } }
+        if std.sys.stat_meta(arrived).kind != .File || std.sys.stat_size(arrived) != std.sys.stat_size(sent) {
+            fail Refused { reason: "transfer: $name did not arrive intact" }
+        }
+    }
+}
+
+priv fn open_destination(root: str, device: u64, rel_dest: str) -> std.os.DirFd needs { std.os.Libc } fails { Refused } {
+    let dir = open_absolute(root)?
+    let parts = rel_dest.split("/")
+    for part in parts {
+        match try enter(dir, part, device) {
+            .Ok(inner) => std.mem.replace(mut dir, move inner).close_quiet(),
+            .Err(failure) => {
+                dir.close_quiet()
+                fail failure
+            },
+        }
+    }
+    dir
+}
+
+priv fn enter(parent: std.os.DirFd, name: str, device: u64) -> std.os.DirFd needs { std.os.Libc } fails { Refused } {
+    if std.sys.stat_dev(stat_dir(parent, name)?) != device { fail Refused { reason: "transfer: the archive root is no longer the checked mount" } }
+    if (try parent.mkdir_at_bytes(std.bytes.of_str(name), 0o755)) is .Err(error) && error.code != std.os.EEXIST {
+        fail refused("transfer: cannot create $name", error)
+    }
+    let dir = open_child(parent, name)?
+    let stat = try stat_dir(dir, name)
+    if stat is .Ok(found) && std.sys.stat_dev(found) == device { return dir }
+    dir.close_quiet()
+    fail Refused { reason: "transfer: $name leaves the archive mount" }
+}

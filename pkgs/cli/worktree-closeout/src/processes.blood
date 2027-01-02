@@ -1,0 +1,293 @@
+namespace closeout
+
+/// The checkout the scan protects and what it may excuse.
+pub struct Scan {
+    checkout: str
+    original: str
+    /// When the checkout was made, in seconds since 1970, and the kernel's clock ticks per second. 0
+    /// when unknown, which excuses no process for its age.
+    created: u64
+    tick_rate: u64
+    allow_uninspectable: bool
+}
+
+/// A process the scan passed over although it couldn't read it all, or whose use is harmless.
+@derive(std.Eq, std.Show)
+pub struct Skipped {
+    pid: u64
+    /// `.None` for a process of another user.
+    reason: Option<str>
+}
+
+pub struct Findings { skipped: Vec<Skipped>, problems: Vec<str> }
+
+/// A process as its `status` file describes it.
+struct Status {
+    name: str
+    parent: str
+    /// Whether it has this user's access: effective and filesystem UIDs reflect that even for setuid
+    /// helpers, while proc inode ownership can be root for a nondumpable process of this user.
+    owned: bool
+    owned_only: bool
+    exited: bool
+    confined: bool
+    nested: bool
+}
+
+struct Caller { uid: str, effective: str }
+
+struct Unreadable { kind: std.sys.IoKind, message: str }
+
+/// Finds processes that hold `scan.checkout` or `scan.original` open.
+fn scan_processes(scan: Scan) -> Findings needs { Proc } fails { kit.Failed } {
+    let findings = Findings { skipped: [], problems: [] }
+    let caller = read_caller()?
+    let start_limit = scan.start_limit()
+    let names = Proc.list("/proc") catch { error => fail kit.failed("cannot list /proc: ${error.kind.message()}") }
+    for name in names {
+        let pid = std.num.parse_u64(name) ?? continue
+        let look = Look { scan: scan.clone(), caller: caller.clone(), start_limit, pid, directory: "/proc/$pid" }
+        let command = "command unavailable"
+        match try look.inspect(mut findings, mut command) {
+            .Ok(_) => (),
+            .Err(unreadable) => findings.problems.push("cannot inspect PID $pid ($command): ${unreadable.message}"),
+        }
+    }
+    findings
+}
+
+priv fn read_caller() -> Caller needs { Proc } fails { kit.Failed } {
+    let status = Proc.read("/proc/self/status") catch { error => fail kit.failed("cannot read /proc/self/status: ${error.kind.message()}") }
+    let uids = std.text.split_whitespace(field(status, "Uid") ?? "")
+    if uids.len() != 4 { fail kit.failed("/proc/self/status names no user") }
+    Caller { uid: uids[0].clone(), effective: uids[1].clone() }
+}
+
+/// The start time, in ticks since boot, that a process must precede to be older than the checkout.
+/// Uses the upper bound of the rounded boot time and the lower bound of the checkout's birth time.
+priv fn Scan.start_limit(scan: Scan) -> Option<i64> needs { Proc } {
+    if scan.created == 0 || scan.tick_rate == 0 { return .None }
+    let stat = Proc.read("/proc/stat") ?? ""
+    for line in stat.lines() {
+        if !line.starts_with("btime ") { continue }
+        let boot = std.num.parse_u64(line[6..line.len()]) ?? return .None
+        return .Some((scan.created.to_i64() - boot.to_i64() - 1) * scan.tick_rate.to_i64())
+    }
+    .None
+}
+
+/// One process being looked at.
+struct Look { scan: Scan, caller: Caller, start_limit: Option<i64>, pid: u64, directory: str }
+
+@derive(Copy)
+enum Ask { Link, List, Text }
+
+priv fn Look.inspect(look: Look, mut findings: Findings, mut command: str) needs { Proc } fails { Unreadable } {
+    // A reused PID gets a new proc directory even within the same clock tick.
+    let .Some(inode) = inode_of(look.directory)? else { return }
+    let .Some(status) = status_of(look.directory, look.caller)? else { return }
+    command = status.name.clone()
+    let reference: Option<str> = if status.exited { .None } else { look.reference(status, mut findings)? }
+    if inode_of(look.directory)? is .Some(now) && now != inode {
+        fail Unreadable { kind: .Invalid, message: "PID changed during inspection" }
+    }
+    if reference is .Some(held) { findings.problems.push("PID ${look.pid} (${look.program(status.name)}) holds $held") }
+}
+
+/// What the process holds in the checkout.
+priv fn Look.reference(look: Look, status: Status, mut findings: Findings) -> Option<str> needs { Proc } fails { Unreadable } {
+    let directory = look.directory
+    let roots = look.scan.roots()
+    let helper: Option<str> = .None
+    if look.fetch(.Link, "$directory/cwd", status, false, mut findings)? is .Some(found) && inside(found[0], roots) {
+        let name = base_name(Proc.link("$directory/exe") ?? "")
+        if !one_of(name, HELPERS) { return .Some("cwd ${quoted(found[0])}") }
+        helper = .Some(name)
+    }
+    for descriptor in look.fetch(.List, "$directory/fd", status, false, mut findings)? ?? [] {
+        let found = look.fetch(.Link, "$directory/fd/$descriptor", status, true, mut findings)?
+        if found is .Some(target) && inside(target[0], roots) { return .Some("fd $descriptor ${quoted(target[0])}") }
+    }
+    let escaped = [root.replace("\n", "\\012") for root in roots]
+    for text in look.fetch(.Text, "$directory/maps", status, false, mut findings)? ?? [] {
+        for line in text.split("\n") {
+            let path = mapped_path(line)
+            if !path.is_empty() && inside(path, escaped) { return .Some("mapping ${quoted(path)}") }
+        }
+    }
+    if helper is .Some(name) {
+        look.skip("(${quoted(name)}, sandbox helper with only its working directory in the checkout)", mut findings)
+    }
+    .None
+}
+
+/// Reads one entry of the process, or nothing when it has gone, has exited or may be passed over.
+priv fn Look.fetch(look: Look, ask: Ask, path: str, status: Status, descriptor: bool, mut findings: Findings) -> Option<Vec<str>>
+    needs { Proc }
+    fails { Unreadable }
+{
+    for attempt in 0..3 {
+        let read: Result<Vec<str>, std.sys.IoError> = match ask {
+            .Link => (try Proc.link(path)).map { move target => [target] },
+            .List => try Proc.list(path),
+            .Text => (try Proc.read(path)).map { move text => [text] },
+        }
+        let error = match read {
+            .Ok(found) => return .Some(found.clone()),
+            .Err(error) => error,
+        }
+        if is_gone(error.kind) {
+            if descriptor || !status.owned { return .None }
+            let now = status_of(look.directory, look.caller)?
+            if !(now is .Some(state) && !state.exited) { return .None }
+            // exit_fs can drop cwd before the task becomes a zombie. Give it one short grace period,
+            // then require a readable entry or evidence of exit.
+            if attempt == 0 {
+                Proc.pause()
+                continue
+            }
+        }
+        let unreadable = Unreadable { kind: error.kind, message: "${error.kind.message()}: $path" }
+        if look.may_skip(unreadable, status, mut findings)? { return .None }
+        fail unreadable
+    }
+    .None
+}
+
+/// Whether an entry that can't be read leaves the process harmless to the checkout. Records why.
+priv fn Look.may_skip(look: Look, unreadable: Unreadable, status: Status, mut findings: Findings) -> bool needs { Proc } fails { Unreadable } {
+    if !status.owned {
+        look.note(.None, mut findings)
+        return true
+    }
+    // A long-lived server can open samples after launch, including through a shared mount.
+    if status.name == "zword-mcp" {
+        let space = if status.nested { "nested PID namespace" } else { "local PID namespace" }
+        fail Unreadable {
+            kind: unreadable.kind,
+            message: "${unreadable.message} ($space). Retry after the owning session finishes and the server exits.",
+        }
+    }
+    let reason = if look.scan.allow_uninspectable {
+        "--allow-uninspectable"
+    } else {
+        if unreadable.kind != .Denied && unreadable.kind != .NotPermitted { return false }
+        if look.predates_checkout() {
+            "older than the worktree"
+        } else if look.is_isolated_passt(status) {
+            "isolated passt helper"
+        } else {
+            login_process(look.directory, status, look.caller, look.scan.roots()) ?? return false
+        }
+    }
+    look.skip("(${quoted(look.program(status.name))}, $reason)", mut findings)
+    true
+}
+
+priv fn Look.skip(look: Look, reason: str, mut findings: Findings) { look.note(.Some("${look.pid} $reason"), mut findings) }
+
+priv fn Look.note(look: Look, reason: Option<str>, mut findings: Findings) {
+    for known in findings.skipped { if known.pid == look.pid { return } }
+    findings.skipped.push(Skipped { pid: look.pid, reason: reason.clone() })
+}
+
+/// The program's file name, or `fallback` when that can't be read.
+priv fn Look.program(look: Look, fallback: str) -> str needs { Proc } {
+    let target: Option<str> = try Proc.link("${look.directory}/exe")
+    target.map { move path => base_name(path) } ?? fallback.clone()
+}
+
+priv fn Look.predates_checkout(look: Look) -> bool needs { Proc } {
+    let .Some(limit) = look.start_limit else { return false }
+    if limit <= 0 { return false }
+    let stat = Proc.read("${look.directory}/stat") ?? return false
+    // Field 2 can contain spaces and closing parentheses. Start time is field 22.
+    let end = last_index(stat, ')') ?? return false
+    let fields = std.text.split_whitespace(stat[end + 1..stat.len()])
+    if fields.len() < 20 { return false }
+    let start = std.num.parse_u64(fields[19]) ?? return false
+    start.to_i64() + 1 < limit
+}
+
+fn Scan.roots(scan: Scan) -> Vec<str> { [scan.checkout.clone(), scan.original.clone()] }
+
+priv fn inode_of(directory: str) -> Option<u64> needs { Proc } fails { Unreadable } {
+    match try Proc.inode(directory) {
+        .Ok(inode) => .Some(inode),
+        .Err(error) => if is_gone(error.kind) { .None } else { fail unreadable(error, directory) },
+    }
+}
+
+fn status_of(directory: str, caller: Caller) -> Option<Status> needs { Proc } fails { Unreadable } {
+    let text = match try Proc.read("$directory/status") {
+        .Ok(text) => text,
+        .Err(error) => {
+            if is_gone(error.kind) && inode_of(directory)?.is_none() { return .None }
+            fail unreadable(error, "$directory/status")
+        },
+    }
+    let name = field(text, "Name") ?? ""
+    let uids = std.text.split_whitespace(field(text, "Uid") ?? "")
+    if name.is_empty() || uids.len() != 4 { fail Unreadable { kind: .Invalid, message: "process status has no name or UID" } }
+    let effective = uids[1] == caller.uid || uids[1] == caller.effective
+    let filesystem = uids[3] == caller.uid || uids[3] == caller.effective
+    let state = field(text, "State") ?? ""
+    .Some(Status {
+        name,
+        parent: field(text, "PPid") ?? "",
+        owned: effective || filesystem,
+        owned_only: caller.uid == caller.effective && effective && filesystem,
+        exited: (state.starts_with("Z") || state.starts_with("X")) && field(text, "Threads") == .Some("1"),
+        confined: field(text, "NoNewPrivs") == .Some("1") && field(text, "Seccomp") == .Some("2"),
+        nested: std.text.split_whitespace(field(text, "NSpid") ?? "").len() > 1,
+    })
+}
+
+priv fn unreadable(error: std.sys.IoError, path: str) -> Unreadable {
+    Unreadable { kind: error.kind, message: "${error.kind.message()}: $path" }
+}
+
+/// The value of one line of a `status` file.
+priv fn field(text: str, name: str) -> Option<str> {
+    for line in text.split("\n") {
+        if line.starts_with("$name:\t") { return .Some(line[name.len() + 2..line.len()].clone()) }
+    }
+    .None
+}
+
+priv fn is_gone(kind: std.sys.IoKind) -> bool { kind == .NotFound || kind == .Other { code: std.os.ESRCH } }
+
+fn inside(target: str, roots: [str]) -> bool {
+    for root in roots {
+        if target == root || target.starts_with("$root/") || target == "$root (deleted)" { return true }
+    }
+    false
+}
+
+/// The file of one line of `maps`, where the path can contain spaces and follows five fields.
+priv fn mapped_path(line: str) -> str {
+    let at: u64 = 0
+    for _ in 0..5 {
+        while at < line.len() && line.byte(at) != ' ' { at += 1 }
+        while at < line.len() && line.byte(at) == ' ' { at += 1 }
+    }
+    if at < line.len() && line.byte(at) == '/' { line[at..line.len()].clone() } else { "" }
+}
+
+fn base_name(path: str) -> str {
+    let slash = last_index(path, '/') ?? return path.clone()
+    path[slash + 1..path.len()].clone()
+}
+
+priv fn last_index(text: str, wanted: u8) -> Option<u64> {
+    let found: Option<u64> = .None
+    for i in 0..text.len() { if text.byte(i) == wanted { found = .Some(i) } }
+    found
+}
+
+fn quoted(text: str) -> str { std.json.encode(text) }
+
+fn one_of(text: str, words: [str]) -> bool {
+    for word in words { if word == text { return true } }
+    false
+}

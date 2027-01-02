@@ -166,8 +166,10 @@ since clients that ignore the proxy variables can't reach the LAN address. For t
 entrypoint forwards each host port to its sandbox port on the container's
 loopback with `socat`. These links work only
 while the preview server and its container are running. After rebuilding the
-config, start a new sandbox to pick up the mappings. When
-`bot-sandbox-refresh` restarts a bot's sandbox, it sends the bot an Orca note
+config, start a new sandbox to pick up the mappings.
+`bot-sandbox-refresh --dry-run` shows which bots' sandboxes run an older image
+and what a restart would cost each, and `--yes` restarts the idle ones. When it
+restarts a bot's sandbox, it sends the bot an Orca note
 (`--type note`, which asks for no reply) saying its running servers and `/tmp`
 are gone, but only when the restart cost it something: a server on a preview
 port, any process under the agent other than the sandbox's own services and MCP

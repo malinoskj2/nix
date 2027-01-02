@@ -1,0 +1,108 @@
+namespace tmpsweep
+
+pub struct OrcaView {
+    /// Checkouts with a live terminal or an agent at work, or `.None` when Orca can't be read.
+    busy: Option<Set<str>>
+    /// The main repository's name for each checkout Orca records under exactly one repository. A
+    /// checkout's own .git pointer can't name it: a sandbox writes both it and the repository it
+    /// would claim.
+    names: Map<str, str>
+}
+
+fn OrcaView.name_of(orca: OrcaView, repo: str) -> str { orca.names.lookup(repo) ?? base_name(repo) }
+
+fn OrcaView.archive_blocker(orca: OrcaView, repo: str) -> Option<str> {
+    match orca.busy {
+        .None => .Some("Orca unreadable"),
+        .Some(busy) => if busy.contains(repo) { .Some("live Orca terminal or agent") } else { .None },
+    }
+}
+
+@derive(std.Json)
+priv struct Agent { state: str = "", hasLivePty: Option<bool> = .None, updatedAt: Option<f64> = .None }
+
+@derive(std.Json)
+priv struct Shown { path: str, liveTerminalCount: Option<f64> = .None, agents: Option<Vec<Agent>> = .None }
+
+@derive(std.Json)
+priv struct Shows { worktrees: Vec<Shown>, truncated: Option<bool> = .None }
+
+@derive(std.Json)
+priv struct Repo { id: Option<str> = .None, path: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Repos { repos: Vec<Repo> }
+
+@derive(std.Json)
+priv struct Recorded { path: Option<str> = .None, repoId: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Records { worktrees: Vec<Recorded>, truncated: Option<bool> = .None }
+
+fn read_orca(mut run: Run) -> OrcaView needs { std.sys.Process, std.sys.Stdio } {
+    match try busy_checkouts(run.opts.archive_cutoff) {
+        .Ok(busy) => OrcaView { busy: .Some(busy.clone()), names: repository_names(mut run) },
+        .Err(failure) => {
+            run.log("archiving disabled: cannot read Orca's worktree list: ${failure.message}")
+            OrcaView { busy: .None, names: Map.new() }
+        },
+    }
+}
+
+/// An interrupted agent keeps an unfinished state for good, so one without an update for as long as
+/// an entry has to be idle no longer counts.
+priv fn busy_checkouts(cutoff: i64) -> Set<str> needs { std.sys.Process } fails { kit.Failed } {
+    let shown = answer<Shows>(["worktree", "ps", "--limit", "1000"])?
+    if shown.truncated == .Some(true) { fail kit.failed("it was cut short") }
+    let busy: Set<str> = Set.new()
+    for worktree in shown.worktrees {
+        let at_work = (worktree.liveTerminalCount ?? 0.0) > 0.0
+        for agent in worktree.agents ?? [] {
+            let recent = (agent.updatedAt ?? std.f64.MAX) * 1_000_000.0 >= cutoff.to_f64()
+            if agent.hasLivePty == .Some(true) || (agent.state != "done" && recent) { at_work = true }
+        }
+        if at_work { let _ = busy.insert(worktree.path.clone()) }
+    }
+    busy
+}
+
+priv fn repository_names(mut run: Run) -> Map<str, str> needs { std.sys.Process, std.sys.Stdio } {
+    let (repos, records) = try { (answer<Repos>(["repo", "list"])?, answer<Records>(["worktree", "list", "--limit", "100000"])?) } catch {
+        failure => {
+            run.log("cannot read Orca's repository names: archives are named after their checkouts: ${failure.message}")
+            return Map.new()
+        },
+    }
+    if records.truncated == .Some(true) {
+        run.log("cannot read Orca's repository names: archives are named after their checkouts: the list was cut short")
+        return Map.new()
+    }
+    let paths: Map<str, str> = Map.new()
+    for repo in repos.repos {
+        let (.Some(id), .Some(path)) = (repo.id.clone(), repo.path.clone()) else { continue }
+        let _ = paths.insert(id, base_name(path))
+    }
+    let names: Map<str, str> = Map.new()
+    let disputed: Set<str> = Set.new()
+    for record in records.worktrees {
+        let (.Some(path), .Some(id)) = (record.path.clone(), record.repoId.clone()) else { continue }
+        let .Some(name) = paths.lookup(id) else { continue }
+        if names.lookup(path) is .Some(claimed) && claimed != name { let _ = disputed.insert(path.clone()) }
+        let _ = names.insert(path, name)
+    }
+    for path in disputed.items_view() { let _ = names.remove(path) }
+    names
+}
+
+priv fn answer<T: std.Json>(args: Vec<str>) -> T needs { std.sys.Process } fails { kit.Failed } {
+    let result = kit.orca_reply(args, 120)?
+    if !result.ok && result.error is .Some(error) { fail kit.failed("orca ${args[0]} ${args[1]}: ${error.message}") }
+    std.json.decode<T>(result.result.encode()) catch {
+        _ => fail kit.failed("orca ${args[0]} ${args[1]} gave an answer of an unexpected shape"),
+    }
+}
+
+fn base_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}

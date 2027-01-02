@@ -1,0 +1,118 @@
+namespace health
+
+fn failed_units() -> Vec<str> needs { std.sys.Process } {
+    let found: Vec<str> = []
+    for scope in ["system", "user"] {
+        let argv: Vec<str> = ["systemctl", "--failed", "--no-legend", "--plain"]
+        if scope == "user" { argv.push("--user") }
+        match try kit.capture(argv, 60) {
+            .Ok(listing) => for line in listing.split("\n") {
+                let words = std.text.split_whitespace(line)
+                if !words.is_empty() { found.push("$scope: ${words[0]}") }
+            },
+            .Err(failure) => found.push("cannot list failed $scope units: ${first_line(failure.message)}"),
+        }
+    }
+    found
+}
+
+/// The space of the filesystem that holds a folder, or why it can't be told.
+pub struct Disk {
+    path: str
+    size_gib: u64 = 0
+    free_gib: u64 = 0
+    used_percent: u64 = 0
+    problem: Option<str> = .None
+}
+
+fn usage(path: str) -> Disk needs { std.sys.Process, std.sys.Fs } {
+    let found = target_of(path)
+    if found.is_none() { return Disk { path: path.clone(), problem: .Some("missing") } }
+    match try kit.capture(["df", "-P", "-B1G", "--", path.clone()], 60) {
+        .Ok(table) => parse_usage(path, table),
+        .Err(failure) => Disk { path: path.clone(), problem: .Some("cannot check: ${first_line(failure.message)}") },
+    }
+}
+
+fn parse_usage(path: str, table: str) -> Disk {
+    let lines = table.trim().split("\n")
+    let words = std.text.split_whitespace(lines[lines.len() - 1])
+    let read: Option<Disk> = try {
+        if lines.len() != 2 || words.len() < 6 { fail std.Malformed { at: 0 } }
+        Disk {
+            path: path.clone(),
+            size_gib: std.num.parse_u64(words[1])?,
+            free_gib: std.num.parse_u64(words[3])?,
+            used_percent: std.num.parse_u64(words[4].replace("%", ""))?,
+        }
+    }
+    read ?? Disk { path: path.clone(), problem: .Some("cannot check: df printed something else") }
+}
+
+fn Disk.summary(disk: Disk) -> str { "${disk.path}: ${disk.free_gib} GiB free of ${disk.size_gib} GiB (${disk.used_percent}% used)" }
+
+fn low(disks: [Disk], limits: Limits) -> Vec<str> {
+    let found: Vec<str> = []
+    for disk in disks {
+        if disk.problem is .Some(problem) { found.push("${disk.path}: $problem") } else if disk.free_gib < limits.free_gib
+            || disk.used_percent > limits.used_percent { found.push(disk.summary()) }
+    }
+    found
+}
+
+fn cache_sizes(home: str) -> Vec<str> needs { std.sys.Env, std.sys.Fs, std.sys.Process } {
+    let data = std.sys.Env.var_non_empty("XDG_DATA_HOME") ?? "$home/.local/share"
+    let sizes: Vec<str> = []
+    for dir in ["$home/.cache/sccache", "$data/agent-sandbox/home/.cache/sccache"] {
+        let found = target_of(dir)
+        if found.is_none() { continue }
+        let printed = kit.capture(["du", "-sh", "--", dir.clone()], 120) ?? ""
+        let words = std.text.split_whitespace(printed)
+        sizes.push("sccache $dir: ${if words.is_empty() { "unknown" } else { words[0].clone() }}")
+    }
+    sizes
+}
+
+fn checkouts() -> Vec<str> needs { std.sys.Process } {
+    let reported = match try kit.outcome(["main-checkout-report"], 600) {
+        .Ok(output) => output,
+        .Err(failure) => return [failure.message.clone()],
+    }
+    let text = "${reported.stdout}${reported.stderr}".trim()
+    match reported.status {
+        .Code(0) => [],
+        .Code(1) => [text],
+        _ => ["main-checkout-report failed: ${first_line(text)}"],
+    }
+}
+
+/// Problems with the sweep's own record of its last run: `<date> <time> ok|failed <message>`, or
+/// `<date> <time> freed ...` from older releases, which recorded only successes.
+fn sweep_problems(dir: str, days: u64) -> Vec<str> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let last = "$dir/last"
+    if !(std.sys.Fs.exists(last) ?? true) { return [] }
+    let words = (std.sys.Fs.read_text(last) ?? "").split("\n")[0].split(" ")
+    let when: Option<i64> = if words.len() >= 2 { local_seconds(words[0], words[1]) } else { .None }
+    let .Some(ran) = when else { return ["last run failed: $last is empty or unreadable"] }
+    let stamp = "${words[0]} ${words[1]}"
+    if words.len() > 2 && words[2] == "failed" {
+        let ok = (std.sys.Fs.read_text("$dir/last-ok") ?? "").split("\n")[0].split(" ")
+        let success = if ok.len() >= 2 { "${ok[0]} ${ok[1]}" } else { "none recorded" }
+        return ["last run $stamp failed: ${std.text.join(words[3..words.len()].to_vec(), " ")}", "last successful run: $success"]
+    }
+    if now_seconds() - ran > (days * 86_400).to_i64() { ["no run since $stamp"] } else { [] }
+}
+
+fn last_sweep(dir: str) -> str needs { std.sys.Fs } {
+    let last: Option<str> = try std.sys.Fs.read_text("$dir/last")
+    "last target-sweep: ${(last ?? "never").trim()}"
+}
+
+/// A local date and time as seconds since 1970.
+priv fn local_seconds(day: str, time: str) -> Option<i64> needs { std.sys.Process } {
+    let known: Option<std.time.Date> = try std.time.parse_date(day)
+    let parts = time.split(":")
+    if known.is_none() || parts.len() != 3 || time.len() != 8 { return .None }
+    let printed = kit.capture(["date", "-d", "$day $time", "+%s"], 10) ?? ""
+    try std.num.parse_i64(printed.trim())
+}

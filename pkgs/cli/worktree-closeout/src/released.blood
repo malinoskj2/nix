@@ -1,0 +1,229 @@
+namespace closeout
+
+/// The workers of this worktree with the terminals they used, once each is proven released.
+fn Orca.released_workers(orca: Orca, matches: [std.json.Value], rows: [std.json.Value], worktree: str) -> Vec<Served>
+    needs { std.sys.Clock, std.sys.Process }
+    fails { kit.Failed }
+{
+    let remaining: Map<str, std.json.Value> = Map.new()
+    for row in matches { let _ = remaining.insert(text(row, "dispatchId"), row.clone()) }
+    let resources: Set<str> = Set.new()
+    let handles: Vec<str> = []
+    let groups: Map<str, Vec<std.json.Value>> = Map.new()
+    for owner in matches {
+        if is_absent(owner, "resource") { continue }
+        let resource = released_resource(owner, worktree)?
+        if !resources.insert(text(resource, "id")) { fail kit.failed("${text(owner, "dispatchId")} shares an already claimed terminal") }
+        let handle = text(resource, "terminalHandle")
+        let group = groups.lookup(handle) ?? []
+        if group.is_empty() { handles.push(handle.clone()) }
+        group.push(resource)
+        let _ = groups.insert(handle.clone(), group)
+    }
+    let sessions: Set<str> = Set.new()
+    let workers: Vec<Served> = []
+    for handle in handles {
+        let history = orca.terminal_history(groups.lookup(handle) ?? [], mut remaining)?
+        let incarnation = history[0].members[0].incarnation.clone() ?? ""
+        if incarnation.starts_with("structured:") && !sessions.insert(incarnation) {
+            fail kit.failed("multiple handles claim the same structured worker")
+        }
+        for served in history { workers.push(served.clone()) }
+    }
+    if remaining.len() != 0 { fail kit.failed("incomplete worker terminal history") }
+
+    let members: Set<str> = Set.new()
+    for row in matches { let _ = members.insert(text(row, "dispatchId")) }
+    for row in rows {
+        let id = text(row, "dispatchId")
+        if members.contains(id) { continue }
+        let claims = resources.contains(text(row, "resource.id")) || resources.contains(text(row, "projection.resource.id")) ||
+            groups.contains_str(text(row, "agentTerminalHandle")) || groups.contains_str(text(row, "resource.terminalHandle")) ||
+            members.contains(text(row, "resource.originDispatchId")) || members.contains(text(row, "resource.ownerDispatchId")) ||
+            members.contains(text(row, "projection.resource.ownerDispatchId"))
+        let inherits = false
+        for prior in list(row, "resource.priorOwnerDispatchIds") ?? [] { if members.contains(prior.as_str() ?? "") { inherits = true } }
+        if claims || inherits { fail kit.failed("$id claims a terminal from another workspace") }
+    }
+    workers
+}
+
+/// The terminal a worker owned last, if Orca has archived and released it.
+fn released_resource(row: std.json.Value, worktree: str) -> std.json.Value fails { kit.Failed } {
+    let id = text(row, "dispatchId")
+    if !says(row, "terminalState", "released") || !says(row, "resource.releaseState", "released") ||
+        !says(row, "resource.ownershipState", "released") || !is_absent(row, "resource.retainedReason") || !is_absent(row, "resource.releaseError") {
+        let hint = if is_absent(row, "resource.autoReleaseAt") { "inspect worker-show before retrying" } else { "retry after automatic release" }
+        fail kit.failed("$id terminal is ${(at(row, "terminalState") ?? .Null).as_str() ?? "null"}, release unconfirmed, $hint")
+    }
+    if !one_of(text(row, "resource.archive.status"), ["captured", "empty"]) { fail kit.failed("$id has no confirmed terminal archive") }
+    let prior = texts(row, "resource.priorOwnerDispatchIds")
+    let earlier = prior.clone() ?? []
+    let origin = if earlier.is_empty() { id.clone() } else { earlier[0].clone() }
+    if text(row, "resource.id").is_empty() || text(row, "resource.terminalHandle").is_empty() || !says(row, "resource.worktreeId", worktree) ||
+        !says(row, "resource.ownerDispatchId", id) || prior.is_none() || !says(row, "resource.originDispatchId", origin) {
+        fail kit.failed("$id has ambiguous terminal ownership or workspace")
+    }
+    at(row, "resource") ?? .Null
+}
+
+/// worker-list can omit resource details from its projection. worker-show must corroborate the final
+/// owner's resource on every hop of a transfer, which `required` asks for.
+priv fn is_projected(projection: std.json.Value, row: std.json.Value, resource: std.json.Value, required: bool) -> bool {
+    let former = !agree(row, "dispatchId", resource, "ownerDispatchId")
+    for key in ["id", "ownerDispatchId", "releaseState"] {
+        if (required || !is_missing(projection, "resource.$key")) && !agree(projection, "resource.$key", resource, key) { return false }
+    }
+    says(projection, "host.kind", "local") && agree(projection, "workspace.id", resource, "worktreeId") &&
+        agree(projection, "dispatchId", row, "dispatchId") && agree(projection, "taskId", row, "taskId") && agree(projection, "runId", row, "runId") &&
+        agree(projection, "outcome", row, "workerState") && says(projection, "liveness.verdict", "exited") &&
+        says(projection, "resource.state", if former { "transferred" } else { "released" }) &&
+        (is_missing(projection, "resource.terminalState") || agree(projection, "resource.terminalState", row, "terminalState"))
+}
+
+/// Where a dispatch stands among those that used one terminal.
+struct Turn {
+    previous: Option<Member>
+    next: Option<str>
+    /// Whether the terminal was opened again after a release.
+    reopened: bool
+}
+
+priv fn Orca.released_worker(orca: Orca, row: std.json.Value, resource: std.json.Value, turn: Turn) -> Member
+    needs { std.sys.Clock, std.sys.Process }
+    fails { kit.Failed }
+{
+    let id = text(row, "dispatchId")
+    let outcome = text(row, "workerState")
+    let status = text(row, "dispatchStatus")
+    let shared = turn.reopened || !is_empty_list(resource, "priorOwnerDispatchIds")
+    let settled = (outcome == "succeeded" && status == "completed") || (outcome == "failed" && status == "failed")
+    let projection = at(row, "projection") ?? .Null
+    if text(row, "taskId").is_empty() || !settled || !is_absent(row, "coordinatedFrom") || !is_absent(row, "server") ||
+        !is_projected(projection, row, resource, false) {
+        fail kit.failed("$id is not proven settled and exited ($status, $outcome)")
+    }
+    if turn.next.is_some() {
+        if !is_null(row, "resource") || !is_null(row, "terminalState") || !is_null(row, "agentTerminalHandle") ||
+            !says(projection, "liveness.source", "resource_release") {
+            fail kit.failed("$id has an unconfirmed terminal transfer")
+        }
+    } else if !is_absent(row, "agentTerminalHandle") && !agree(row, "agentTerminalHandle", resource, "terminalHandle") {
+        fail kit.failed("$id has a conflicting terminal handle")
+    }
+
+    let current = orca.inspect(["worker-show", "--dispatch", id.clone()])?
+    let latest = at(current, "projection") ?? .Null
+    let observed = text(current, "observation.status")
+    // Release may already have removed a single owner's pane. Missing alone proves nothing, and every
+    // member of a transfer needs an exited observation.
+    let removed = !shared && one_of(observed, ["missing", "unattached"]) && says(latest, "liveness.source", "resource_release")
+    let handles_agree = true
+    for path in ["worker.agentTerminalHandle", "dispatch.assigneeHandle"] {
+        if !(!shared && is_absent(current, path)) && !agree(current, path, resource, "terminalHandle") { handles_agree = false }
+    }
+    let handed_on = if !shared {
+        is_absent(current, "handedOnTo")
+    } else if turn.next is .Some(next) {
+        says(current, "handedOnTo", next)
+    } else {
+        is_null(current, "handedOnTo")
+    }
+    if !says(current, "dispatch.id", id) || !agree(current, "dispatch.runId", row, "runId") || !agree(current, "dispatch.taskId", row, "taskId") ||
+        !handles_agree || !says(current, "dispatch.status", status) || !says(current, "worker.dispatchId", id) ||
+        !says(current, "worker.state", outcome) || !agree(current, "worker.worktreeId", resource, "worktreeId") ||
+        !is_absent(current, "coordinatedFrom") || !is_absent(current, "server") || !handed_on || !is_projected(latest, row, resource, shared) ||
+        (observed != "exited" && !removed) || !same(at(current, "terminalResource") ?? .Null, resource) {
+        fail kit.failed("$id worker-show cannot confirm the same exited worker and released resource")
+    }
+    let incarnation = (at(current, "dispatch.processIncarnation") ?? .Null).as_str()
+    let follows = first_of(current, ["dispatch.followUpOf"])
+    let expected: std.json.Value = if turn.previous is .Some(previous) { .Str { value: previous.dispatch.clone() } } else { .Null }
+    if shared && ((incarnation.clone() ?? "").is_empty() || follows != expected) { fail kit.failed("$id has a broken terminal handoff") }
+    let host = at(current, "dispatch.hostScope") ?? .Null
+    let pane = at(current, "dispatch.assigneePaneKey") ?? .Null
+    if turn.previous is .Some(previous) && (incarnation != previous.incarnation || !same(host, previous.host)) {
+        fail kit.failed("$id does not continue the preceding worker's terminal")
+    }
+    if turn.reopened {
+        let session = std.text.strip_prefix(incarnation.clone() ?? "", "structured:") ?? ""
+        let moved = turn.previous is .Some(previous) && pane != previous.pane
+        if !says(projection, "liveness.source", "resource_release") || !says(latest, "liveness.source", "resource_release") ||
+            session.is_empty() || std.text.split_whitespace(session) != [session.clone()] || !says(host, "kind", "local") || !says(host, "hostId", "local") || moved {
+            fail kit.failed("$id lacks a verified local structured worker identity or release")
+        }
+    }
+    Member {
+        dispatch: id, run: text(row, "runId"), task: text(row, "taskId"), outcome, incarnation,
+        follow_up_of: follows.as_str(), created: text(current, "dispatch.createdAt"), host, pane,
+        runtime: at(current, "worker.runtimeEpoch") ?? .Null,
+    }
+}
+
+/// Orca stores these UTC timestamps at second precision. Malformed dates are refused, and a strict
+/// gap between release and the next resource is required.
+fn timestamp(value: str) -> i64 fails { kit.Failed } {
+    let parsed: Option<std.time.Timestamp> = if value.len() == 19 && value.byte(10) == ' ' && value.byte(4) == '-' {
+        try std.time.parse_rfc3339("${value.replace(" ", "T")}Z")
+    } else {
+        .None
+    }
+    let .Some(time) = parsed else { fail kit.failed("cannot establish structured worker release chronology") }
+    time.ns
+}
+
+priv struct Opening { resource: std.json.Value, released_at: i64 }
+
+/// The dispatches behind one terminal handle. Only the last Dispatch for each resource carries it in
+/// worker-list. A handoff points forward within a resource. A reopen follows the prior released owner,
+/// whose handedOnTo must stay null.
+priv fn Orca.terminal_history(orca: Orca, group: [std.json.Value], mut remaining: Map<str, std.json.Value>) -> Vec<Served>
+    needs { std.sys.Clock, std.sys.Process }
+    fails { kit.Failed }
+{
+    let reopened = group.len() > 1
+    let ordered: Vec<Opening> = []
+    for resource in group {
+        let released_at: i64 = 0
+        if reopened {
+            if !is_structured_handle(text(resource, "terminalHandle")) || !says(resource, "archive.status", "captured") {
+                fail kit.failed("${text(resource, "ownerDispatchId")} shares an unverified terminal")
+            }
+            released_at = timestamp(text(resource, "releaseCompletedAt"))?
+        }
+        ordered.push(Opening { resource: resource.clone(), released_at })
+    }
+    std.sort.sort_by_key(mut ordered) { opening => opening.released_at }
+    let tasks: Set<str> = Set.new()
+    let previous: Option<Member> = .None
+    let history: Vec<Served> = []
+    for position in 0..ordered.len() {
+        let opening = ordered[position]
+        let ids = texts(opening.resource, "priorOwnerDispatchIds") ?? []
+        ids.push(text(opening.resource, "ownerDispatchId"))
+        let members: Vec<Member> = []
+        for index in 0..ids.len() {
+            let id = ids[index]
+            let row = remaining.lookup(id) ?? fail kit.failed("$id has ambiguous terminal history")
+            if !tasks.insert(text(row, "taskId")) { fail kit.failed("$id has ambiguous terminal history") }
+            let _ = remaining.remove(id)
+            let next: Option<str> = if index + 1 < ids.len() { .Some(ids[index + 1].clone()) } else { .None }
+            let member = orca.released_worker(row, opening.resource, Turn { previous: previous.clone(), next, reopened })?
+            if reopened {
+                let created = timestamp(member.created)?
+                let early = position > 0 && created <= ordered[position - 1].released_at
+                let unordered = if index > 0 && previous is .Some(before) { created < timestamp(before.created)? } else { false }
+                if created > opening.released_at || early || unordered { fail kit.failed("$id has overlapping or out-of-order terminal history") }
+            }
+            previous = .Some(member.clone())
+            members.push(member)
+        }
+        history.push(Served { resource: opening.resource.clone(), members })
+    }
+    history
+}
+
+priv fn is_structured_handle(handle: str) -> bool {
+    let name = std.text.strip_prefix(handle, "structworker_") ?? return false
+    !name.is_empty() && std.bytes.of_str(name).all { b => std.text.is_ascii_alnum(b) || b == '_' || b == '-' }
+}

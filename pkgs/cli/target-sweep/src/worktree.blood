@@ -1,0 +1,89 @@
+namespace sweep
+
+const HEAD_BYTES: u64 = 4096
+
+pub struct Worktree { path: str, admin: str }
+
+/// The worktrees each repository's own files link to, without running Git: a gitdir or config that
+/// a sandboxed agent plants could make Git run a program on the host.
+fn linked_worktrees(repositories: [str]) -> Vec<Worktree> needs { std.sys.Fs } {
+    let found: Vec<Worktree> = []
+    for repo in repositories {
+        if kind_of("$repo/.git") != .Some(.Dir) { continue }
+        let names = [entry.name.clone() for entry in std.sys.Fs.list("$repo/.git/worktrees") ?? [] if entry.kind == .Dir]
+        names.sort()
+        for name in names {
+            let admin = "$repo/.git/worktrees/$name"
+            let .Some(line) = first_line("$admin/gitdir") else { continue }
+            let .Ok(path) = (try std.text.strip_suffix(line, "/.git")) else { continue }
+            if !path.starts_with("/") || path == repo || kind_of(path) != .Some(.Dir) { continue }
+            found.push(Worktree { path, admin })
+        }
+    }
+    found
+}
+
+/// Why the worktree is active, or `.None` when it is idle.
+fn active_reason(orca: Orca, worktree: Worktree, proc: str, cutoff: i64) -> Option<str> needs { std.sys.Fs } {
+    if orca_reason(orca, worktree.path, cutoff) is .Some(reason) { return .Some(reason.clone()) }
+    if resolved(worktree.path) != .Some(worktree.path.clone()) { return .Some("path does not resolve to itself") }
+    if is_process_in(proc, worktree.path) { return .Some("live process") }
+    let dot_git = "${worktree.path}/.git"
+    if kind_of(dot_git) != .Some(.File) { return .Some(".git is not a plain file") }
+    let pointer: Option<str> = try std.text.strip_prefix(first_line(dot_git) ?? "", "gitdir: ")
+    let .Some(named) = pointer else { return .Some(".git names no gitdir") }
+    if named.is_empty() { return .Some(".git names no gitdir") }
+    let gitdir = resolved(std.path.join(worktree.path, named))
+    if gitdir.is_none() || gitdir != resolved(worktree.admin) { return .Some(".git does not lead back to the repository") }
+    // The index changes with every git operation in the worktree, including one that tracks files
+    // under target/, so an old index also means nothing there was added recently.
+    match try std.sys.Fs.lstat("${worktree.admin}/index") {
+        .Ok(index) => if index.modified.ns / 1_000_000_000 >= cutoff { return .Some("recent git activity") },
+        .Err(error) => if error.kind != .NotFound { return .Some("git index unreadable") },
+    }
+    .None
+}
+
+/// The working directories of every process this user can see, so a worktree with something running
+/// in it is never swept, whatever Orca says.
+fn working_directories(proc: str) -> Vec<str> needs { std.sys.Fs } {
+    let found: Vec<str> = []
+    for entry in std.sys.Fs.list(proc) ?? [] {
+        if !std.text.is_ascii_digit(entry.name.byte(0)) { continue }
+        if (try std.sys.Fs.read_link("$proc/${entry.name}/cwd")) is .Ok(cwd) { found.push(cwd.clone()) }
+    }
+    found
+}
+
+fn is_process_in(proc: str, path: str) -> bool needs { std.sys.Fs } {
+    for cwd in working_directories(proc) { if cwd == path || cwd.starts_with("$path/") { return true } }
+    false
+}
+
+/// The first line of a regular file, or `.None`. Agents can write these files, so a link, a FIFO or
+/// one huge line must not redirect or stall the sweep.
+priv fn first_line(path: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(bytes) = head(path, HEAD_BYTES) else { return .None }
+    let text: Option<str> = try bytes.to_str()
+    let .Some(whole) = text else { return .None }
+    .Some(whole.split("\n")[0].clone())
+}
+
+/// The first `count` bytes of a regular file reached without following a link at its end.
+fn head(path: str, count: u64) -> Option<std.bytes.Bytes> needs { std.sys.Fs } {
+    try {
+        let fd = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close_quiet(move fd)
+        if std.sys.Fs.stat_fd(fd)?.kind != .File { fail std.sys.io(.Invalid, path) }
+        let bytes = std.bytes.Bytes.new()
+        let _ = std.sys.Fs.read_at(fd, 0, count, mut bytes)?
+        bytes
+    }
+}
+
+fn kind_of(path: str) -> Option<std.sys.FileKind> needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.lstat(path)
+    stat.map { move s => s.kind }
+}
+
+fn resolved(path: str) -> Option<str> needs { std.sys.Fs } { try std.sys.Fs.resolve(path) }

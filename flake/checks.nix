@@ -177,7 +177,11 @@
             dev-bin = self'.packages.dev-bin.tests.install;
             drive-writes = self'.packages.drive-writes.tests.drives;
             target-sweep = self'.packages.target-sweep.tests.sweep;
+            target-sweep-unit = self'.packages.target-sweep.tests.unit;
             nix-health = self'.packages.nix-health.tests.sweep;
+            item-close = self'.packages.item-close.tests.landing;
+            item-close-unit = self'.packages.item-close.tests.unit;
+            nix-health-unit = self'.packages.nix-health.tests.unit;
             game-stream = self'.packages.game-stream.tests.unit;
             betterleaks-allowlist = self'.packages.betterleaks-push-gate.tests.allowlist;
             betterleaks-push-gate = self'.packages.betterleaks-push-gate.tests.unit;
@@ -208,12 +212,14 @@
             secrets-unlock = self'.packages.secret.tests.unlock;
             secrets-agents = self'.packages.secret.tests.agents;
             worktree-closeout = self'.packages.worktree-closeout.tests.closeout;
+            worktree-closeout-unit = self'.packages.worktree-closeout.tests.unit;
             mcp-lazy = self'.packages.mcp-lazy.tests.protocol;
             mcp-lazy-clippy = self'.packages.mcp-lazy.tests.clippy;
             mcp-lazy-unit = self'.packages.mcp-lazy.tests.unit;
             mcp-lazy-doc = self'.packages.mcp-lazy.tests.doc;
             laravel-boost-mcp = self'.packages.laravel-boost-mcp.tests.launcher;
             tmp-sweep = self'.packages.tmp-sweep.tests.sweep;
+            tmp-sweep-unit = self'.packages.tmp-sweep.tests.unit;
             main-checkout-report = self'.packages.main-checkout-report.tests.report;
             nixos-mcp = pkgs.callPackage ../pkgs/mcp/mcp-nixos/test.nix { };
             orca-patch-report = self'.packages.orca-patch-report.tests.report;
@@ -489,7 +495,9 @@
             agent-sandbox-claude-login = self'.packages.agent-sandbox.claudeLoginTests;
             agent-sandbox-preview-ports = self'.packages.agent-sandbox.previewPortsTests;
             git-repo-guard = self'.packages.git-repo-guard.tests.guard;
+            git-repo-guard-unit = self'.packages.git-repo-guard.tests.unit;
             safe-git = self'.packages.safe-git.tests.safe-git;
+            safe-git-unit = self'.packages.safe-git.tests.unit;
             nix-land = self'.packages.nix-land.tests.landing;
             host-check-mapping =
               let
@@ -532,6 +540,7 @@
               pkgs.writeText "host-check-mapping" "";
             repo-land = self'.packages.repo-land.tests.landing;
             bot-sandbox-refresh = self'.packages.bot-sandbox-refresh.tests.notify;
+            bot-sandbox-refresh-unit = self'.packages.bot-sandbox-refresh.tests.unit;
             orca-host-git = self'.packages.orca-ade.tests.hostGit;
             orca-host-git-unit = self'.packages.orca-host-git.tests.unit;
             sandbox-display = self'.packages.agent-sandbox.displayTests;

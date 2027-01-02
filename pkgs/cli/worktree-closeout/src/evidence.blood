@@ -1,0 +1,325 @@
+namespace closeout
+
+/// The most of one file, and of all notes together, that is read to classify files.
+const READ_LIMIT: u64 = 16_777_216
+
+/// What lies in the checkout, as NUL-free paths relative to its top.
+pub struct Files {
+    tracked: Vec<str>
+    untracked: Vec<str>
+    ignored: Vec<str>
+    /// Files and links below .tmp/.
+    temporary: Vec<str>
+}
+
+/// What closeout does with each file it must not lose sight of.
+@derive(std.Eq)
+pub struct Sorted {
+    copy_temporary: Vec<str>
+    copy_untracked: Vec<str>
+    discarded: Vec<str>
+    blocked: Vec<str>
+    /// How many files a later build makes again, by folder.
+    outputs: Vec<str>
+}
+
+/// What proves that a folder holds only files a later build or install makes again.
+priv enum Marker {
+    Cache,
+    Cmake,
+    Environment,
+    /// The packages, as `node_modules/NAME`, whose lockfile pins what is installed.
+    Packages { names: Vec<str> },
+}
+
+priv struct Sorter {
+    root: str
+    main: str
+    known: Set<str>
+    tracked: Set<str>
+    pins: Set<str>
+    markers: Map<str, Marker>
+    /// The contents of notes that could name a file, until `left` runs out.
+    notes: Vec<Vec<u8>>
+    left: i64
+    checked: Set<str>
+}
+
+/// Tells reproducible build files below `root` from evidence to keep.
+fn sort_files(root: str, main: str, files: Files) -> Sorted needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let sorter = Sorter {
+        root: root.clone(), main: main.clone(), known: Set.new(), tracked: Set.new(), pins: Set.new(), markers: Map.new(),
+        notes: [], left: READ_LIMIT.to_i64(), checked: Set.new(),
+    }
+    let candidates: Vec<str> = []
+    for group in [files.temporary.clone(), files.untracked.clone(), files.ignored.clone()] {
+        for file in group { if sorter.known.insert(file.clone()) { candidates.push(file.clone()) } }
+    }
+    for file in files.tracked {
+        let _ = sorter.tracked.insert(file.clone())
+        sorter.pin(folder(file))
+    }
+    for file in candidates { sorter.study(file)? }
+
+    let ignored: Set<str> = Set.new()
+    for file in files.ignored { let _ = ignored.insert(file.clone()) }
+    let sorted = Sorted { copy_temporary: [], copy_untracked: [], discarded: [], blocked: [], outputs: [] }
+    let folders: Vec<str> = []
+    let counts: Map<str, u64> = Map.new()
+    for file in candidates {
+        if sorter.output_folder(file)? is .Some(place) {
+            if !counts.contains_str(place) { folders.push(place.clone()) }
+            let _ = counts.insert(place.clone(), (counts.lookup(place) ?? 0) + 1)
+            sorted.discarded.push(file.clone())
+        } else if file.starts_with(".tmp/") {
+            sorted.copy_temporary.push(file[5..file.len()].clone())
+        } else if ignored.contains(file) {
+            sorted.blocked.push(file.clone())
+        } else {
+            sorted.copy_untracked.push(file.clone())
+        }
+    }
+    let overlaps = sorted.copy_temporary.any { file => file == "untracked" || file.starts_with("untracked/") }
+    if overlaps && !sorted.copy_untracked.is_empty() { fail kit.failed("overlapping .tmp and untracked archive paths") }
+    for place in folders { sorted.outputs.push("${counts.lookup(place) ?? 0} reproducible file(s) under $place") }
+    sorted
+}
+
+/// Keeps everything in `place` and the folders around it.
+priv fn Sorter.pin(mut sorter: Sorter, place: str) {
+    let at = place.clone()
+    while at != "." {
+        if !sorter.pins.insert(at.clone()) { return }
+        at = folder(at)
+    }
+}
+
+priv fn Sorter.study(mut sorter: Sorter, file: str) needs { std.sys.Fs } fails { kit.Failed } {
+    let name = base_name(file)
+    if file.ends_with("/") || name == ".tmp-sweep-keep" { fail kit.failed("nested checkout or pin: $file") }
+    let path = "${sorter.root}/$file"
+    let stat = std.sys.Fs.stat(path) catch { error => fail unread(path, error) }
+    if stat.kind == .Symlink {
+        let target = std.sys.Fs.read_link(path) catch { error => fail unread(path, error) }
+        if within(sorter.root, resolved(folder_of(path), target)) is .Some(place) && !file.contains("node_modules/") { sorter.pin(place) }
+        return
+    }
+    if stat.kind != .File { fail kit.failed("unsupported file: $file") }
+    if is_note(file) {
+        sorter.left -= stat.len.to_i64()
+        if sorter.left >= 0 { sorter.notes.push(read_start(path, stat.len)?) }
+    }
+    let place = folder(file)
+    if place == "." || place == ".tmp" { return }
+    match name {
+        "CACHEDIR.TAG" => if starts_with(path, "Signature: 8a477f597d28d172789f06886806bc55")? { sorter.mark(place, .Cache) },
+        "CMakeCache.txt" => if starts_with(path, "# This is the CMakeCache file.")? { sorter.mark(place, .Cmake) },
+        "pyvenv.cfg" => if sorter.is_environment(path, place)? { sorter.mark(place, .Environment) },
+        ".package-lock.json" => {
+            let names = sorter.installed_packages(file, place)?
+            if !names.is_empty() { sorter.mark(place, .Packages { names }) }
+        },
+        _ => (),
+    }
+}
+
+priv fn Sorter.mark(mut sorter: Sorter, place: str, marker: Marker) { let _ = sorter.markers.insert(place.clone(), marker.clone()) }
+
+priv fn Sorter.is_environment(sorter: Sorter, path: str, place: str) -> bool needs { std.sys.Fs } fails { kit.Failed } {
+    let homed = false
+    for line in read_start(path, 512)?.into_str_lossy().split("\n") {
+        let rest = std.text.strip_prefix(line, "home") ?? continue
+        if rest.trim_start().starts_with("=") { homed = true }
+    }
+    if !homed || !(std.sys.Fs.exists("${sorter.root}/$place/bin/python") ?? false) { return false }
+    for name in ["requirements.txt", "uv.lock", "poetry.lock"] { if sorter.is_plain(beside(folder(place), name)) { return true } }
+    false
+}
+
+/// The packages of one `node_modules` whose version and integrity match the project's lockfile.
+priv fn Sorter.installed_packages(sorter: Sorter, file: str, place: str) -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {
+    let names: Vec<str> = []
+    let parent = folder(place)
+    if base_name(place) != "node_modules" || sorter.manifest(beside(parent, "package.json"))? is .Null { return names }
+    let locked = at(sorter.manifest(beside(parent, "package-lock.json"))?, "packages") ?? .Null
+    let installed = at(sorter.manifest(file)?, "packages") ?? .Null
+    let .Object { keys, .. } = installed else { return names }
+    for i in 0..keys.len() {
+        let name = keys.get(i)
+        if !is_package_path(name) { continue }
+        let .Some(package) = installed.get_view(name) else { continue }
+        let .Some(wanted) = locked.get_view(name) else { continue }
+        let version = text(package, "version")
+        let integrity = text(package, "integrity")
+        if version.is_empty() || integrity.is_empty() || !says(wanted, "version", version) || !says(wanted, "integrity", integrity) { continue }
+        if says(sorter.manifest(beside(beside(parent, name), "package.json"))?, "version", version) { names.push(name.clone()) }
+    }
+    names
+}
+
+/// The JSON of a file git or the .tmp listing names, or null when there is none to trust.
+priv fn Sorter.manifest(sorter: Sorter, file: str) -> std.json.Value needs { std.sys.Fs } fails { kit.Failed } {
+    if !sorter.known.contains(file) && !sorter.tracked.contains(file) { return .Null }
+    let path = "${sorter.root}/$file"
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat(path)
+    let .Some(found) = stat else { return .Null }
+    if found.kind != .File || found.len > READ_LIMIT { return .Null }
+    std.json.Value.parse_bytes(read_start(path, found.len)?) ?? .Null
+}
+
+priv fn Sorter.is_plain(sorter: Sorter, file: str) -> bool needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat("${sorter.root}/$file")
+    stat is .Some(found) && found.kind == .File
+}
+
+/// The marked folder that makes `file` reproducible.
+priv fn Sorter.output_folder(mut sorter: Sorter, file: str) -> Option<str> needs { std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    if sorter.tracked.contains(file) || is_evidence(file) { return .None }
+    let place = folder(file)
+    if base_name(place) == "__pycache__" && file.ends_with(".pyc") {
+        return if !sorter.pins.contains(place) && !sorter.is_referenced(place)? && sorter.is_plain(file) { .Some(place) } else { .None }
+    }
+    while place != "." {
+        if sorter.markers.lookup(place) is .Some(marker) {
+            if sorter.pins.contains(place) || sorter.is_referenced(place)? { return .None }
+            return if sorter.is_output(marker, place, file)? { .Some(place) } else { .None }
+        }
+        place = folder(place)
+    }
+    .None
+}
+
+priv fn Sorter.is_output(sorter: Sorter, marker: Marker, place: str, file: str) -> bool needs { std.sys.Fs } fails { kit.Failed } {
+    let name = file[place.len() + 1..file.len()].clone()
+    if marker is .Packages { names } { return sorter.is_installed(names, place, file, name)? }
+    if !sorter.is_plain(file) { return false }
+    match marker {
+        .Environment => is_environment_file(name),
+        .Cmake => name.starts_with("CMakeFiles/") && has_ending(name, [".o", ".obj", ".o.d", ".pch"]),
+        .Cache => is_cache_file(name, base_name(place)),
+        .Packages { .. } => false,
+    }
+}
+
+priv fn Sorter.is_installed(sorter: Sorter, names: [str], place: str, file: str, name: str) -> bool needs { std.sys.Fs } fails { kit.Failed } {
+    if name == ".package-lock.json" { return true }
+    let path = "${sorter.root}/$file"
+    if name.starts_with(".bin/") {
+        let stat = std.sys.Fs.stat(path) catch { error => fail unread(path, error) }
+        if stat.kind == .Symlink {
+            let target = resolved(folder_of(path), std.sys.Fs.read_link(path) catch { error => fail unread(path, error) })
+            let project = resolved(sorter.root, folder(place))
+            for package in names { if target.starts_with("$project/$package/") { return true } }
+        }
+    }
+    let parts = name.split("/")
+    let depth: u64 = if name.starts_with("@") { 2 } else { 1 }
+    parts.len() > depth && one_of("node_modules/${std.text.join(parts[0..depth].to_vec(), "/")}", names)
+}
+
+/// Whether tracked source or a note names the folder below .tmp/ that holds `place`. A path used by
+/// tracked source must survive even under a tagged cache.
+priv fn Sorter.is_referenced(mut sorter: Sorter, place: str) -> bool needs { std.sys.Process } fails { kit.Failed } {
+    if !place.starts_with(".tmp/") { return false }
+    let entry = ".tmp/${place.split("/")[1]}"
+    if sorter.checked.insert(entry.clone()) {
+        let searched = kit.outcome(["safe-git", "--main", sorter.main.clone(), "-C", sorter.root.clone(), "grep", "-q", "--cached", "-IF", "-e", entry.clone(), "--"], 300)?
+        let named = false
+        for note in sorter.notes { if mentions(note, entry) || mentions(note, "../${base_name(entry)}/") { named = true } }
+        if !(searched.status is .Code(1)) || sorter.left < 0 || named { let _ = sorter.pins.insert(entry.clone()) }
+    }
+    sorter.pins.contains(entry)
+}
+
+priv fn mentions(note: [u8], words: str) -> bool { std.bytes.find(note, 0, note.len(), std.bytes.of_str(words)) < note.len() }
+
+/// Whether the path has a folder or file named like something a person keeps.
+fn is_evidence(file: str) -> bool {
+    for part in file.split("/") {
+        let lower = part.lower()
+        for word in ["gallery", "report", "reports", "original", "originals", "asset", "assets", "reference", "references", "evidence", "test-results"] {
+            let rest = std.text.strip_prefix(lower, word) ?? continue
+            if rest.is_empty() || rest.starts_with(".") || rest.starts_with("_") || rest.starts_with("-") { return true }
+        }
+    }
+    false
+}
+
+/// Whether the file can name other files: a page, a list or a manifest outside installed packages.
+fn is_note(file: str) -> bool {
+    let parts = file.split("/")
+    for part in parts[0..parts.len() - 1] { if one_of(part, ["node_modules", "site-packages", ".fingerprint"]) { return false } }
+    has_ending(file.lower(), [".md", ".htm", ".html", ".txt", ".json", ".jsonl", ".yml", ".yaml"])
+}
+
+fn is_environment_file(name: str) -> bool {
+    if name == "pyvenv.cfg" { return true }
+    let parts = name.split("/")
+    if parts[0] == "bin" { return parts.len() == 2 && !parts[1].is_empty() }
+    parts.len() >= 4 && parts[0] == "lib" && parts[2] == "site-packages" && is_dotted(std.text.strip_prefix(parts[1], "python") ?? "", 2)
+}
+
+fn is_cache_file(name: str, cache: str) -> bool {
+    if name == "CACHEDIR.TAG" || name == ".rustc_info.json" || has_ending(name, [".rlib", ".rmeta", ".o", ".o.d", ".a", ".obj", ".pch", ".pyc"]) { return true }
+    let parts = name.split("/")
+    if cache == ".ruff_cache" && parts.len() == 2 && is_dotted(parts[0], 3) && is_dotted(parts[1], 1) { return true }
+    if parts.len() < 3 || (parts[0] != "debug" && parts[0] != "release") { return false }
+    if parts[1] == "deps" && parts.len() == 3 {
+        let stem = std.text.strip_suffix(parts[2], ".d") ?? std.text.strip_suffix(parts[2], ".so") ?? parts[2].clone()
+        return stem.len() > 17 && stem.byte(stem.len() - 17) == '-' &&
+            std.bytes.of_str(stem[stem.len() - 16..stem.len()]).all { b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'f') }
+    }
+    parts[1] == "incremental" && parts.len() >= 4 && one_of(parts[parts.len() - 1], ["dep-graph.bin", "query-cache.bin", "work-products.bin"])
+}
+
+/// Whether `name` is `count` numbers joined by dots.
+priv fn is_dotted(name: str, count: u64) -> bool {
+    let numbers = name.split(".")
+    numbers.len() == count && numbers.all { number => !number.is_empty() && std.bytes.of_str(number).all { b => b >= '0' && b <= '9' } }
+}
+
+priv fn is_package_path(name: str) -> bool {
+    let parts = name.split("/")
+    let scoped = parts.len() == 3 && parts[1].starts_with("@") && parts[1].len() > 1
+    parts[0] == "node_modules" && (parts.len() == 2 || scoped) && !parts[parts.len() - 1].is_empty() && !one_of("..", parts)
+}
+
+priv fn has_ending(name: str, endings: [str]) -> bool { endings.any { ending => name.ends_with(ending) } }
+
+/// The folder of a relative path, `.` at the top.
+priv fn folder(file: str) -> str {
+    let slash: Option<u64> = .None
+    for i in 0..file.len() { if file.byte(i) == '/' { slash = .Some(i) } }
+    if slash is .Some(end) { file[0..end].clone() } else { "." }
+}
+
+priv fn folder_of(path: str) -> str { folder(path) }
+
+priv fn beside(place: str, name: str) -> str { if place == "." { name.clone() } else { "$place/$name" } }
+
+priv fn resolved(from: str, target: str) -> str { std.path.normalize(if target.starts_with("/") { target.clone() } else { "$from/$target" }) }
+
+/// `path` relative to `root`, when it is below it.
+priv fn within(root: str, path: str) -> Option<str> {
+    let rest = std.text.strip_prefix(path, "$root/") ?? return .None
+    .Some(rest.clone())
+}
+
+priv fn starts_with(path: str, words: str) -> bool needs { std.sys.Fs } fails { kit.Failed } {
+    std.bytes.starts_with(read_start(path, 512)?, std.bytes.of_str(words))
+}
+
+/// Up to `limit` bytes of a file that may have been swapped for a link or FIFO since it was listed.
+priv fn read_start(path: str, limit: u64) -> Vec<u8> needs { std.sys.Fs } fails { kit.Failed } {
+    try {
+        let file = std.sys.Fs.open(path, .ReadNonBlockNoFollow)?
+        defer std.sys.Fs.close(move file) ?? ()
+        let bytes = std.bytes.Bytes.new()
+        while bytes.len() < limit {
+            if std.sys.Fs.read_some_max(file, mut bytes, limit - bytes.len())? == 0 { break }
+        }
+        bytes.view_of().to_vec()
+    } catch { error => fail unread(path, error) }
+}
+
+priv fn unread(path: str, error: std.sys.IoError) -> kit.Failed { kit.failed("cannot read $path: ${error.kind.message()}") }

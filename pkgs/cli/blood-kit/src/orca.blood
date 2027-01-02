@@ -1,26 +1,35 @@
 namespace kit
 
 @derive(std.Json)
-priv struct OrcaError { message: str }
+pub struct OrcaError {
+    pub message: str
+    pub code: str = ""
+    pub data: std.json.Value = .Null
+}
 
 @derive(std.Json)
-priv struct OrcaAnswer {
-    ok: bool
-    result: std.json.Value = .Null
-    error: Option<OrcaError> = .None
+pub struct OrcaReply {
+    pub ok: bool
+    pub result: std.json.Value = .Null
+    pub error: Option<OrcaError> = .None
 }
 
 /// Runs an Orca command through `orca-json` and answers its `result`. Add `orca-json` to the
 /// tool's `runtimeInputs`: it finds the right Orca command and drops Orca's startup noise.
 pub fn orca(args: Vec<str>) -> std.json.Value needs { std.sys.Process } fails { Failed } {
     let what = "orca ${std.text.join(args, " ")}"
+    let reply = orca_reply(args, 60)?
+    if reply.error is .Some(error) { fail failed("$what: ${error.message}") }
+    if !reply.ok { fail failed("$what was refused without a reason") }
+    reply.result
+}
+
+/// Like `orca`, for a refusal that is an answer rather than a failure, with its own time limit.
+pub fn orca_reply(args: Vec<str>, seconds: u64) -> OrcaReply needs { std.sys.Process } fails { Failed } {
     let argv: Vec<str> = ["orca-json"]
     for arg in args { argv.push(arg.clone()) }
-    let output = outcome(argv, 60)?
-    let answer = try { std.json.decode<OrcaAnswer>(output.stdout)? } catch {
-        _ => fail failed("$what gave no JSON answer: it ${ending(output.status)}${last_line(output.stderr)}"),
+    let output = outcome(argv, seconds)?
+    try { std.json.decode<OrcaReply>(output.stdout)? } catch {
+        _ => fail failed("orca ${std.text.join(args, " ")} gave no JSON answer: it ${ending(output.status)}${last_line(output.stderr)}"),
     }
-    if answer.error is .Some(error) { fail failed("$what: ${error.message}") }
-    if !answer.ok { fail failed("$what was refused without a reason") }
-    answer.result
 }

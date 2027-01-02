@@ -1,0 +1,115 @@
+namespace closeout
+
+/// Whether a dispatch without a workspace failed before Orca created a checkout for it. Orca records
+/// a checkout left behind during creation in residualResources. worktree_creating (a restart cut)
+/// lacks that guarantee.
+fn Orca.never_had_checkout(orca: Orca, row: std.json.Value) -> bool needs { std.sys.Clock, std.sys.Process } fails { kit.Failed } {
+    let id = text(row, "dispatchId")
+    let status = text(row, "dispatchStatus")
+    let start = Start {
+        row: row.clone(),
+        // Older hosts cannot attest never_attached.
+        legacy: says(row, "projection.liveness.reason", "missing_status"),
+        released: says(row, "projection.stage.detail", "released"),
+    }
+    if text(row, "taskId").is_empty() || text(row, "runId").is_empty() || !says(row, "workerState", "failed") ||
+        !(status == "failed" || (status == "circuit_broken" && !start.released)) || !is_null(row, "resource") || !is_null(row, "terminalState") ||
+        !is_null(row, "agentTerminalHandle") || !is_absent(row, "coordinatedFrom") || !is_absent(row, "server") ||
+        !start.is_absent_in(at(row, "projection") ?? .Null) { return false }
+
+    let current = orca.inspect(["worker-show", "--dispatch", id.clone()])?
+    let error = text(current, "worker.lastError")
+    let recorded = agree(current, "worker.lastError", current, "dispatch.lastFailure")
+    let options = at(current, "worker.startOptions") ?? .Null
+    // A failed base refresh precedes checkout creation. Require the same specific error in both
+    // durable records as well as custody.
+    if start.legacy && !(recorded && is_failed_refresh(error)) { return false }
+    if start.released && !(recorded && is_missing_base(error, options)) { return false }
+    let local = is_absent(current, "dispatch.hostScope") || is_local_host(at(current, "dispatch.hostScope") ?? .Null)
+    says(current, "dispatch.id", id) && agree(current, "dispatch.runId", row, "runId") && agree(current, "dispatch.taskId", row, "taskId") &&
+        says(current, "dispatch.status", status) && is_null(current, "dispatch.assigneeHandle") && is_absent(current, "dispatch.assigneePaneKey") &&
+        is_absent(current, "dispatch.processIncarnation") && is_absent(current, "dispatch.followUpOf") && local &&
+        says(current, "worker.dispatchId", id) && says(current, "worker.state", "failed") && says(current, "worker.stage", start.stage()) &&
+        one_of(text(options, "worktree"), ["new-child", "new-top-level"]) && is_absent(options, "resolvedWorktreeId") &&
+        is_absent(options, "terminal") && is_null(current, "worker.worktreeId") && is_null(current, "worker.agentTerminalHandle") &&
+        is_empty_list(current, "worker.effects") && is_empty_list(current, "worker.residualResources") &&
+        is_null(current, "terminalResource") && is_absent(current, "terminal") && is_absent(current, "handedOnTo") &&
+        is_absent(current, "coordinatedFrom") && is_absent(current, "server") && says(current, "observation.status", "unattached") &&
+        flagged(current, "observation.exactWorker", false) && !flagged(current, "observation.addressable", true) &&
+        is_absent(current, "observation.agentWait") && start.is_absent_in(at(current, "projection") ?? .Null)
+}
+
+priv struct Start { row: std.json.Value, legacy: bool, released: bool }
+
+priv fn Start.stage(start: Start) -> str { if start.released { "released" } else { "worktree_create" } }
+
+/// Whether `projection` says that this failed start never had a resource.
+priv fn Start.is_absent_in(start: Start, projection: std.json.Value) -> bool {
+    let liveness = if start.released {
+        "{\"verdict\":\"exited\",\"source\":\"execution_host\"}"
+    } else if start.legacy {
+        "{\"verdict\":\"unverifiable\",\"reason\":\"missing_status\"}"
+    } else {
+        "{\"verdict\":\"unverifiable\",\"reason\":\"never_attached\"}"
+    }
+    let attention = if start.legacy && !start.released {
+        "{\"categories\":[\"failure\",\"unverifiable\"],\"requiresAction\":true}"
+    } else {
+        "{\"categories\":[\"failure\"],\"requiresAction\":false}"
+    }
+    let row = start.row
+    agree(projection, "dispatchId", row, "dispatchId") && agree(projection, "taskId", row, "taskId") && agree(projection, "runId", row, "runId") &&
+        is_null(projection, "workspace") && says(projection, "host.kind", "local") && says(projection, "host.id", "local") &&
+        says(projection, "outcome", "failed") && says(projection, "stage.detail", start.stage()) && says(projection, "stage.worker", "failed") &&
+        agree(projection, "stage.dispatch", row, "dispatchStatus") && says(projection, "stage.activity", "unknown") &&
+        is_absent(projection, "provider") && is_json(projection, "liveness", liveness) && is_json(projection, "attention", attention) &&
+        is_json(projection, "resource", "{\"state\":\"absent\",\"reason\":\"not_materialized\"}")
+}
+
+priv fn is_json(value: std.json.Value, path: str, json: str) -> bool {
+    let wanted: Option<std.json.Value> = try std.json.Value.parse(json)
+    at(value, path) is .Some(found) && wanted is .Some(expected) && same(found, expected)
+}
+
+priv fn is_local_host(host: std.json.Value) -> bool { host.len() == 2 && says(host, "kind", "local") && says(host, "hostId", "local") }
+
+/// `Could not refresh base ref "REMOTE/BRANCH" from "REMOTE". Check your network and try again.`
+fn is_failed_refresh(error: str) -> bool {
+    let rest = std.text.strip_prefix(error, "Could not refresh base ref \"") ?? return false
+    let middle = std.text.strip_suffix(rest, "\". Check your network and try again.") ?? return false
+    let names = middle.split("\" from \"")
+    names.len() == 2 && is_remote_ref(names[0]) && names[0].starts_with("${names[1]}/") && !names[1].contains("/")
+}
+
+/// A released worker can have had a checkout. Git resolves the base before it creates the branch or
+/// the checkout, so this one failure of the recorded start proves there never was one.
+fn is_missing_base(error: str, start: std.json.Value) -> bool {
+    let name = text(start, "name")
+    let base = text(start, "baseBranch")
+    let lines = error.split("\n")
+    if lines.len() != 3 || !lines[2].is_empty() || lines[1] != "fatal: invalid reference: $base" { return false }
+    let words = lines[0].split(" ")
+    if words.len() != 14 { return false }
+    let program = std.text.strip_suffix(std.text.strip_prefix(words[2], "/nix/store/") ?? "", "-orca-host-git/git") ?? ""
+    let hashed = program.len() == 32 && std.bytes.of_str(program).all { b => (b >= '0' && b <= '9') || (b >= 'a' && b <= 'z') }
+    let command = std.text.join([word.clone() for word in words[3..11]], " ")
+    hashed && words[0] == "Command" && words[1] == "failed:" &&
+        command == "-c core.fsmonitor= -c checkout.workers=4 worktree add --no-track -b" && is_ref_name(name, false) && words[11] == name &&
+        is_checkout_path(words[12], name) && is_remote_ref(base) && words[13] == base
+}
+
+/// Whether `path` is plain, absolute and ends in `name` below at least one folder.
+priv fn is_checkout_path(path: str, name: str) -> bool {
+    let parts = path.split("/")
+    parts.len() >= 3 && parts[0].is_empty() && parts[parts.len() - 1] == name && parts[1..parts.len()].all { part => is_ref_name(part, false) }
+}
+
+/// Whether `name` is `REMOTE/BRANCH`.
+priv fn is_remote_ref(name: str) -> bool {
+    let slash = name.find("/") ?? return false
+    is_ref_name(name[0..slash], false) && is_ref_name(name[slash + 1..name.len()], true)
+}
+
+priv fn is_ref_name(name: str, slashes: bool) -> bool {
+    !name.is_empty() && std.bytes.of_str(name).all { b => std.text.is_ascii_alnum(b) || b == '.' || b == '_' || b == '-' || (slashes && b == '/') }
+}

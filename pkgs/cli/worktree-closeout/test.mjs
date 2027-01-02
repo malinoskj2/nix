@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
 import { once } from 'node:events'
 import { chmodSync, closeSync, copyFileSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync,
-  rmSync, writeFileSync } from 'node:fs'
+  readlinkSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { createInterface } from 'node:readline'
@@ -10,170 +10,14 @@ import { test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { fileURLToPath } from 'node:url'
 
-const script = resolve(process.argv[2] ?? fileURLToPath(new URL('./worktree-closeout.sh', import.meta.url)))
-const procScan = resolve(process.argv[3] ?? fileURLToPath(new URL('./scan-proc.mjs', import.meta.url)))
-const safeGit = resolve(process.argv[4] ?? fileURLToPath(new URL('../safe-git/safe-git.sh', import.meta.url)))
-const plant = resolve(process.argv[5] ?? fileURLToPath(new URL('../safe-git/plant.sh', import.meta.url)))
-const workers = resolve(process.argv[6] ?? fileURLToPath(new URL('./check-workers.mjs', import.meta.url)))
-const archive = resolve(process.argv[7] ?? fileURLToPath(new URL('./archive.mjs', import.meta.url)))
-const itemClose = resolve(process.argv[8] ?? fileURLToPath(new URL('../item-close/item-close.sh', import.meta.url)))
-const retry = resolve(process.argv[9] ?? fileURLToPath(new URL('../item-close/retry.sh', import.meta.url)))
-const lazy = process.argv[10] ?? 'mcp-lazy'
+const program = resolve(process.argv[2])
+const safeGit = resolve(process.argv[3] ?? 'safe-git')
+const plant = resolve(process.argv[4] ?? fileURLToPath(new URL('../safe-git/plant.sh', import.meta.url)))
+const itemClose = resolve(process.argv[5] ?? 'item-close')
+const lazy = process.argv[6] ?? 'mcp-lazy'
 const bash = process.env.TEST_BASH ?? execFileSync('bash', ['-c', 'command -v bash'], { encoding: 'utf8' }).trim()
 const git = execFileSync(bash, ['-c', 'command -v git'], { encoding: 'utf8' }).trim()
 const compareBytes = execFileSync(bash, ['-c', 'command -v cmp'], { encoding: 'utf8' }).trim()
-const stat = execFileSync(bash, ['-c', 'command -v stat'], { encoding: 'utf8' }).trim()
-
-const mockProc = Buffer.from(`
-import fs from 'node:fs'
-import { syncBuiltinESMExports } from 'node:module'
-const { readFileSync, readdirSync, readlinkSync, statSync } = fs
-const uid = process.getuid()
-const mode = process.env.MODE
-const otherUid = uid === 0 ? 1000 : 0
-const uids = mode.startsWith('unreadable-setuid') ? [uid, otherUid, otherUid, otherUid] : [uid, uid, uid, uid]
-const race = mode.startsWith('unreadable-race-') && mode.slice('unreadable-race-'.length)
-const zword = mode.startsWith('unreadable-zword')
-const login = mode.startsWith('unreadable-login') && loginProcesses(mode.slice('unreadable-login-'.length))
-const pids = login ? Object.keys(login) : zword ? Array.from({ length: 9 }, (_, i) => String(990000001 + i)) : race ? ['999999997'] : ['999999997', '999999998']
-const directories = pids.map(pid => '/proc/' + pid)
-let attempts = 0
-function loginProcesses(variant) {
-  const user = (id, unit) => '0::/user.slice/user-' + id + '.slice/user@' + id + '.service/' + unit + '\\n'
-  const store = '/nix/store/00000000000000000000000000000000-'
-  const agent = [store + 'openssh/bin/ssh-agent', '-t', '24h', '-a', '/run/user/' + uid + '/ssh-agent']
-  const manager = { name: 'systemd', parent: '1', cgroup: user(uid, 'init.scope'), args: [store + 'systemd/lib/systemd/systemd', '--user'] }
-  const pam = { name: '(sd-pam)', parent: '999999991', cgroup: user(uid, 'init.scope'), args: ['(sd-pam)', '', ''] }
-  const ssh = { name: 'ssh-agent', parent: '999999991', cgroup: user(uid, 'app.slice/ssh-agent.service'), args: agent }
-  const checkout = process.argv[3]
-  const changes = {
-    'reexec': () => { manager.args.push('--deserialize=42') },
-    'reexec-older': () => { manager.args.push('--deserialize', '42') },
-    'manager-cgroup': () => { manager.cgroup = user(uid, 'app.slice/other.service') },
-    'manager-uid': () => { manager.cgroup = user(uid + 1, 'init.scope') },
-    'manager-parent': () => { manager.parent = '4242' },
-    'manager-system': () => { manager.args[1] = '--system' },
-    'manager-args': () => { manager.args.push(checkout) },
-    'manager-program': () => { manager.args[0] = checkout + '/systemd' },
-    'manager-name': () => { manager.name = 'bash' },
-    'manager-zword': () => { manager.name = 'zword-mcp' },
-    'pam-cgroup': () => { pam.cgroup = user(uid, 'app.slice/ssh-agent.service') },
-    'pam-uid': () => { pam.cgroup = user(uid + 1, 'init.scope') },
-    'pam-parent': () => { pam.parent = '1' },
-    'pam-args': () => { pam.args = ['(sd-pam)', 'x'] },
-    'pam-name': () => { pam.name = 'sd-pam' },
-    'agent-cgroup': () => { ssh.cgroup = user(uid, 'app.slice/other.service') },
-    'agent-init-scope': () => { ssh.cgroup = user(uid, 'init.scope') },
-    'agent-below': () => { ssh.cgroup = user(uid, 'app.slice/ssh-agent.service/child') },
-    'agent-session': () => { ssh.cgroup = '0::/user.slice/user-' + uid + '.slice/session-2.scope\\n' },
-    'agent-uid': () => { ssh.cgroup = user(uid + 1, 'app.slice/ssh-agent.service') },
-    'agent-effective-uid': () => { ssh.uids = [uid, uid, uid, otherUid] },
-    'agent-name': () => { ssh.name = 'node' },
-    'agent-zword': () => { ssh.name = 'zword-mcp' },
-    'agent-parent': () => { ssh.parent = '1' },
-    'agent-other-parent': () => { ssh.parent = '999999992' },
-    'agent-program': () => { ssh.args[0] = checkout + '/ssh-agent' },
-    'agent-other-program': () => { ssh.args[0] = '/usr/bin/node' },
-    'agent-inside': () => { ssh.args[4] = checkout + '/agent.sock' },
-    'agent-attached': () => { ssh.args.splice(3, 2, '-a' + checkout + '/agent.sock') },
-    'agent-relative': () => { ssh.args[4] = 'agent.sock' },
-    'agent-climbs': () => { ssh.args[4] = '/run/../' + checkout },
-    'agent-providers': () => { ssh.args.push('-P', checkout + '/provider.so') },
-    'agent-command': () => { ssh.args.push(checkout + '/run.sh') },
-    'agent-foreground': () => { ssh.args.push('-D') },
-    'agent-reference': () => {},
-  }
-  if (variant) changes[variant]()
-  return { 999999991: manager, 999999992: pam, 999999993: ssh }
-}
-function missing(path) {
-  throw Object.assign(new Error('ENOENT: no such file or directory, readlink ' + path), { code: 'ENOENT' })
-}
-fs.statSync = (path, ...args) => {
-  if (!directories.includes(path)) return statSync(path, ...args)
-  if (race === 'exit' && attempts > 1) missing(path)
-  return { ino: race === 'reuse' && attempts ? 2n : 1n }
-}
-fs.readdirSync = (path, ...args) => {
-  if (path === '/proc' && mode === 'unreadable-session') {
-    const { pids } = JSON.parse(process.env.ACCOUNTING)
-    return readdirSync(path, ...args).filter(pid => pids.includes(pid))
-  }
-  if (path === '/proc') return mode === 'unreadable-none' || mode === 'ignored-dist' ? [] : pids
-  if (directories.some(directory => path === directory + '/fd')) {
-    if (mode === 'unreadable-passt-fd-eacces') {
-      throw Object.assign(new Error('permission denied for ' + path), { code: 'EACCES' })
-    }
-    if (login) return mode.endsWith('-reference') && path.startsWith('/proc/999999993/') ? ['9'] : []
-    return mode.endsWith('-reference') ? ['9'] : []
-  }
-  return readdirSync(path, ...args)
-}
-fs.readFileSync = (path, ...args) => {
-  if (path === '/proc/stat') return 'btime 1700000000\\n'
-  for (const directory of directories) {
-    const member = login && login[directory.slice(6)]
-    if (member && path === directory + '/status') {
-      return 'Name:\\t' + member.name + '\\nState:\\tS (sleeping)\\nPPid:\\t' + member.parent + '\\nUid:\\t' +
-        (member.uids ?? uids).join('\\t') + '\\nNSpid:\\t' + directory.slice(6) + '\\nThreads:\\t1\\n'
-    }
-    if (member && path === directory + '/cgroup') return member.cgroup
-    if (member && path === directory + '/cmdline') return member.args.join('\\0') + '\\0'
-    if (path === directory + '/status') {
-      if ((race === 'unknown' && attempts) || (race === 'exit' && attempts > 1)) missing(path)
-      const namespacePids = mode === 'unreadable-sandbox' || (zword && directory.endsWith('9')) ? directory.slice(6) + '\\t1' : directory.slice(6)
-      const isPasst = mode.startsWith('unreadable-passt')
-      const name = zword ? 'zword-mcp' : isPasst ? 'passt.avx2' : 'private process'
-      const seccomp = isPasst && mode !== 'unreadable-passt-no-seccomp' ? 'NoNewPrivs:\\t1\\nSeccomp:\\t2\\n' : ''
-      const state = attempts > 1 && (race === 'zombie' || race === 'threads') ? 'Z (zombie)' : 'S (sleeping)'
-      return 'Name:\\t' + name + '\\nState:\\t' + state + '\\nUid:\\t' +
-        uids.join('\\t') + '\\nNSpid:\\t' + namespacePids + '\\nThreads:\\t' + (race === 'threads' ? 2 : 1) + '\\n' + seccomp
-    }
-    if (path === directory + '/stat') {
-      const start = mode === 'unreadable-zword' || mode.startsWith('unreadable-new') || mode === 'unreadable-sandbox' || mode.startsWith('unreadable-passt') || login ? 120 : 10
-      return directory.slice(6) + ' (private ) process) S ' + Array(18).fill('0').join(' ') + ' ' +
-        start * Number(process.env.CLOCK_TICKS) + ' 0\\n'
-    }
-    if (path === directory + '/mountinfo') {
-      if (zword) return '25 1 0:20 / / rw - ext4 /dev/sda1 rw\\n26 1 0:20 /work /home/jesse/orca/workspaces rw - ext4 /dev/sda1 rw\\n'
-      if (mode === 'unreadable-passt-host-mount') {
-        return '25 1 0:20 / / rw,relatime - ext4 /dev/sda1 rw\\n'
-      }
-      if (mode.startsWith('unreadable-passt')) {
-        return '2584 2387 0:171 / / ro,nosuid,nodev,noexec,relatime - tmpfs  ro,size=0k,nr_inodes=2,uid=' + uid + ',gid=100\\n'
-      }
-      return ''
-    }
-    if (path === directory + '/cmdline') {
-      if (mode === 'unreadable-passt-pcap-relative') return ['pasta', '--config-net', '--pcap', 'out.pcap', '--', 'sleep', '2'].join('\\0') + '\\0'
-      if (mode === 'unreadable-passt-pcap-inside') return ['pasta', '--config-net', '--pcap', process.argv[3] + '/out.pcap', '--', 'sleep', '2'].join('\\0') + '\\0'
-      if (mode === 'unreadable-passt-pcap-outside') return ['pasta', '--config-net', '--pcap', '/tmp/out.pcap', '--', 'sleep', '2'].join('\\0') + '\\0'
-      if (mode.startsWith('unreadable-passt')) return ['pasta', '--config-net', '--', 'sleep', '2'].join('\\0') + '\\0'
-      return ''
-    }
-    if (path === directory + '/maps') return ''
-  }
-  return readFileSync(path, ...args)
-}
-fs.readlinkSync = (path, ...args) => {
-  if (directories.some(directory => path === directory + '/cwd')) {
-    if (race) {
-      if (race === 'quarantine') return process.argv[2] === process.argv[3] ? '/' : process.argv[2]
-      if (race === 'exit' && !fs.existsSync(process.env.FIXTURE + '/compared')) return '/'
-      attempts++
-      if (attempts > 1 && race === 'reference') return process.argv[2]
-      if (attempts > 1 && (race === 'clear' || race === 'reuse')) return '/'
-      missing(path)
-    }
-    if (mode === 'unreadable-passt-fd-eacces') return '/'
-    if (mode === 'unreadable-own-io') throw Object.assign(new Error('I/O error for ' + path), { code: 'EIO' })
-    throw Object.assign(new Error('permission denied for ' + path), { code: 'EACCES' })
-  }
-  if (directories.some(directory => path === directory + '/fd/9')) return process.argv[2] + '/notes.txt'
-  return readlinkSync(path, ...args)
-}
-syncBuiltinESMExports()
-`).toString('base64')
 
 function page(rows, scope = { source: 'all' }, total = rows.length, nextCursor = null) {
   return { ok: true, result: { scope, workers: rows, page: { total, nextCursor, hasMore: nextCursor !== null } } }
@@ -233,13 +77,12 @@ function fixture(t, mode, options = [], accounting = { initial: { 'worker-list':
   const landing = mode.startsWith('landing-')
   let request
   if (landing) {
-    executable('worktree-closeout', `exec ${bash} -euo pipefail ${script} "$@"`)
+    executable('worktree-closeout', `exec ${program} "$@"`)
     executable('agent-job', `
 [[ "$1" == start && "$3" == -- && -f "$FIXTURE/done" ]]
 shift 3
 printf '%s\\0' "$@" > "$FIXTURE/job"
 `)
-    executable('sleep', 'true')
     const commit = (repo, message) => gitRun('-C', repo, '-c', 'user.name=Fixture', '-c',
       'user.email=fixture@example.invalid', 'commit', '-qm', message)
     const rev = repo => gitRun('-C', repo, 'rev-parse', 'HEAD').toString().trim()
@@ -293,10 +136,10 @@ printf '%s\\0' "$@" > "$FIXTURE/job"
       }
     }
     if (options.includes('--dry-run')) writeFileSync(join(dir, 'done'), '')
-    request = ['-euo', 'pipefail', itemClose, ...options, '42', '--landed', 'ctx_follow',
+    request = ['-c', 'exec "$@"', '_', itemClose, ...options, '42', '--landed', 'ctx_follow',
       rebase ? 'repo-land' : 'nix-land', expected, landed]
   }
-  executable('real-safe-git', `SAFE_GIT_REAL=${git} exec ${bash} -euo pipefail ${safeGit} "$@"\n`)
+  executable('real-safe-git', `SAFE_GIT_REAL=${git} exec ${safeGit} "$@"\n`)
   if (mode === 'hostile') {
     execFileSync(bash, ['-c', 'source "$1"; plant_hostile "$2" "$3" "$4"', '_', plant, main, work, join(dir, 'marker')])
   }
@@ -343,23 +186,10 @@ if [[ ( "$MODE" == race || "$MODE" == repair-error ) && " $* " == *" ls-files -z
   fi
 fi
 if [[ "$MODE" == interrupt-git && " $* " == *" worktree move "* ]]; then
-  SAFE_GIT_REAL="$FIXTURE/bin/sleepy-git" exec ${bash} -euo pipefail ${safeGit} "$@"
+  SAFE_GIT_REAL="$FIXTURE/bin/sleepy-git" exec ${safeGit} "$@"
 fi
 exec "$FIXTURE/bin/real-safe-git" "$@"
 `)
-  if (mode.startsWith('unreadable-')) {
-    executable('stat', `
-if [[ "$*" == "-c %W -- $FIXTURE/work/.git" ]]; then
-  if [[ "$MODE" == unreadable-preboot || "$MODE" == unreadable-setuid* ]]; then
-    printf '1699999999\\n'
-  else
-    printf '1700000100\\n'
-  fi
-else
-  exec "$REAL_STAT" "$@"
-fi
-`)
-  }
   if (mode.startsWith('interrupt-')) {
     const rsync = execFileSync(bash, ['-c', 'command -v rsync'], { encoding: 'utf8' }).trim()
     executable('rsync', `
@@ -416,7 +246,7 @@ case "$1 $2" in
     fi ;;
   'worktree show')
     if [[ $MODE == landing-* && ! -d "$FIXTURE/work" ]]; then
-      jq -n --arg selector "$4" '{ok:false,error:{code:"selector_not_found", data:{selector:$selector}}}'
+      jq -n --arg selector "$4" '{ok:false,error:{code:"selector_not_found", message:"no such worktree", data:{selector:$selector}}}'
       exit 1
     fi
     identity=identity:fixture
@@ -432,7 +262,7 @@ case "$1 $2" in
   'repo show')
     [[ "$*" == *' --repo id:repo '* ]]
     mkdir -p "$FIXTURE/other"
-    jq -n --arg path "$FIXTURE/$([[ "$MODE" == other-repo ]] && echo other || echo main)" '{result:{repo:{id:"repo",path:$path}}}' ;;
+    jq -n --arg path "$FIXTURE/$([[ "$MODE" == other-repo ]] && echo other || echo main)" '{ok:true,result:{repo:{id:"repo",path:$path}}}' ;;
   'agent list')
     jq -n --arg mode "$MODE" '
       if $mode == "hidden-idle" then
@@ -500,26 +330,22 @@ esac
 `)
   const fd = mode === 'retained-fd' ? openSync(join(work, 'notes.txt'), 'r+') : undefined
   if (fd !== undefined) t.after(() => closeSync(fd))
-  const mockEnv = mode.startsWith('unreadable-') || mode === 'ignored-dist' ? {
-    NODE_OPTIONS: `--import=data:text/javascript;base64,${mockProc}`,
-    CLOCK_TICKS: execFileSync('getconf', ['CLK_TCK'], { encoding: 'utf8' }).trim(),
-  } : {}
   const writer = join(dir, 'writer')
   // Ctrl-C reaches the terminal's foreground process group once the copy or move blocks. The
   // terminal stays open until closeout exits, so only the interrupt can stop it.
-  const interactive = `trap : INT; ${bash} -euo pipefail '${script}' ${options.join(' ')} '${work}'; echo $? > '${dir}/status'`
+  const interactive = `trap : INT; '${program}' ${options.join(' ')} '${work}'; echo $? > '${dir}/status'`
   const args = mode.startsWith('interrupt-') ? ['-c', `{
   for ((i = 0; i < 300; i++)); do [[ ! -s "$FIXTURE/blocked" ]] || break; sleep .05; done
   printf '\\003'
   for ((i = 0; i < 300; i++)); do [[ ! -s "$FIXTURE/status" ]] || break; sleep .05; done
-} | script -qec "$1" /dev/null`, '_', interactive] : ['-euo', 'pipefail', script, ...options, work]
+} | script -qec "$1" /dev/null`, '_', interactive] : ['-c', 'exec "$@"', '_', program, ...options, work]
   const run = (accounting, command = request ?? args) => spawnSync(bash, command, {
     cwd: dir, encoding: 'utf8', timeout: 20_000,
     stdio: fd === undefined ? 'pipe' : ['pipe', 'pipe', 'pipe', fd],
-    env: { ...process.env, ...mockEnv, PATH: `${bin}:${process.env.PATH}`, FIXTURE: dir,
-      XDG_STATE_HOME: dir, ITEM_CLOSE_RETRY: retry, REAL_STAT: stat, MODE: mode, WORKTREE_CLOSEOUT_WORKERS: workers, WORKTREE_CLOSEOUT_ARCHIVE: archive,
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, FIXTURE: dir,
+      XDG_STATE_HOME: dir, ITEM_CLOSE_RETRY_DELAYS: '0 0 0', MODE: mode,
       ORCA_AGENT_SESSION_ID: 'coordinator', ORCA_TERMINAL_HANDLE: '', ACCOUNTING: JSON.stringify(accounting),
-      REAL_CMP: compareBytes, WORKTREE_CLOSEOUT_PROC_SCAN: procScan },
+      REAL_CMP: compareBytes },
   })
   const result = run(accounting)
   const writerPid = existsSync(writer) ? Number(readFileSync(writer, 'utf8')) : undefined
@@ -621,8 +447,8 @@ test('a Zword client releases an unrelated checkout between calls and reopens th
   proxy.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
   await request(1, 'tools/list')
   assert.deepEqual(children(proxy.pid), [])
-  const accounting = { initial: workerAccounting(), pids: [String(proxy.pid)] }
-  const dry = fixture(t, 'unreadable-session', ['--dry-run'], accounting)
+  const accounting = { initial: workerAccounting() }
+  const dry = fixture(t, 'idle', ['--dry-run'], accounting)
   assert.equal(dry.result.status, 0, dry.result.stdout + dry.result.stderr)
 
   const imported = await request(2, 'tools/call', { name: 'import_artifact', arguments: { path: 'sample' } })
@@ -632,7 +458,6 @@ test('a Zword client releases an unrelated checkout between calls and reopens th
   assert(server)
   const pids = [server, ...children(server)]
   assert(pids.length > 1, log)
-  accounting.pids.push(...pids)
   const blocked = dry.run(accounting)
   assert.equal(blocked.status, 1, blocked.stdout + blocked.stderr)
   assert.match(blocked.stderr, /cannot inspect PID \d+ \(zword-mcp\)/u)
@@ -654,176 +479,6 @@ test('a Zword client releases an unrelated checkout between calls and reopens th
   proxy.stdin.end()
   assert.deepEqual(await closed, [0, null], log)
   assert.equal(log.match(/idle for 2 s with nothing running/g)?.length, 2, log)
-})
-
-test('eight unreadable host zword children and a ninth in a workspace-mounted container block closeout', t => {
-  for (const [mode, options] of [
-    ['unreadable-zword', []],
-    ['unreadable-zword-older', []],
-    ['unreadable-zword', ['--allow-uninspectable']],
-  ]) {
-    const { result, work, moved, backup } = fixture(t, mode, ['--dry-run', ...options])
-    assert.equal(result.status, 1)
-    assert.equal(result.stderr.match(/cannot inspect PID \d+ \(zword-mcp\)/gu)?.length, 9, result.stderr)
-    assert.match(result.stderr, /nested PID namespace/u)
-    assert(existsSync(work) && !moved && !existsSync(backup))
-  }
-})
-
-test('unreadable setuid helpers are counted once even if the checkout predates boot', (t) => {
-  const { result, work, backup } = fixture(t, 'unreadable-setuid')
-  assert.equal(result.status, 0, result.stderr)
-  assert.deepEqual(result.stdout.match(/^.*skipped unreadable entries.*$/gmu), [
-    'worktree-closeout: skipped unreadable entries for 2 processes with other UIDs',
-  ])
-  assert.doesNotMatch(result.stdout, /99999999[78]/u)
-  assert(!existsSync(work))
-  assert.equal(readFileSync(backup, 'utf8'), 'original\n')
-})
-
-test('nondumpable same-UID processes older than the checkout are reported and allowed', (t) => {
-  const { result, work, backup } = fixture(t, 'unreadable-old')
-  assert.equal(result.status, 0, result.stderr)
-  assert.match(result.stdout, /999999997 \("private process", older than the worktree\) 999999998 \("private process", older than the worktree\)/u)
-  assert(!existsSync(work))
-  assert.equal(readFileSync(backup, 'utf8'), 'original\n')
-})
-
-test('newer same-UID processes and non-permission errors block closeout', (t) => {
-  for (const mode of ['unreadable-new', 'unreadable-preboot', 'unreadable-sandbox', 'unreadable-own-io']) {
-    const { result, work, removal } = fixture(t, mode)
-    assert.equal(result.status, 1)
-    assert.match(result.stderr, /cannot inspect PID 999999997/u)
-    assert.doesNotMatch(result.stdout, /99999999[78]/u)
-    assert(!existsSync(removal))
-    assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
-    execFileSync(git, ['-C', work, 'status', '--porcelain'])
-  }
-})
-
-test('process churn tolerates a delayed exit or a successful cwd retry', (t) => {
-  for (const race of ['exit', 'zombie', 'clear']) {
-    const { result, work, backup } = fixture(t, 'unreadable-race-' + race, [], { initial: chatAccounting() })
-    assert.equal(result.status, 0, result.stderr)
-    assert(!existsSync(work))
-    assert.equal(readFileSync(backup, 'utf8'), 'original\n')
-    assert.doesNotMatch(result.stdout, /skipped unreadable/u)
-  }
-})
-
-test('process churn blocks live, unknown and reused PIDs before moving the checkout', (t) => {
-  for (const race of ['live', 'threads', 'unknown', 'reuse', 'reference']) {
-    const { result, moved, work } = fixture(t, 'unreadable-race-' + race)
-    assert.equal(result.status, 1, race)
-    assert.match(result.stderr, race === 'reference' ? /holds cwd/u : /cannot inspect PID 999999997/u, race)
-    if (race === 'reuse') assert.match(result.stderr, /PID changed during inspection/u)
-    assert.equal(moved, false, race)
-    assert(existsSync(work))
-  }
-})
-
-test('process scans block a preview and catch references acquired on the move before comparison', (t) => {
-  const dry = fixture(t, 'unreadable-race-live', ['--dry-run'])
-  assert.equal(dry.result.status, 1)
-  assert.match(dry.result.stderr, /cannot inspect PID 999999997/u)
-  assert(!existsSync(dry.backup))
-
-  const { result, moved, compared, work, removal } = fixture(t, 'unreadable-race-quarantine')
-  assert.equal(result.status, 1)
-  assert.match(result.stderr, /holds cwd/u)
-  assert(moved && !compared && !existsSync(removal))
-  assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
-})
-
-test('a readable descriptor blocks removal even when the cwd is exempt', (t) => {
-  for (const mode of ['unreadable-setuid-reference', 'unreadable-old-reference']) {
-    const { result, work, removal } = fixture(t, mode)
-    assert.equal(result.status, 1)
-    assert.match(result.stderr, /PID 999999997 \(private process\) holds fd 9 /u)
-    assert(!existsSync(removal))
-    assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
-  }
-})
-
-test('--allow-uninspectable reports skipped processes and still refuses readable references', (t) => {
-  const allowed = fixture(t, 'unreadable-new', ['--allow-uninspectable'])
-  assert.equal(allowed.result.status, 0, allowed.result.stderr)
-  assert.match(allowed.result.stdout, /skipped unreadable processes: .*999999997 \("private process", --allow-uninspectable\) 999999998 \("private process", --allow-uninspectable\)/u)
-  assert(!existsSync(allowed.work))
-  assert.equal(readFileSync(allowed.backup, 'utf8'), 'original\n')
-
-  const blocked = fixture(t, 'unreadable-new-reference', ['--allow-uninspectable'])
-  assert.equal(blocked.result.status, 1)
-  assert.match(blocked.result.stderr, /PID 999999997 \(private process\) holds fd 9 /u)
-  assert(!existsSync(blocked.removal))
-  assert.equal(readFileSync(join(blocked.work, 'notes.txt'), 'utf8'), 'original\n')
-})
-
-test('isolated passt/pasta helpers are skipped without --allow-uninspectable unless they may hold checkout files', (t) => {
-  for (const mode of ['unreadable-passt', 'unreadable-passt-fd-eacces', 'unreadable-passt-pcap-outside']) {
-    const { result, work, backup } = fixture(t, mode)
-    assert.equal(result.status, 0, `${mode}: ${result.stderr}`)
-    assert.match(result.stdout, /999999997 \("passt\.avx2", isolated passt helper\)/u, mode)
-    assert(!existsSync(work), mode)
-    assert.equal(readFileSync(backup, 'utf8'), 'original\n', mode)
-  }
-
-  for (const mode of [
-    'unreadable-passt-pcap-relative',
-    'unreadable-passt-pcap-inside',
-    'unreadable-passt-host-mount',
-    'unreadable-passt-no-seccomp',
-  ]) {
-    const { result, work, removal } = fixture(t, mode)
-    assert.equal(result.status, 1, `${mode}: expected refusal`)
-    assert.match(result.stderr, /cannot inspect PID 999999997/u, mode)
-    assert(!existsSync(removal), mode)
-    assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n', mode)
-  }
-
-  const ref = fixture(t, 'unreadable-passt-reference')
-  assert.equal(ref.result.status, 1)
-  assert.match(ref.result.stderr, /PID 999999997 \(passt\.avx2\) holds fd 9 /u)
-  assert(!existsSync(ref.removal))
-})
-
-test('the three processes a login starts are skipped and listed though they are newer than the checkout', (t) => {
-  for (const mode of ['unreadable-login', 'unreadable-login-reexec', 'unreadable-login-reexec-older']) {
-    const { result, work, backup } = fixture(t, mode)
-    assert.equal(result.status, 0, `${mode}: ${result.stderr}`)
-    for (const line of [
-      '999999991 ("systemd", systemd user manager)',
-      '999999992 ("(sd-pam)", login helper of the systemd user manager)',
-      '999999993 ("ssh-agent", ssh-agent of the login session)',
-    ]) assert(result.stdout.includes(line), `${mode}: ${result.stdout}`)
-    assert(!existsSync(work), mode)
-    assert.equal(readFileSync(backup, 'utf8'), 'original\n', mode)
-  }
-})
-
-test('an unreadable process that only resembles a login process blocks closeout', (t) => {
-  const all = [999999991, 999999992, 999999993]
-  for (const [pids, variants] of [
-    [all, ['manager-cgroup', 'manager-uid', 'manager-parent', 'manager-system', 'manager-args', 'manager-program',
-      'manager-name', 'manager-zword']],
-    [[999999992], ['pam-cgroup', 'pam-uid', 'pam-parent', 'pam-args', 'pam-name']],
-    [[999999993], ['agent-cgroup', 'agent-init-scope', 'agent-below', 'agent-session', 'agent-uid', 'agent-effective-uid',
-      'agent-name', 'agent-zword', 'agent-parent', 'agent-other-parent', 'agent-program', 'agent-other-program',
-      'agent-inside', 'agent-attached', 'agent-relative', 'agent-climbs', 'agent-providers', 'agent-command',
-      'agent-foreground']],
-  ]) {
-    for (const variant of variants) {
-      const { result, work, backup } = fixture(t, 'unreadable-login-' + variant, ['--dry-run'])
-      assert.equal(result.status, 1, variant)
-      const blocked = [...result.stderr.matchAll(/cannot inspect PID (\d+) /gu)].map(match => Number(match[1]))
-      assert.deepEqual(blocked, pids, `${variant}: ${result.stderr}`)
-      assert(existsSync(work) && !existsSync(backup), variant)
-    }
-  }
-
-  const held = fixture(t, 'unreadable-login-agent-reference', ['--dry-run'])
-  assert.equal(held.result.status, 1)
-  assert.match(held.result.stderr, /PID 999999993 \(ssh-agent\) holds fd 9 /u)
 })
 
 test('attached agents and terminals prevent closeout even with the legacy bypass', (t) => {
@@ -981,35 +636,9 @@ test('a process entering the quarantined checkout during comparison blocks the f
   assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n')
 })
 
-test('the process scan detects a mapping even without a matching cwd or descriptor', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'worktree-closeout-mapping-'))
-  const work = join(dir, 'quarantine space')
-  mkdirSync(work)
-  const mapped = join(work, 'mapped bash')
-  copyFileSync(bash, mapped)
-  chmodSync(mapped, 0o755)
-  const child = spawn(mapped, ['-c', 'printf "ready\\n"; read -r reply'], { cwd: dir, stdio: ['pipe', 'pipe', 'pipe'] })
-  t.after(async () => {
-    if (child.exitCode === null && child.signalCode === null) {
-      child.kill()
-      await once(child, 'close')
-    }
-    rmSync(dir, { recursive: true, force: true })
-  })
-  const [ready] = await once(child.stdout, 'data')
-  assert.equal(ready.toString(), 'ready\n')
-  const result = spawnSync(process.execPath, [procScan, work, join(dir, 'original')], { encoding: 'utf8' })
-  assert.equal(result.status, 1)
-  assert.match(result.stderr, new RegExp(`PID ${child.pid} \\(mapped bash\\) holds mapping `))
-})
-
-test('a sandbox helper holding only its cwd in the checkout is skipped, and still blocks with a descriptor', async (t) => {
-  const dir = mkdtempSync(join(tmpdir(), 'worktree-closeout-helper-'))
-  const work = join(dir, 'checkout')
-  mkdirSync(work)
-  const helper = join(dir, 'socat')
-  copyFileSync(bash, helper)
-  chmodSync(helper, 0o755)
+// A closeout preview of a checkout that processes started by the test may hold.
+function holding(t, options = []) {
+  const closeout = fixture(t, 'idle', ['--dry-run', ...options])
   const children = []
   t.after(async () => {
     for (const child of children) {
@@ -1018,27 +647,93 @@ test('a sandbox helper holding only its cwd in the checkout is skipped, and stil
         await once(child, 'close')
       }
     }
-    rmSync(dir, { recursive: true, force: true })
   })
-  async function start(command) {
-    const child = spawn(helper, ['-c', command], { cwd: work, stdio: ['pipe', 'pipe', 'pipe'] })
-    children.push(child)
-    const [ready] = await once(child.stdout, 'data')
-    assert.equal(ready.toString(), 'ready\n')
-    return child
-  }
-  const quiet = await start('printf "ready\\n"; read -r reply')
-  const birth = execFileSync(stat, ['-c', '%W', work]).toString().trim()
-  const ticks = execFileSync('getconf', ['CLK_TCK']).toString().trim()
-  const scan = () => spawnSync(process.execPath, [procScan, work, join(dir, 'original'), birth, ticks], { encoding: 'utf8' })
-  let result = scan()
+  return { ...closeout, preview: () => closeout.run({ initial: { 'worker-list': { first: page([]) } } }),
+    async start(file, args, cwd) {
+      const child = spawn(file, args, { cwd, stdio: ['pipe', 'pipe', 'pipe'] })
+      children.push(child)
+      if (args[0] === '-c') assert.equal((await once(child.stdout, 'data')).toString(), 'ready\n')
+      else await once(child, 'spawn')
+      return child
+    } }
+}
+
+test('the process scan detects a mapping even without a matching cwd or descriptor', async (t) => {
+  const { work, dir, preview, start } = holding(t)
+  const mapped = join(work, 'mapped bash')
+  copyFileSync(bash, mapped)
+  chmodSync(mapped, 0o755)
+  const child = await start(mapped, ['-c', 'printf "ready\\n"; read -r reply'], dir)
+  const result = preview()
+  assert.equal(result.status, 1)
+  assert.match(result.stderr, new RegExp(`PID ${child.pid} \\(mapped bash\\) holds mapping `))
+})
+
+test('a sandbox helper holding only its cwd in the checkout is skipped, and still blocks with a descriptor', async (t) => {
+  const { work, dir, preview, start } = holding(t)
+  const helper = join(dir, 'socat')
+  copyFileSync(bash, helper)
+  chmodSync(helper, 0o755)
+  const quiet = await start(helper, ['-c', 'printf "ready\\n"; read -r reply'], work)
+  let result = preview()
   assert.equal(result.status, 0, result.stderr)
   assert.match(result.stdout, new RegExp(`${quiet.pid} \\("socat", sandbox helper`))
-  const writer = await start('exec 9>notes.txt; printf "ready\\n"; read -r reply')
-  result = scan()
+  const writer = await start(helper, ['-c', 'exec 9>held.txt; printf "ready\\n"; read -r reply'], work)
+  result = preview()
   assert.equal(result.status, 1)
   assert.match(result.stderr, new RegExp(`PID ${writer.pid} \\(socat\\) holds fd 9 `))
   assert.doesNotMatch(result.stderr, new RegExp(`PID ${quiet.pid} `))
+})
+
+// The kernel hides a process from its own user when that user can run its program but not read it.
+async function hidden(start, dir) {
+  const file = join(dir, 'sleep')
+  if (!existsSync(file)) {
+    copyFileSync(execFileSync(bash, ['-c', 'realpath "$(command -v sleep)"'], { encoding: 'utf8' }).trim(), file)
+    chmodSync(file, 0o111)
+  }
+  const child = await start(file, ['60'], dir)
+  // The process is readable until it has loaded the program.
+  for (let i = 0; i < 200; i++) {
+    try { readlinkSync(`/proc/${child.pid}/cwd`) } catch { return child }
+    await delay(10)
+  }
+  throw new Error('the kernel still shows the process')
+}
+
+test('a process the kernel hides blocks when it is newer than the checkout, unless allowed by name', {
+  skip: process.getuid() === 0,
+}, async (t) => {
+  for (const [options, status] of [[[], 1], [['--allow-uninspectable'], 0]]) {
+    const { dir, preview, start } = holding(t, options)
+    await delay(1100)
+    const child = await hidden(start, dir)
+    const result = preview()
+    assert.equal(result.status, status, result.stderr)
+    assert.match(status ? result.stderr : result.stdout,
+      new RegExp(status ? `cannot inspect PID ${child.pid} ` : `${child.pid} \\("[^"]+", --allow-uninspectable\\)`))
+  }
+})
+
+test('a process the kernel hides is reported and allowed when it is older than the checkout', {
+  skip: process.getuid() === 0,
+}, async (t) => {
+  const { dir, start } = holding(t)
+  const child = await hidden(start, dir)
+  await delay(2100)
+  const { result } = fixture(t, 'idle', ['--dry-run'])
+  assert.equal(result.status, 0, result.stderr)
+  assert.match(result.stdout, new RegExp(`${child.pid} \\("[^"]+", older than the worktree\\)`))
+})
+
+test('refused command lines exit 2 and say how to go on', () => {
+  for (const args of [[], ['a', 'b'], ['--unknown', 'a'], ['--into'], ['--into', '--dry-run', 'a'], ['--landed', '42'], ['--landed', '0', 'ctx_a', 'nix-land',
+    'a'.repeat(40), 'b'.repeat(40), 'identity:x'], ['--into', 'main', '--landed', '42', 'ctx_a', 'nix-land', 'a'.repeat(40),
+    'b'.repeat(40), 'identity:x']]) {
+    const result = spawnSync(program, args, { encoding: 'utf8', timeout: 20_000, env: { PATH: '' } })
+    assert.equal(result.status, 2, JSON.stringify(args) + result.stderr)
+    assert.match(result.stderr, /^worktree-closeout: /mu)
+  }
 })
 
 test('a worktree and main checkout that configure programs run none of them', (t) => {
@@ -1064,17 +759,17 @@ test('a worktree pointing at a git directory of its own is refused before git ru
   execFileSync(bash, ['-c', 'source "$1"; plant_gitdir "$2" "$3" "$4"', '_', plant, work, join(dir, 'rogue'), marker])
   const bin = join(dir, 'bin')
   mkdirSync(bin)
-  writeFileSync(join(bin, 'safe-git'), `#!${bash}\nSAFE_GIT_REAL=${git} exec ${bash} -euo pipefail ${safeGit} "$@"\n`, { mode: 0o755 })
+  writeFileSync(join(bin, 'safe-git'), `#!${bash}\nSAFE_GIT_REAL=${git} exec ${safeGit} "$@"\n`, { mode: 0o755 })
   writeFileSync(join(bin, 'orca-json'), `#!${bash}
 case "$1 $2" in
-  'worktree show') jq -n --arg path ${JSON.stringify(work)} '{result:{worktree:{id:"fixture",repoId:"repo",path:$path,hostId:"local",address:{worktree:"identity:fixture"}}}}' ;;
-  'repo show') jq -n --arg path ${JSON.stringify(main)} '{result:{repo:{id:"repo",path:$path}}}' ;;
+  'worktree show') jq -n --arg path ${JSON.stringify(work)} '{ok:true,result:{worktree:{id:"fixture",repoId:"repo",path:$path,hostId:"local",address:{worktree:"identity:fixture"}}}}' ;;
+  'repo show') jq -n --arg path ${JSON.stringify(main)} '{ok:true,result:{repo:{id:"repo",path:$path}}}' ;;
   *) exit 2 ;;
 esac
 `, { mode: 0o755 })
-  const result = spawnSync(bash, ['-euo', 'pipefail', script, '--skip-idle-check', work], {
+  const result = spawnSync(program, ['--skip-idle-check', work], {
     cwd: dir, encoding: 'utf8', timeout: 20_000,
-    env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, WORKTREE_CLOSEOUT_PROC_SCAN: procScan },
+    env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
   })
   assert.equal(result.status, 1)
   assert.match(result.stderr, /does not point into a .git\/worktrees directory/u)
@@ -1749,7 +1444,7 @@ test('Dec 15 origin/main compact rows alone cannot establish custody, full recor
     legacyRefreshFailure,
   ]) {
     const initial = startFailedAccounting(false, change)
-    const { result, work, backup } = fixture(t, 'unreadable-none', ['--dry-run'], { initial })
+    const { result, work, backup } = fixture(t, 'idle', ['--dry-run'], { initial })
     assert.equal(result.status, change === legacyRefreshFailure ? 0 : 1, result.stderr)
     assert(existsSync(work) && !existsSync(backup))
   }
@@ -1758,7 +1453,7 @@ test('Dec 15 origin/main compact rows alone cannot establish custody, full recor
 test('Dec 15 origin/main refresh failure before worktree creation leaves unrelated checkouts eligible', (t) => {
   for (const bound of [false, true]) {
     const initial = startFailedAccounting(bound)
-    const dry = fixture(t, 'unreadable-none', ['--dry-run'], { initial })
+    const dry = fixture(t, 'idle', ['--dry-run'], { initial })
     assert.equal(dry.result.status, 0, `${bound}: ${dry.result.stderr}`)
     assert(existsSync(dry.work))
     assert(!existsSync(dry.backup))
@@ -1771,7 +1466,7 @@ test('a failed creation can trip the circuit breaker without acquiring a checkou
     row.projection.stage.dispatch = show.projection.stage.dispatch = 'circuit_broken'
     show.worker.startOptions.worktree = 'new-top-level'
   })
-  const { result, work } = fixture(t, 'unreadable-none', ['--dry-run'], { initial })
+  const { result, work } = fixture(t, 'idle', ['--dry-run'], { initial })
   assert.equal(result.status, 0, result.stderr)
   assert(existsSync(work))
 })
@@ -1814,7 +1509,7 @@ test('a Dispatch without a workspace still blocks unless worker-show proves it n
   })) {
     for (const bound of [false, true]) {
       const initial = startFailedAccounting(bound, change)
-      const { result, work, backup } = fixture(t, 'unreadable-none', ['--dry-run'], { initial })
+      const { result, work, backup } = fixture(t, 'idle', ['--dry-run'], { initial })
       assert.equal(result.status, 1, `${reason} ${bound}`)
       assert.match(result.stderr, /cannot verify Orca worker accounting/u, `${reason} ${bound}`)
       assert.equal(readFileSync(join(work, 'notes.txt'), 'utf8'), 'original\n', reason)
@@ -1875,7 +1570,7 @@ function missingBaseAccounting(bound, change = () => {}) {
 
 test('a released worker whose base Git could not find never had a checkout', t => {
   for (const bound of [false, true]) {
-    const { result, work, backup } = fixture(t, 'unreadable-none', ['--dry-run'], { initial: missingBaseAccounting(bound) })
+    const { result, work, backup } = fixture(t, 'idle', ['--dry-run'], { initial: missingBaseAccounting(bound) })
     assert.equal(result.status, 0, `${bound}: ${result.stderr}`)
     assert(existsSync(work) && !existsSync(backup))
   }
@@ -1937,7 +1632,7 @@ test('a released worker without a workspace blocks when any part of that record 
     otherName: ({ show }) => { show.worker.startOptions.name = 'surf-15' },
     otherBase: ({ show }) => { show.worker.startOptions.baseBranch = 'origin/next' },
   })) {
-    const { result, work, backup } = fixture(t, 'unreadable-none', ['--dry-run'], { initial: missingBaseAccounting(false, change) })
+    const { result, work, backup } = fixture(t, 'idle', ['--dry-run'], { initial: missingBaseAccounting(false, change) })
     assert.equal(result.status, 1, reason)
     assert.match(result.stderr, /cannot verify Orca worker accounting/u, reason)
     assert(existsSync(work) && !existsSync(backup), reason)
@@ -2002,13 +1697,13 @@ test('landing closes the item before waiting and retries in the same Run only af
     assert.match(result.stdout, /Retry scheduled/u)
     assert(existsSync(work) && !existsSync(backup))
     const [command, ...args] = readFileSync(join(dir, 'job'), 'utf8').split('\0').slice(0, -1)
-    assert.equal(command, 'bash')
+    assert.equal(args[0], '--retry')
     const released = chatAccounting(({ rows, original }) => {
       if (changed === 'missing') rows.pop()
       if (changed === 'retained') original.resource.retainedReason = 'user_requested'
     })
     released.tree = initial.tree
-    const next = run({ initial: changed === 'expired' ? initial : released, status: changed === 'reopened' ? 'open' : 'done' }, args)
+    const next = run({ initial: changed === 'expired' ? initial : released, status: changed === 'reopened' ? 'open' : 'done' }, ['-c', 'exec "$@"', '_', command, ...args])
     assert.equal(next.status, changed === 'released' ? 0 : changed === 'expired' ? 75 : 1, changed + next.stderr)
     assert.equal(existsSync(work), changed !== 'released')
     assert.equal(existsSync(backup), changed === 'released')

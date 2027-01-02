@@ -1,0 +1,112 @@
+namespace health
+
+const TOOL: str = "nix-health"
+
+@derive(Copy, cli.Command)
+@cli.Command(
+    about: "Check this machine's health: failed system and user units, user persistence, free disk, Orca workers stuck or stopped without worker_done, Orca workspaces with no activity for 3 days, dirty or off-branch main checkouts (main-checkout-report), and a target-sweep whose last run failed or that hasn't run for 8 days.\n\nPrints only problems, then the disk, sccache and last target-sweep numbers, then HEALTHY or UNHEALTHY <number of sections with problems> as the last line. A check that can't run is a problem.",
+    after_help: "Environment:\n  NIX_HEALTH_DISKS         Folders to check for free space, separated by colons [default: what the host installed]\n  NIX_HEALTH_MIN_FREE_GIB  Least free space in GiB [default: 50]\n  NIX_HEALTH_MAX_USE_PCT   Most used space in percent [default: 90]\n  NIX_HEALTH_STALE_DAYS    Days without activity before a workspace is reported [default: 3]\n  NIX_HEALTH_STUCK_HOURS   Hours before a working worker is reported [default: 24]\n  NIX_HEALTH_SWEEP_DAYS    Days target-sweep may go without a run [default: 8]\n  NIX_HEALTH_LONG_LIVED    Workspace names never reported as stale, separated by spaces\n\nExit codes:\n  0 healthy, 1 unhealthy or the check failed, 2 refused command line\n  With --precheck: 0 something to report or the check failed, 1 healthy\n\nExamples:\n  nix-health\n  nix-health --persistence\n  nix-health --precheck && echo 'something to report'",
+)
+pub struct Args {
+    @cli.Command(conflicts: "persistence", help: "For an Orca automation precheck: print nothing, exit 0 when there is something to report or the check itself failed, and 1 when healthy")
+    precheck: bool
+    @cli.Command(help: "Only report unmanaged user units, autostart entries and unexpected executables and ELF files in ~/.local/share/nix")
+    persistence: bool
+}
+
+/// What counts as a problem.
+pub struct Limits {
+    disks: Vec<str>
+    free_gib: u64
+    used_percent: u64
+    stale_days: u64
+    stuck_hours: u64
+    sweep_days: u64
+    long_lived: Vec<str>
+}
+
+/// The sections with problems, as they will be printed.
+pub struct Report {
+    text: str = ""
+    problems: u64 = 0
+}
+
+fn Report.section(mut report: Report, title: str, lines: Vec<str>) {
+    if lines.is_empty() { return }
+    report.text.push("## $title\n${std.text.join(lines, "\n")}\n\n")
+    report.problems += 1
+}
+
+pub fn main() -> u8 needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio } {
+    kit.run_for_code<Args>(TOOL) { args => try run(args) }
+}
+
+fn run(args: Args) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let checked = try check(args.persistence)
+    if args.precheck {
+        let healthy = checked is .Ok(report) && report.problems == 0
+        return if healthy { 1 } else { 0 }
+    }
+    let report = checked?
+    let verdict = if report.problems == 0 { "HEALTHY" } else { "UNHEALTHY ${report.problems}" }
+    kit.print("${report.text}$verdict\n")?
+    if report.problems == 0 { 0 } else { 1 }
+}
+
+fn check(persistence_only: bool) -> Report
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process }
+    fails { kit.Failed }
+{
+    let .Some(home) = std.sys.home_dir() else { fail kit.failed("HOME is not set") }
+    let report = Report {}
+    report.section("Unmanaged user persistence", unmanaged(home))
+    if persistence_only { return report }
+    let limits = limits(home)?
+    let disks = [usage(path) for path in limits.disks]
+    report.section("Failed units", failed_units())
+    report.section("Low disk", low(disks, limits))
+    report.section("Orca workers", stuck_workers(limits.stuck_hours))
+    report.section("No activity for ${limits.stale_days} days", stale_workspaces(limits))
+    report.section("Main checkouts", checkouts())
+    let .Some(state) = std.sys.state_dir() else { fail kit.failed("neither HOME nor XDG_STATE_HOME is set") }
+    report.section("Target sweep", sweep_problems("$state/target-sweep", limits.sweep_days))
+    let numbers = [disk.summary() for disk in disks if disk.problem.is_none()]
+    numbers.append_cloned(cache_sizes(home))
+    numbers.push(last_sweep("$state/target-sweep"))
+    report.text.push("## Disk\n${std.text.join(numbers, "\n")}\n\n")
+    report
+}
+
+fn limits(home: str) -> Limits needs { std.sys.Env } fails { kit.Failed } {
+    let disks: Vec<str> = []
+    for path in (std.sys.Env.var_non_empty("NIX_HEALTH_DISKS") ?? "/:/home").split(":") {
+        if !path.is_empty() { disks.push(if path.starts_with("~/") { "$home${path[1..path.len()]}" } else { path.clone() }) }
+    }
+    Limits {
+        disks,
+        free_gib: number("NIX_HEALTH_MIN_FREE_GIB", 50, 1_000_000_000)?,
+        used_percent: number("NIX_HEALTH_MAX_USE_PCT", 90, 100)?,
+        stale_days: number("NIX_HEALTH_STALE_DAYS", 3, 36_500)?,
+        stuck_hours: number("NIX_HEALTH_STUCK_HOURS", 24, 876_000)?,
+        sweep_days: number("NIX_HEALTH_SWEEP_DAYS", 8, 36_500)?,
+        long_lived: std.text.split_whitespace(std.sys.Env.var_non_empty("NIX_HEALTH_LONG_LIVED") ?? ""),
+    }
+}
+
+priv fn number(name: str, default: u64, most: u64) -> u64 needs { std.sys.Env } fails { kit.Failed } {
+    let .Some(text) = std.sys.Env.var_non_empty(name) else { return default }
+    let value = std.num.parse_u64(text) ?? most + 1
+    if value > most { fail kit.failed("$name must be a whole number from 0 to $most, not '$text'") }
+    value
+}
+
+fn now_seconds() -> i64 needs { std.sys.Clock } { std.time.wall_ns() / 1_000_000_000 }
+
+/// What `path` leads to, or `.None` when it leads nowhere or can't be followed.
+fn target_of(path: str) -> Option<std.sys.Stat> needs { std.sys.Fs } { try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path)) }
+
+/// The first line of `text`, for a message that has to fit on one.
+fn first_line(text: str) -> str { text.trim().split("\n")[0].clone() }

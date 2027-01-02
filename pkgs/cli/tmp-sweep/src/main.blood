@@ -1,0 +1,150 @@
+namespace tmpsweep
+
+const TOOL: str = "tmp-sweep"
+const MAX_DAYS: u64 = 36_500
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Clean the .tmp/ directory of every Git checkout found up to 3 levels below each root.\n\n- Deletes caches (__pycache__, .pytest_cache, .mypy_cache, .ruff_cache and directories holding a valid CACHEDIR.TAG) untouched for --junk-days.\n- Archives every other top-level .tmp/ entry untouched (modified or read) for --archive-days to <archive-root>/<repo>/tmp-sweep/<checkout>/ as a .tar.zst with a manifest beside it, then removes only the files whose content matches the archive. <repo> is the name of the repository Orca records the checkout under, or the checkout's own name when Orca records it under none or several.\n\nNever touched: anything tracked by Git or named in a tracked file, nested Git checkouts, entries holding a .tmp-sweep-keep file (one in .tmp/ itself pins the whole checkout), and anything outside .tmp/. If inspection fails anywhere in a top-level entry, the whole entry and its caches are kept. Nothing is archived from a checkout with a live Orca terminal or an agent at work, when Orca can't be read, or when the archive root isn't a mounted NFS share. An unfinished agent with no update for --archive-days no longer counts as at work. The rest of a checkout is kept once git times out there, as it does on a FIFO a sandbox planted.\n\nEach run's actions are appended to $$XDG_STATE_HOME/tmp-sweep/log. A dry run prints the same plan without changing anything.",
+    after_help: "Environment:\n  TMP_SWEEP_GIT_TIMEOUT  Seconds to wait for each git command [default: 300]\n  TMP_SWEEP_NOW          The time to measure ages from, in RFC 3339 [default: now]\n  TMP_SWEEP_REQUIRE_NFS  0 also archives to a directory that isn't an NFS mount\n\nExit codes:\n  0 success, 1 something failed and was kept, 2 refused command line\n\nExamples:\n  tmp-sweep --dry-run\n  tmp-sweep --yes --root ~/projects --archive-days 60",
+)
+pub struct Args {
+    @cli.Command(help: "Print what would be deleted and archived, and change nothing")
+    dry_run: bool
+    @cli.Command(help: "Delete and archive")
+    yes: bool
+    @cli.Command(value_name: "DIR", help: "Where to look for checkouts; repeat it for more [default: ~/orca/workspaces and ~/projects]")
+    root: Vec<str>
+    @cli.Command(value_name: "DIR", default: "/mnt/media3/agent", help: "Where archives go")
+    archive_root: str
+    @cli.Command(value_name: "N", default: "7", help: "Days a cache must have been untouched")
+    junk_days: u64
+    @cli.Command(value_name: "N", default: "30", help: "Days any other entry must have been untouched")
+    archive_days: u64
+}
+
+pub fn main() -> u8
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+{
+    kit.run<Args>(TOOL) { args => try sweep(args) }
+}
+
+pub struct Options {
+    dry_run: bool
+    roots: Vec<str>
+    /// Whether the roots are the default ones, which may be absent.
+    default_roots: bool
+    archive_root: str
+    junk_cutoff: i64
+    archive_cutoff: i64
+    now: std.time.Timestamp
+    log_file: str
+    staging_dir: str
+    require_nfs: bool
+    git_timeout: u64
+}
+
+/// One run: what it may do and what it has reported so far.
+pub struct Run {
+    opts: Options
+    lines: Vec<str> = []
+    failures: u64 = 0
+}
+
+fn Run.log(mut run: Run, line: str) needs { std.sys.Stdio } {
+    let text = if run.opts.dry_run { "[dry-run] $line" } else { line.clone() }
+    // A reader that went away must not stop a sweep halfway.
+    kit.print("$text\n") ?? ()
+    run.lines.push(text)
+}
+
+fn Run.fail(mut run: Run, line: str) needs { std.sys.Stdio } {
+    run.failures += 1
+    run.log("error $line")
+}
+
+fn sweep(args: Args)
+    needs { std.os.Libc, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if args.dry_run == args.yes { fail kit.usage("give --dry-run to see the plan or --yes to carry it out") }
+    let run = Run { opts: options(args)? }
+    let orca = read_orca(mut run)
+    for repo in checkouts(mut run) {
+        let planned = try plan(mut run, repo, orca)
+        match planned {
+            .Ok(.Some(found)) => if (try execute(mut run, found, orca.name_of(repo))) is .Err(stalled) {
+                run.log("keep $repo: ${stalled.message}")
+            },
+            .Ok(.None) => (),
+            .Err(stalled) => run.log("keep $repo: ${stalled.message}"),
+        }
+    }
+    run.log("done: ${run.failures} failure(s)")
+    if !run.opts.dry_run { write_log(run)? }
+    if run.failures > 0 { fail kit.failed("${run.failures} failure(s); the lines starting with 'error' say what was kept") }
+}
+
+fn options(args: Args) -> Options
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs }
+    fails { kit.Failed }
+{
+    if args.junk_days > MAX_DAYS || args.archive_days > MAX_DAYS { fail kit.usage("--junk-days and --archive-days must be at most $MAX_DAYS") }
+    for dir in args.root { if dir.is_empty() { fail kit.usage("--root needs a directory") } }
+    if args.archive_root.is_empty() { fail kit.usage("--archive-root needs a directory") }
+    let (.Some(home), .Some(state), .Some(cache)) = (std.sys.home_dir(), std.sys.state_dir(), std.sys.cache_dir()) else {
+        fail kit.failed("HOME is not set")
+    }
+    let now = std.time.Timestamp { ns: std.time.wall_ns() }
+    if std.sys.Env.var_non_empty("TMP_SWEEP_NOW") is .Some(text) {
+        now = std.time.parse_rfc3339(text) catch { _ => fail kit.failed("TMP_SWEEP_NOW must be an RFC 3339 time, not '$text'") }
+    }
+    let git_timeout: u64 = 300
+    if std.sys.Env.var_non_empty("TMP_SWEEP_GIT_TIMEOUT") is .Some(text) {
+        git_timeout = std.num.parse_u64(text) ?? 0
+        if git_timeout == 0 || git_timeout > 999_999 { fail kit.failed("TMP_SWEEP_GIT_TIMEOUT must be 1-999999 seconds, not '$text'") }
+    }
+    let day: i64 = 86_400_000_000_000
+    Options {
+        dry_run: args.dry_run,
+        roots: if args.root.is_empty() { ["$home/orca/workspaces", "$home/projects"] } else { absolute(args.root)? },
+        default_roots: args.root.is_empty(),
+        archive_root: absolute([args.archive_root.clone()])?[0].clone(),
+        junk_cutoff: now.ns - args.junk_days.to_i64() * day,
+        archive_cutoff: now.ns - args.archive_days.to_i64() * day,
+        now,
+        log_file: "$state/$TOOL/log",
+        staging_dir: "$cache/$TOOL",
+        require_nfs: std.sys.Env.var("TMP_SWEEP_REQUIRE_NFS") != .Some("0"),
+        git_timeout,
+    }
+}
+
+priv fn absolute(paths: [str]) -> Vec<str> needs { std.sys.Fs } fails { kit.Failed } {
+    let here = std.sys.Fs.resolve(".") catch { e => fail kit.failed("cannot read the current directory: ${e.kind.message()}") }
+    ["/${std.text.join([part.clone() for part in std.path.normalize(std.path.join(here, path)).split("/") if !part.is_empty()], "/")}" for path in paths]
+}
+
+priv fn write_log(run: Run) needs { std.sys.Fs } fails { kit.Failed } {
+    let stamp = "${std.time.format_civil(std.time.utc(run.opts.now), "%Y-%m-%dT%H:%M:%S")}Z"
+    let text = std.text.join(["$stamp $line\n" for line in run.lines], "")
+    try {
+        std.sys.Fs.make_dir_all(std.path.parent(run.opts.log_file) ?? "/")?
+        let fd = std.sys.Fs.open(run.opts.log_file, .Append)?
+        defer std.sys.Fs.close_quiet(move fd)
+        std.sys.Fs.write_all(fd, text)?
+    } catch {
+        e => fail kit.failed("cannot write ${run.opts.log_file}: ${e.kind.message()}"),
+    }
+}
+
+fn size_text(bytes: u64) -> str {
+    let units = ["B", "KiB", "MiB", "GiB", "TiB"]
+    let size = bytes.to_f64()
+    let index: u64 = 0
+    while size >= 1024.0 && index < 4 {
+        size = size / 1024.0
+        index += 1
+    }
+    if index == 0 { "$bytes B" } else { "${std.text.fmt_f64_fixed(size, 1)} ${units[index]}" }
+}

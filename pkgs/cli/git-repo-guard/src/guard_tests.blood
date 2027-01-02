@@ -1,0 +1,41 @@
+namespace guard
+
+test "a config may set only what runs nothing" {
+    for key in [
+        "core.bare", "remote.origin.url", "remote.origin.fetch", "branch.main.remote", "branch.feature/a.b.base",
+        "submodule.sub.url", "submodule.a.b.active", "push.default", "user.email",
+    ] { assert allowed(key, false) }
+    for key in [
+        "core.fsmonitor", "core.worktree", "core.hookspath", "remote.origin.uploadpack", "remote.a.b.url", "remote..url",
+        "remote.url", "branch..remote", "branch.remote", "submodule.sub.update", "submodule.recurse", "submodule.url",
+        "include.path", "includeif.gitdir:/.path", "filter.x.clean", "xcore.bare", "core.barex", "user.namex", "",
+    ] { assert !allowed(key, false) }
+    assert allowed("core.worktree", true)
+    assert !allowed("core.worktreex", true)
+}
+
+test "a URL is accepted only when no part can be an option or a command" {
+    for url in [
+        "https://example.com/x.git", "https://user:token@example.com:8443/x", "https://h/x", "ssh://git@example.com:22/x",
+        "ssh://example.com/x", "git@github.com:example/nix.git", "git@h:x", "https://a+b~c@example.com/x",
+    ] { assert is_remote_url(url) }
+    for url in [
+        "", "/tmp/x", "file:///tmp/x", "ext::sh -c pwned", "http://example.com/x", "HTTPS://example.com/x", "https://example.com",
+        "https://example.com/", "https:///x", "https://example.com:/x", "https://example.com:a/x", "https://-o/x", "https://h-/x",
+        "https://a%40b@example.com/x", "https://a?b@example.com/x", "https://@example.com/x", "https://a@b@c/x",
+        "https://example.com/x y", "https://example.com/x\ny", "https://example.com/é", "ssh://-o@h/x", "ssh://git@-o/x",
+        "ssh://a:b@h/x", "-oProxyCommand=x@host:x", "git@-oProxyCommand=x:x", "git@host:", "host:x", "@host:x", "a@b@c:x",
+    ] { assert !is_remote_url(url) }
+}
+
+test "a boolean is one of the words Git reads as one" {
+    for value in ["", "true", "TRUE", "No", "off", "1", "0"] { assert is_boolean(value) }
+    for value in ["!pwned", "2", "truex", " true"] { assert !is_boolean(value) }
+}
+
+test "a setting follows the last dot, so a name can hold dots" {
+    assert section("submodule.a.b.url", "submodule.") == .Some(("a.b", "url"))
+    assert section("submodule.url", "submodule.") == .None
+    assert section("core.bare", "submodule.") == .None
+}
+

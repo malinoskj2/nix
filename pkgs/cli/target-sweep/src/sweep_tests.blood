@@ -1,0 +1,10 @@
+namespace sweep
+
+test "sizes round up like numfmt" {
+    for (bytes, text) in [
+        (0u64, "0B"), (1023, "1023B"), (1024, "1.0KB"), (1025, "1.1KB"), (1536, "1.5KB"), (10188, "10KB"),
+        (10241, "11KB"), (1047552, "1023KB"), (1047553, "1.0MB"), (123456789, "118MB"), (9999999999, "9.4GB"),
+    ] {
+        assert iec(bytes) == text
+    }
+}

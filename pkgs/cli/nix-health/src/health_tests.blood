@@ -1,0 +1,23 @@
+namespace health
+
+test "a name with a newline can't pass for a line of the report" {
+    assert quoted("/home/a/.config/x.service") == "/home/a/.config/x.service"
+    assert quoted("a\nHEALTHY") == "$$'a\\nHEALTHY'"
+    assert quoted("it's") == "$$'it\\'s'"
+    assert quoted("caf\u{e9} x") == "$$'caf\\303\\251 x'"
+}
+
+test "df's second line gives the numbers" {
+    let header = "Filesystem 1073741824-blocks  Used Available Capacity Mounted on\n"
+    assert parse_usage("/", "${header}/dev/x 1833 1405 429 77% /\n").summary() == "/: 429 GiB free of 1833 GiB (77% used)"
+    for broken in ["", header, "${header}/dev/x - - - - /\n", "${header}/dev/x 1833\n"] { assert parse_usage("/", broken).problem.is_some() }
+}
+
+test "a place is the path after the project" {
+    for (id, place) in [
+        ("repo::/a/b", "/a/b"), ("/a/b", "/a/b"), ("", ""), ("repo::/a::b", "/a::b"), ("a:b::/c", "a:b::/c"),
+    ] {
+        let worker = std.json.decode<Worker>("{\"dispatchId\":\"d\",\"projection\":{\"workspace\":{\"id\":\"$id\"},\"liveness\":{\"verdict\":\"live\"}}}")?
+        assert worker.place() == place
+    }
+}

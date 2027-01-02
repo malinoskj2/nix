@@ -1,0 +1,163 @@
+namespace refresh
+
+@derive(std.Json)
+priv struct Agent { state: str }
+
+@derive(std.Json)
+priv struct Workspace { path: str, status: Option<str> = .None, agents: Vec<Agent> }
+
+@derive(std.Json)
+priv struct Workspaces { worktrees: Vec<Workspace> }
+
+/// Why the bot isn't idle, or `.None` when it is.
+fn busy_reason(opts: Options, bot: str) -> Option<str> needs { std.sys.Process } {
+    let shown = match try answer<Workspaces>(["worktree", "ps", "--limit", "1000"]) {
+        .Ok(found) => found.clone(),
+        .Err(failure) => return .Some(failure.message),
+    }
+    let home = "${opts.bots}/$bot"
+    let states: Vec<str> = []
+    let listed = false
+    for workspace in shown.worktrees {
+        if !is_within(workspace.path, home) { continue }
+        listed = true
+        if workspace.status == .Some("working") { return .Some("working") }
+        for agent in workspace.agents {
+            if agent.state != "done" && !states.contains(agent.state) { states.push(agent.state.clone()) }
+        }
+    }
+    states.sort()
+    if !listed { return .Some("Orca lists no workspace for it") }
+    if states.is_empty() { .None } else { .Some("agent ${std.text.join(states, ",")}") }
+}
+
+@derive(std.Json)
+priv struct Worker { workspace: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Page { nextCursor: Option<str> = .None }
+
+@derive(std.Json)
+priv struct Workers { workers: Vec<Worker>, nextCursor: Option<str> = .None, page: Option<Page> = .None }
+
+/// A reason when Orca has, or may have, an active worker whose workspace is in the bot's home.
+fn home_workers(home: str) -> Option<str> needs { std.sys.Process } {
+    let cursor: Option<str> = .None
+    for _ in 0..10 {
+        let args: Vec<str> = ["orchestration", "worker-list", "--terminal-state", "active", "--limit", "100"]
+        if cursor is .Some(at) { args.append_cloned(["--cursor", at.clone()]) }
+        let found = match try answer<Workers>(args) {
+            .Ok(listed) => listed.clone(),
+            .Err(failure) => return .Some(failure.message),
+        }
+        for worker in found.workers {
+            let workspace = worker.workspace ?? ""
+            let path = match try workspace.find("::") {
+                .Ok(at) => if workspace[0..at].contains(":") { workspace.clone() } else { workspace[at + 2..workspace.len()].clone() },
+                .Err(_) => workspace.clone(),
+            }
+            if is_within(path, home) { return .Some("an active worker") }
+        }
+        cursor = match found.nextCursor {
+            .Some(next) => .Some(next.clone()),
+            .None => found.page.map { move page => page.nextCursor.clone() } ?? .None,
+        }
+        if (cursor ?? "").is_empty() { return .None }
+    }
+    .Some("too many active workers to check")
+}
+
+@derive(std.Json)
+priv struct Named { name: str }
+
+@derive(std.Json)
+priv struct Bots { bots: Vec<Named> }
+
+/// Sends the bot a note that its sandbox restarted, and answers what came of it. Its relaunch takes
+/// the bot's own preview ports only if they are free then, so the note names them only once the
+/// stopped sandbox has let go of every one, and leaves the session's AGENT_PREVIEW_URL_* as the
+/// final word.
+fn notify(opts: Options, bot: str) -> str needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let known = match try answer<Bots>(["bot", "list"]) {
+        .Ok(found) => found.bots.clone(),
+        .Err(failure) => return "notify $bot skipped (${failure.message})",
+    }
+    let name = ""
+    for other in known { if name.is_empty() && std.text.ascii_lower_str(other.name) == std.text.ascii_lower_str(bot) { name = other.name.clone() } }
+    if name.is_empty() { return "notify $bot skipped (Orca lists no bot by that name)" }
+    let body = "Your sandbox was restarted onto the new agent-sandbox image. Servers you had running in it and its /tmp are gone; start them again if you still need them."
+    match free_block(opts, bot) {
+        .Some(base) => {
+            body.push(" Your sandbox keeps these preview URLs across restarts, and should have them again; if a port was taken meanwhile, AGENT_PREVIEW_URL_* in the new session has the ones it got:\n")
+            let address = preview_address()
+            for i in 0..5 { body.push("- AGENT_PREVIEW_URL_${8080 + i}: http://$address:${base + i}\n") }
+        },
+        .None => body.push(" Your usual preview ports weren't free yet, so the new session may have others: use AGENT_PREVIEW_URL_* there."),
+    }
+    let args: Vec<str> = ["orchestration", "send", "--to", "bot:$name", "--type", "note", "--subject", "Sandbox restarted", "--body", body]
+    match try answer<std.json.Value>(args) {
+        .Ok(_) => "notified $bot",
+        .Err(failure) => "notify $bot failed (${failure.message})",
+    }
+}
+
+/// The first of the bot's five preview ports once all of them are free, or `.None` if they don't
+/// become free within forty waits.
+priv fn free_block(opts: Options, bot: str) -> Option<u64> needs { std.sys.Clock, std.sys.Fs, std.sys.Process } {
+    let printed = kit.capture([opts.preview_ports.clone(), "bot:$bot"], 30) ?? ""
+    let base = std.num.parse_u64(printed.trim()) ?? 0
+    if base == 0 { return .None }
+    for _ in 0..40 {
+        if is_free(base) { return .Some(base) }
+        std.time.sleep(opts.port_wait)
+    }
+    .None
+}
+
+priv fn is_free(base: u64) -> bool needs { std.sys.Fs } {
+    for table in ["tcp", "tcp6"] {
+        let .Some(ports) = listening("/proc/net/$table") else { return false }
+        for port in ports { if port >= base && port < base + 5 { return false } }
+    }
+    true
+}
+
+/// The address other machines on the network reach this one at.
+priv fn preview_address() -> str needs { std.sys.Process } {
+    let words = (kit.capture(["ip", "-4", "route", "get", "1.1.1.1"], 30) ?? "").split(" ")
+    for i in 1..words.len() { if words[i - 1] == "src" { return words[i].clone() } }
+    "127.0.0.1"
+}
+
+/// The result of an Orca command, or what Orca said about it.
+priv fn answer<T: std.Json>(args: Vec<str>) -> T needs { std.sys.Process } fails { kit.Failed } {
+    let what = "orca ${args[0]} ${args[1]}"
+    let reply = kit.orca_reply(args, 120)?
+    if reply.error is .Some(error) { fail kit.failed("$what: ${one_line(error.message)}") }
+    if !reply.ok { fail kit.failed("$what was refused without a reason") }
+    std.json.decode<T>(reply.result.encode()) catch { _ => fail kit.failed("cannot read $what") }
+}
+
+/// `text` with every run of blanks and control characters as one space, at most 400 characters.
+fn one_line(text: str) -> str {
+    let line = ""
+    let gap = false
+    let count = 0u64
+    for c in text.chars() {
+        if c <= 32 || c == 127 {
+            gap = !line.is_empty()
+            continue
+        }
+        if count + (if gap { 2 } else { 1 }) > 400 { break }
+        if gap {
+            line.push(" ")
+            count += 1
+        }
+        std.text.push_char(mut line, c)
+        count += 1
+        gap = false
+    }
+    line
+}
+
+fn is_within(path: str, home: str) -> bool { path == home || path.starts_with("$home/") }

@@ -1,0 +1,206 @@
+namespace itemclose
+
+/// The exit code of `worktree-closeout` while Orca has yet to release the worker's terminal.
+const PENDING: u8 = 75
+
+const RETRY_DELAYS: str = "15 30 60 120 240 300 300 300"
+
+/// Where a run's lines go: standard output, and the record's log once there is one.
+struct Report { log: Option<str> }
+
+fn Report.write(report: Report, bytes: [u8]) needs { std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    if report.log is .Some(path) { append(path, bytes)? }
+    try { std.sys.Stdio.write_out(bytes)? } catch {
+        error => if report.log.is_none() { fail kit.failed("cannot write standard output: $error") },
+    }
+}
+
+fn Report.say(report: Report, line: str) needs { std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    report.write(std.bytes.of_str("$line\n"))?
+}
+
+priv fn append(path: str, bytes: [u8]) needs { std.sys.Fs } fails { kit.Failed } {
+    try {
+        let file = std.sys.Fs.open(path, .Append)?
+        defer std.sys.Fs.close(move file) ?? ()
+        std.sys.Fs.write_all(file, bytes)?
+    } catch { error => fail kit.failed("cannot write $path: ${error.kind.message()}") }
+}
+
+fn close_landed(item: str, landing: Landing, dry_run: bool) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if dry_run { return release(item, landing, .None)? }
+    let receipt = new_receipt(item, landing.dispatch)?
+    kit.print("Closeout record: $receipt\n")?
+    let report = Report { log: .Some("$receipt/log") }
+    let code = release(item, landing, .Some(receipt.clone())) catch {
+        failure => {
+            report.say("$TOOL: ${failure.message}")?
+            failure.code
+        },
+    }
+    if code == PENDING {
+        report.say("Automatic release pending. Retry scheduled. See $receipt/retry.log and $receipt/status")?
+        return 0
+    }
+    append("$receipt/status", std.bytes.of_str("$code\n"))?
+    code
+}
+
+priv fn new_receipt(item: str, dispatch: str) -> str needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let state = match std.sys.Env.var_non_empty("XDG_STATE_HOME") {
+        .Some(path) => path,
+        .None => match std.sys.Env.var_non_empty("HOME") {
+            .Some(home) => "$home/.local/state",
+            .None => fail kit.failed("neither XDG_STATE_HOME nor HOME is set, so the closeout can't be recorded"),
+        },
+    }
+    try { std.sys.Fs.make_dir_all("$state/item-close")? } catch {
+        error => fail kit.failed("cannot create $state/item-close: ${error.kind.message()}"),
+    }
+    kit.capture(["mktemp", "-d", "--", "$state/item-close/$item-$dispatch.XXXXXXXX"], 10)?.trim()
+}
+
+/// Closes out the landed dispatch's worktree. `PENDING` from a live run means that a retry has been
+/// scheduled.
+priv fn release(item: str, landing: Landing, receipt: Option<str>) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let report = Report { log: receipt.clone().map { move path => "$path/log" } }
+    report.say("Item $item, dispatch ${landing.dispatch}, ${landing.tool} reviewed ${landing.expected} landed ${landing.landed}")?
+    let id = worktree_of(landing.dispatch) catch {
+        failure => fail kit.failed("Left open: cannot identify worker ${landing.dispatch}: ${failure.message}"),
+    }
+    let identity = match find_worktree(id) {
+        .Here { identity } => identity,
+        .Gone => if is_folder(std.path.parent(path_of(id)) ?? "/") {
+            report.say("Already absent: $id")?
+            return 0
+        } else {
+            fail kit.failed("Left open: cannot verify $id: its folder is missing")
+        },
+        .Unverified { reason } => fail kit.failed("Left open: cannot verify $id: $reason"),
+    }
+    if !identity.starts_with("identity:") { fail kit.failed("Left open: cannot pin $id: Orca gives it no identity") }
+    report.say("Worktree $id ($identity)")?
+    let words = closeout_args(item, landing, identity)
+    let argv: Vec<str> = ["worktree-closeout"]
+    if receipt.is_none() { argv.push("--dry-run") }
+    argv.append_cloned(words)
+    let code = stream(argv, report)?
+    if receipt is .Some(directory) && code == PENDING { schedule(directory, identity, words, report)? }
+    code
+}
+
+priv fn is_folder(path: str) -> bool needs { std.sys.Fs } {
+    let stat: Option<std.sys.Stat> = try std.sys.Fs.stat_follow_os(std.path.OsPath.from_str(path))
+    stat is .Some(found) && found.kind == .Dir
+}
+
+/// Runs `argv`, passing on what it prints, and answers its exit code.
+priv fn stream(argv: Vec<str>, report: Report) -> u8 needs { std.sys.Fs, std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    if report.log.is_none() { return run_through(argv)? }
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Capture, stderr: .MergeStdout, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(std.sys.argv_command(argv), options) catch { error => fail cannot_run(argv[0], error) }
+    let written: Result<(), kit.Failed> = .Ok(())
+    while true {
+        let bytes = std.bytes.Bytes.new()
+        let read = child.read_stdout_some(mut bytes) ?? 0
+        if read == 0 { break }
+        // The closeout has to finish even when its output can no longer be recorded.
+        if written is .Ok(_) { written = try report.write(bytes.view_of()) }
+    }
+    let exit = child.close_exit() catch { error => fail cannot_run(argv[0], error) }
+    written?
+    code_of(exit)
+}
+
+priv fn run_through(argv: Vec<str>) -> u8 needs { std.sys.Process } fails { kit.Failed } {
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true }
+    let child = std.sys.spawn_io(std.sys.argv_command(argv), options) catch { error => fail cannot_run(argv[0], error) }
+    let exit = child.close_exit() catch { error => fail cannot_run(argv[0], error) }
+    code_of(exit)
+}
+
+priv fn cannot_run(program: str, error: std.sys.IoError) -> kit.Failed {
+    if error.kind == .NotFound { kit.failed("$program is not installed or not on PATH") } else { kit.failed("cannot run $program: ${error.kind.message()}") }
+}
+
+priv fn code_of(exit: std.sys.Exit) -> u8 {
+    match exit {
+        .Code(code) => code,
+        .Signal(number) => 128 + number,
+        .Unknown => 1,
+    }
+}
+
+/// Starts the retry in the background. It inherits the original coordinator's binding: a new bot
+/// chat can't attest to this Run.
+priv fn schedule(receipt: str, identity: str, words: [str], report: Report)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let own = std.sys.Process.self_path() catch { error => fail kit.failed("cannot schedule a retry: ${error.kind.message()}") }
+    let again: Vec<str> = [own, "--retry", receipt.clone(), identity.clone(), words[1].clone(), "--landed"]
+    again.append_cloned(words[2..6].to_vec())
+    let job: Vec<str> = ["agent-job", "start", "$receipt/retry.log", "--"]
+    job.append_cloned(again)
+    if has_program("agent-job") {
+        let code = stream(job, report)?
+        if code != 0 { fail kit.failed("cannot schedule a retry: agent-job exited with status $code") }
+        return
+    }
+    let options = std.sys.SpawnOptions {
+        stdin: .Null, stdout: .File { path: "$receipt/retry.log" }, stderr: .MergeStdout, own_group: false, reset_sigpipe: true, detached: true,
+    }
+    let child = std.sys.spawn_io(std.sys.argv_command(again), options) catch { error => fail cannot_run(again[0], error) }
+    match child.detach() {
+        .Ok(_) => (),
+        .Err(std.sys.IoDetachError { child, .. }) => {
+            child.abort()
+            fail kit.failed("cannot leave the retry running in the background")
+        },
+    }
+}
+
+priv fn has_program(name: str) -> bool needs { std.sys.Env, std.sys.Fs } {
+    for folder in (std.sys.Env.var_non_empty("PATH") ?? "").split(":") {
+        if std.sys.Fs.exists("$folder/$name") ?? false { return true }
+    }
+    false
+}
+
+/// Tries the closeout again until Orca has released the terminal, and records how it ended.
+fn retry(receipt: str, words: [str]) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let code = try_again(words) catch {
+        failure => {
+            std.sys.Stdio.eprintln("$TOOL: ${failure.message}")
+            failure.code
+        },
+    }
+    append("$receipt/status", std.bytes.of_str("$code\n"))?
+    code
+}
+
+priv fn try_again(words: [str]) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let argv: Vec<str> = ["worktree-closeout"]
+    argv.append_cloned(words.to_vec())
+    for text in (std.sys.Env.var_non_empty("ITEM_CLOSE_RETRY_DELAYS") ?? RETRY_DELAYS).split(" ") {
+        let seconds = std.text.parse_u64(text) catch { _ => fail kit.failed("ITEM_CLOSE_RETRY_DELAYS has $text, which is not a number of seconds") }
+        std.time.sleep(.{ ns: (seconds * 1_000_000_000).to_i64() })
+        kit.print("Retry ${std.time.format_rfc3339(.{ ns: std.time.wall_ns() })}\n")?
+        let code = run_through(argv)?
+        if code != PENDING { return code }
+    }
+    std.sys.Stdio.eprintln("Still waiting for automatic release. Leave for the original coordinator or daily cleanup.")
+    PENDING
+}

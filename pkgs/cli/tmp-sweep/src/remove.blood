@@ -1,0 +1,204 @@
+namespace tmpsweep
+
+const CHUNK: u64 = 1_048_576
+
+/// Something isn't what the plan saw, or couldn't be done, so the step stopped.
+@derive(Eq)
+pub struct Refused { reason: str }
+
+fn refused(what: str, error: std.os.Errno) -> Refused { Refused { reason: "$what: ${error.message()}" } }
+
+/// Opens `path` one component at a time from `/`, refusing links.
+fn open_absolute(path: str) -> std.os.DirFd needs { std.os.Libc } fails { Refused } {
+    let root = std.os.DirFd.open_dir_nofollow("/") catch { error => fail refused("/", error) }
+    descend(move root, path)?
+}
+
+fn descend(move from: std.os.DirFd, rel: str) -> std.os.DirFd needs { std.os.Libc } fails { Refused } {
+    let dir = move from
+    for part in rel.split("/") {
+        if part.is_empty() { continue }
+        let next = try open_child(dir, part)
+        match move next {
+            .Ok(inner) => std.mem.replace(mut dir, move inner).close_quiet(),
+            .Err(failure) => {
+                dir.close_quiet()
+                fail failure
+            },
+        }
+    }
+    dir
+}
+
+fn open_child(dir: std.os.DirFd, name: str) -> std.os.DirFd needs { std.os.Libc } fails { Refused } {
+    if name == "." || name == ".." { fail Refused { reason: "unexpected path component '$name'" } }
+    dir.open_dir_at_nofollow(name) catch { error => fail refused("cannot open '$name' without following links", error) }
+}
+
+fn stat_child(dir: std.os.DirFd, name: str) -> std.sys.CStat needs { std.os.Libc } fails { Refused } {
+    dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW) catch { error => fail refused(name, error) }
+}
+
+fn stat_dir(dir: std.os.DirFd, what: str) -> std.sys.CStat needs { std.os.Libc } fails { Refused } {
+    dir.borrow().fstat() catch { error => fail refused(what, error) }
+}
+
+/// The checkout's .tmp, if it is still the directory the plan looked at.
+fn open_planned(plan: Plan) -> std.os.DirFd needs { std.os.Libc } fails { Refused } {
+    let dir = open_absolute(plan.tmp)?
+    let stat = try stat_dir(dir, plan.tmp)
+    if stat is .Ok(found) && identity(found) == plan.tmp_id { return dir }
+    dir.close_quiet()
+    fail Refused { reason: "${plan.tmp} was replaced since it was planned" }
+}
+
+fn remove_cache(plan: Plan, cache: Candidate) needs { std.os.Libc } fails { Refused } {
+    let parent = descend(open_planned(plan)?, std.path.parent(cache.rel) ?? "")?
+    defer parent.close_quiet()
+    let name = base_name(cache.rel)
+    if identity(stat_child(parent, name)?) != cache.id {
+        fail Refused { reason: "${cache.rel} was replaced since it was planned" }
+    }
+    remove_tree(parent, name)?
+}
+
+/// Removes a cache directory, refusing to enter a nested Git checkout.
+priv fn remove_tree(parent: std.os.DirFd, name: str) needs { std.os.Libc } fails { Refused } {
+    empty_tree(open_child(parent, name)?, name)?
+    parent.unlink_at(name, std.os.AT_REMOVEDIR) catch { error => fail refused(name, error) }
+}
+
+priv fn empty_tree(move dir: std.os.DirFd, name: str) needs { std.os.Libc } fails { Refused } {
+    defer dir.close_quiet()
+    let entries = dir.list_dir() catch { error => fail refused(name, error) }
+    for entry in entries { if entry.name == ".git" { fail Refused { reason: "$name holds a Git checkout" } } }
+    for entry in entries {
+        if is_dir(stat_child(dir, entry.name)?) { remove_tree(dir, entry.name)? } else {
+            dir.unlink_at(entry.name, 0) catch { error => fail refused(entry.name, error) }
+        }
+    }
+}
+
+/// Removes archived entries file by file, and only what still matches the archive.
+pub struct Remover {
+    archived: Map<str, Member>
+    tracked: Set<str>
+}
+
+/// Removes the plan's entries that `archived` holds. What was kept and why goes to the log.
+fn remove_archived(mut run: Run, plan: Plan, archived: [Member], tracked: [str])
+    needs { std.os.Libc, std.sys.Stdio }
+    fails { Refused }
+{
+    let remover = Remover { archived: Map.new(), tracked: Set.new() }
+    for member in archived { let _ = remover.archived.insert(member.name.clone(), member.clone()) }
+    for path in tracked { let _ = remover.tracked.insert(".tmp/$path") }
+    let dir = open_planned(plan)?
+    defer dir.close_quiet()
+    for unit in plan.units {
+        let member = ".tmp/${unit.rel}"
+        let stat = dir.fstatat(unit.rel, std.os.AT_SYMLINK_NOFOLLOW) catch {
+            std.os.Errno { code } if code == std.os.ENOENT => continue,
+            error => fail refused(member, error),
+        }
+        let kept: Option<str> = if identity(stat) == unit.id {
+            remover.entry(mut run, plan, dir, unit.rel, member, stat)?
+        } else {
+            .Some("replaced since it was planned")
+        }
+        if kept is .Some(reason) { run.log("kept $member: $reason (in ${plan.tmp})") }
+    }
+}
+
+/// Removes one entry, or says why it stays.
+priv fn Remover.entry(remover: Remover, mut run: Run, plan: Plan, dir: std.os.DirFd, name: str, member: str, stat: std.sys.CStat) -> Option<str>
+    needs { std.os.Libc, std.sys.Stdio }
+    fails { Refused }
+{
+    match std.sys.stat_meta(stat).kind {
+        .Dir => {
+            let kept = remover.tree(mut run, plan, open_child(dir, name)?, member, identity(stat))?
+            // It stays as long as something in it does.
+            if kept.is_none() { dir.unlink_at(name, std.os.AT_REMOVEDIR) ?? () }
+            kept
+        },
+        .Symlink => remover.link(dir, name, member)?,
+        .File => remover.file(dir, name, member)?,
+        _ => .Some("not a regular file"),
+    }
+}
+
+priv fn Remover.tree(remover: Remover, mut run: Run, plan: Plan, move dir: std.os.DirFd, member: str, id: Identity) -> Option<str>
+    needs { std.os.Libc, std.sys.Stdio }
+    fails { Refused }
+{
+    defer dir.close_quiet()
+    if identity(stat_dir(dir, member)?) != id { return .Some("replaced while removing") }
+    let entries = dir.list_dir() catch { error => fail refused(member, error) }
+    for entry in entries { if entry.name == ".git" { return .Some("holds a Git checkout") } }
+    for entry in entries {
+        let child = "$member/${entry.name}"
+        let stat = stat_child(dir, entry.name)?
+        if remover.entry(mut run, plan, dir, entry.name, child, stat)? is .Some(reason) {
+            run.log("kept $child: $reason (in ${plan.tmp})")
+        }
+    }
+    .None
+}
+
+priv fn Remover.link(remover: Remover, dir: std.os.DirFd, name: str, member: str) -> Option<str>
+    needs { std.os.Libc }
+    fails { Refused }
+{
+    if remover.tracked.contains(member) { return .Some("tracked by git") }
+    let .Some(archived) = remover.archived.get_view(member) else { return .Some("not in the archive") }
+    if archived.kind != .Link { return .Some("not in the archive") }
+    let target = Vec.filled<u8>(4_096, 0)
+    let len = std.os.readlinkat(dir, name, mut target.items.slice_mut(0, target.len())) catch { error => fail refused(member, error) }
+    if target[0..len] != std.bytes.of_str(archived.link) { return .Some("link target changed") }
+    dir.unlink_at(name, 0) catch { error => fail refused(member, error) }
+    .None
+}
+
+priv fn Remover.file(remover: Remover, dir: std.os.DirFd, name: str, member: str) -> Option<str>
+    needs { std.os.Libc }
+    fails { Refused }
+{
+    if remover.tracked.contains(member) { return .Some("tracked by git") }
+    let .Some(archived) = remover.archived.get_view(member) else { return .Some("not in the archive") }
+    if archived.kind != .File { return .Some("not in the archive") }
+    try {
+        // A FIFO swapped in after the scan would block a plain open.
+        let flags = std.os.O_RDONLY | std.os.O_CLOEXEC | std.os.o_nofollow() | std.os.O_NONBLOCK
+        let fd = dir.open_at_bytes(std.bytes.of_str(name), flags, 0)?
+        defer std.os.close(move fd) ?? ()
+        let before = fd.fstat()?
+        if std.sys.stat_meta(before).kind != .File { return .Some("no longer a regular file") }
+        if std.sys.stat_size(before).to_u64() != archived.size || hash(fd)? != archived.sha256 {
+            return .Some("content differs from the archive")
+        }
+        if !same_file(before, dir.fstatat(name, std.os.AT_SYMLINK_NOFOLLOW)?) || !same_file(before, fd.fstat()?) {
+            return .Some("changed while verifying")
+        }
+        dir.unlink_at(name, 0)?
+    } catch {
+        error => fail refused(member, error),
+    }
+    .None
+}
+
+fn hash(fd: std.os.Fd) -> str needs { std.os.Libc } fails { std.os.Errno } {
+    let digest = std.crypto.Sha256.new()
+    let chunk = Vec.filled<u8>(CHUNK, 0)
+    loop {
+        let count = fd.read(mut chunk.items.slice_mut(0, CHUNK))?
+        if count == 0 { return std.enc.hex_32(digest.finish()) }
+        digest.update(chunk[0..count])
+    }
+}
+
+priv fn same_file(before: std.sys.CStat, after: std.sys.CStat) -> bool {
+    identity(before) == identity(after) && std.sys.stat_size(before) == std.sys.stat_size(after)
+        && time_of(std.sys.stat_mtime(before)) == time_of(std.sys.stat_mtime(after))
+        && time_of(std.sys.stat_ctime(before)) == time_of(std.sys.stat_ctime(after))
+}

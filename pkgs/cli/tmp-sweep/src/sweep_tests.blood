@@ -1,0 +1,117 @@
+namespace tmpsweep
+
+priv fn field(text: str, size: u64) -> Vec<u8> {
+    let bytes = std.bytes.of_str(text)
+    while bytes.len() < size { bytes.push(0) }
+    bytes
+}
+
+priv fn octal(value: u64, digits: u64) -> str {
+    let text = ""
+    let rest = value
+    for _ in 0..digits {
+        text = "${rest % 8}$text"
+        rest = rest / 8
+    }
+    text
+}
+
+priv fn header(name: str, flag: str, size: u64, link: str) -> Vec<u8> {
+    let out = field(name, 100)
+    for part in [field("0000644", 8), field("0000000", 8), field("0000000", 8), field(octal(size, 11), 12), field("00000000000", 12)] {
+        out.append_copy(part)
+    }
+    out.append_copy(field("        ", 8))
+    out.append_copy(field(flag, 1))
+    out.append_copy(field(link, 100))
+    out.append_copy(field("ustar  ", 8))
+    while out.len() < 512 { out.push(0) }
+    let sum: u64 = 0
+    for byte in out { sum += byte.to_u64() }
+    let digits = std.bytes.of_str(octal(sum, 6))
+    for i in 0..digits.len() { out[148 + i] = digits[i] }
+    out[154] = 0
+    out
+}
+
+priv fn padded(text: str) -> Vec<u8> { field(text, (text.len() + 511) / 512 * 512) }
+
+priv fn archive_of(parts: Vec<Vec<u8>>) -> Vec<u8> {
+    let out: Vec<u8> = []
+    for part in parts { out.append_copy(part) }
+    for _ in 0..1024 { out.push(0) }
+    out
+}
+
+priv fn members_of(archive: Vec<u8>, step: u64) -> Vec<Member> fails { Refused } {
+    let reader = TarReader {}
+    let at: u64 = 0
+    while at < archive.len() {
+        let end = std.num.min(at + step, archive.len())
+        reader.feed(archive[at..end])?
+        at = end
+    }
+    reader.finish()?
+}
+
+const ABC: str = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+const NOTHING: str = "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855"
+
+test "an archive reads the same however its bytes arrive" {
+    let long = std.text.repeat("d/", 80)
+    let archive = archive_of([
+        header(".tmp/a/", "5", 0, ""),
+        header(".tmp/a/f", "0", 3, ""),
+        padded("abc"),
+        header(".tmp/a/empty", "0", 0, ""),
+        header("././@LongLink", "L", long.len() + 1, ""),
+        padded("$long\0"),
+        header("cut short", "0", 3, ""),
+        padded("abc"),
+        header(".tmp/a/link", "2", 0, "to"),
+        header(".tmp/a/hard", "1", 0, ".tmp/a/f"),
+    ])
+    for step in [1u64, 511, 512, 513, 100_000] {
+        assert members_of(archive, step)? == [
+            Member { name: ".tmp/a", kind: .Dir },
+            Member { name: ".tmp/a/f", kind: .File, size: 3, sha256: ABC },
+            Member { name: ".tmp/a/empty", kind: .File, sha256: NOTHING },
+            Member { name: long.clone(), kind: .File, size: 3, sha256: ABC },
+            Member { name: ".tmp/a/link", kind: .Link, link: "to" },
+            Member { name: ".tmp/a/hard", kind: .Other },
+        ]
+    }
+}
+
+test "a damaged archive is refused" {
+    let whole = archive_of([header("f", "0", 3, ""), padded("abc")])
+    let cut = whole[0..600].to_vec()
+    let flipped = whole.clone()
+    flipped[0] = 'g'
+    for archive in [cut, flipped, archive_of([header("f", "x", 0, "")]), archive_of([header("a\tb", "0", 0, "")])] {
+        assert (try members_of(archive, 512)) is .Err(_)
+    }
+}
+
+test "the deepest and latest mount decides the filesystem" {
+    let mounts = "1 0 0:1 / / rw - ext4 /dev/a rw\n2 1 0:2 / /mnt/a\\040b rw shared:1 - autofs x rw\n3 2 0:3 / /mnt/a\\040b rw - nfs4 server:/x rw\n4 1 0:4 / /mnt/a rw - tmpfs none rw\n"
+    assert mount_type(mounts, "/mnt/a b/agent") == "nfs4"
+    assert mount_type(mounts, "/mnt/a") == "tmpfs"
+    assert mount_type(mounts, "/mnt/ab") == "ext4"
+    assert mount_type("", "/mnt") == ""
+}
+
+test "a tracked path covers the directories above it and nothing beside them" {
+    let tracked = ["notes/plan.md"]
+    assert is_tracked(tracked, "notes")
+    assert is_tracked(tracked, "notes/plan.md")
+    assert !is_tracked(tracked, "notes/plan")
+    assert !is_tracked(tracked, "note")
+}
+
+test "sizes read as people write them" {
+    assert size_text(0) == "0 B"
+    assert size_text(1023) == "1023 B"
+    assert size_text(1536) == "1.5 KiB"
+    assert size_text(5 << 40) == "5.0 TiB"
+}

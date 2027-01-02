@@ -459,7 +459,7 @@ if [[ -n $refresh ]]; then
   # The switch has just installed the refresh that knows the new sandbox image.
   refresher=/run/current-system/sw/bin/bot-sandbox-refresh
   [[ -x $refresher ]] || refresher=bot-sandbox-refresh
-  "$refresher" >&2 || say 'bot-sandbox-refresh reported a problem; the landing itself succeeded'
+  "$refresher" --yes >&2 || say 'bot-sandbox-refresh reported a problem; the landing itself succeeded'
 fi
 
 echo "LANDED $merged"

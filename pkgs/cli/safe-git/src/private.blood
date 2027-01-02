@@ -1,0 +1,246 @@
+namespace safegit
+
+/// Settings that would make git start a program, read elsewhere or hide a change.
+const OVERRIDES: [str; 17] = [
+    "core.fsmonitor=false", "core.hooksPath=/dev/null", "core.untrackedCache=false", "core.pager=cat", "core.askPass=",
+    "core.sshCommand=false", "core.sparseCheckout=false", "core.splitIndex=false", "credential.helper=", "protocol.allow=never",
+    "diff.ignoreSubmodules=all", "submodule.recurse=false", "status.submoduleSummary=false", "fetch.recurseSubmodules=false",
+    "gc.auto=0", "maintenance.auto=false", "log.showSignature=false",
+]
+
+/// Git with the only environment it gets.
+pub struct Git {
+    program: str
+    environment: Vec<str>
+    /// Whether the user can press Ctrl-C.
+    terminal: bool
+}
+
+/// Where a git command runs, for how long and where its output goes.
+pub struct Bounds {
+    start: str
+    seconds: u64
+    /// How long git may take to stop once asked.
+    grace: u64
+    stdout: std.sys.Stream = .Inherit
+    stderr: std.sys.Stream = .Inherit
+}
+
+/// The kind of a failure that ends the program the way its signal would have.
+const SIGNALLED: str = "signalled"
+
+fn in_private_directory(checkout: Checkout, args: Args) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let .Some(program) = std.sys.Env.var_non_empty("SAFE_GIT_REAL") else { fail kit.failed("SAFE_GIT_REAL is not set") }
+    let terminal = std.sys.Stdio.is_tty(0) || std.sys.Stdio.is_tty(1) || std.sys.Stdio.is_tty(2)
+    let git = Git { program, environment: kept_environment(), terminal }
+    let signals = std.sys.Signals.open([.Int, .Term, .Hup]) catch { error => fail refused("cannot watch for signals: ${error.kind}") }
+    let result = try with_directory(checkout, args, git, signals)
+    std.sys.Signals.close(move signals) ?? ()
+    if result is .Err(failure) && failure.kind == SIGNALLED {
+        std.sys.Process.kill(std.sys.Process.pid().to_u64(), (failure.code - 128).to_i32()) ?? ()
+    }
+    result?
+}
+
+priv fn with_directory(checkout: Checkout, args: Args, git: Git, signals: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let printed = kit.capture(["mktemp", "-d", "--", "${std.sys.temp_dir()}/safe-git.XXXXXX"], 10) catch {
+        error => fail refused("cannot create a private directory: ${error.message}"),
+    }
+    let directory = printed.trim()
+    let result = try use_directory(checkout, args, git.clone(), directory, signals)
+    std.sys.Fs.remove_tree(directory) ?? ()
+    result?
+}
+
+priv fn use_directory(checkout: Checkout, args: Args, move git: Git, directory: str, signals: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    write("$directory/global", [])?
+    git.environment.append_cloned([
+        "GIT_CONFIG_NOSYSTEM=1", "GIT_CONFIG_GLOBAL=$directory/global", "GIT_ATTR_NOSYSTEM=1", "GIT_NO_REPLACE_OBJECTS=1",
+        "GIT_NO_LAZY_FETCH=1", "GIT_ALLOW_PROTOCOL=", "GIT_OPTIONAL_LOCKS=0", "GIT_TERMINAL_PROMPT=0", "GIT_PAGER=cat", "PAGER=cat",
+        "GIT_EDITOR=:", "GIT_SEQUENCE_EDITOR=:",
+    ])
+    // Git parses a copy, so nothing can be swapped in between the check and the read.
+    let config: Option<str> = .None
+    if checkout.config()? is .Some(bytes) {
+        write("$directory/repository-config", bytes)?
+        config = .Some("$directory/repository-config")
+    }
+    if args.get_config is .Some(key) {
+        let .Some(file) = config else { return 1 }
+        if !is_config_key(key) { fail refused("bad config key $key") }
+        return git.read_config(file, ["--get-all", key.clone()], .Inherit, .Inherit, signals)?
+    }
+    let format = git.setting(config, ["--get", "extensions.objectformat"], directory, signals)?
+    let storage = git.setting(config, ["--get", "extensions.refstorage"], directory, signals)?
+    if !one_of(format, ["", "sha1", "sha256"]) { fail refused("unknown object format $format") }
+    if !one_of(storage, ["", "files", "reftable"]) { fail refused("unknown ref storage $storage") }
+    write("$directory/config", std.bytes.of_str(private_config(args.bare, format, storage)))?
+    link_repository(checkout.common, directory)?
+
+    let words: Vec<str> = ["--no-pager"]
+    for setting in OVERRIDES { words.append_cloned(["-c", setting.clone()]) }
+    // Only a successful boolean parse can suppress mode changes. Never forward raw config.
+    if args.respect_filemode && git.setting(config, ["--type=bool", "--get", "core.filemode"], directory, signals)? == "false" {
+        words.append_cloned(["-c", "core.filemode=false"])
+    }
+    git.environment.append_cloned(["GIT_DIR=${checkout.gitdir}", "GIT_COMMON_DIR=$directory"])
+    let bounds = Bounds { start: checkout.start.clone(), seconds: args.timeout, grace: 5 }
+    if !args.bare {
+        git.environment.append_cloned(["GIT_WORK_TREE=${checkout.top}", "GIT_INDEX_FILE=$directory/index"])
+        git.take_index(checkout, words, bounds, directory, signals)?
+    }
+    words.append_cloned(args.git)
+    let status = git.run(words, bounds, signals)?
+    if status == 124 { fail refused("git ${args.git[0]} timed out after ${args.timeout}s") }
+    // 137 is timeout's status after git ignored the first signal, and also a git killed otherwise.
+    if status == 137 { fail refused("git ${args.git[0]} timed out or was killed") }
+    status
+}
+
+/// Copies the checkout's index for git to read and refuses one that records submodules: a
+/// submodule's own git directory and config would decide what runs inside it. A sandbox can
+/// rewrite the index at any time, so git reads the same copy that is checked here.
+priv fn Git.take_index(git: Git, checkout: Checkout, options: Vec<str>, bounds: Bounds, directory: str, signals: std.sys.SignalWatcher)
+    needs { std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let index = "${checkout.gitdir}/index"
+    if kind_of(index)?.is_some() {
+        write("$directory/index", contents(index, 2147483648)?)?
+        // A split index reads its shared part from the repository again; fold it into the copy once.
+        let fold = options.clone()
+        fold.append_cloned(["update-index", "--no-split-index"])
+        if git.run(fold, bounds, signals)? != 0 { fail refused("cannot read the index of ${checkout.top}") }
+    }
+    let list = options.clone()
+    list.append_cloned(["ls-files", "--stage", "-z", ":/"])
+    let listing = "$directory/listing"
+    let to_file = Bounds { stdout: .File { path: listing.clone() }, ..bounds.clone() }
+    if git.run(list, to_file, signals)? != 0 { fail refused("cannot read the index of ${checkout.top}") }
+    if records_submodule(contents(listing, 4294967296)?) { fail refused("${checkout.top} records submodules") }
+}
+
+/// Whether one of the NUL-terminated entries of `ls-files --stage` is a gitlink.
+fn records_submodule(listing: [u8]) -> bool {
+    let gitlink = std.bytes.of_str("160000 ")
+    let at: u64 = 0
+    while at < listing.len() {
+        if listing.len() - at >= gitlink.len() && listing[at..at + gitlink.len()] == gitlink { return true }
+        at = std.bytes.find_byte(listing, at, listing.len(), 0) + 1
+    }
+    false
+}
+
+/// Git's answer for one setting of the repository, or nothing when it has none or can't be read.
+priv fn Git.setting(git: Git, config: Option<str>, words: Vec<str>, directory: str, signals: std.sys.SignalWatcher) -> str
+    needs { std.sys.Fs, std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let .Some(file) = config else { return "" }
+    let answer = "$directory/answer"
+    if git.read_config(file, words, .File { path: answer.clone() }, .Null, signals)? != 0 { return "" }
+    let bytes = contents(answer, 65536)?
+    let text = std.bytes.to_str(bytes) ?? "unreadable"
+    (std.text.strip_suffix(text, "\n") ?? text).clone()
+}
+
+/// Reads settings from `file` alone, without includes.
+priv fn Git.read_config(git: Git, file: str, words: Vec<str>, stdout: std.sys.Stream, stderr: std.sys.Stream, signals: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let argv: Vec<str> = ["--no-pager", "config", "--file", file.clone(), "--no-includes"]
+    argv.append_cloned(words)
+    git.run(argv, Bounds { start: "/", seconds: 10, grace: 1, stdout: stdout.clone(), stderr: stderr.clone() }, signals)?
+}
+
+/// Git's exit code, or 124 or 137 when it had to be stopped. Without --foreground, timeout moves
+/// git out of the terminal's process group, and Ctrl-C would leave it running.
+priv fn Git.run(git: Git, words: Vec<str>, bounds: Bounds, signals: std.sys.SignalWatcher) -> u8
+    needs { std.sys.Process, std.sys.Signals }
+    fails { kit.Failed }
+{
+    let argv: Vec<str> = ["timeout"]
+    if git.terminal { argv.push("--foreground") }
+    argv.append_cloned(["--kill-after=${bounds.grace}", "${bounds.seconds}", git.program.clone()])
+    argv.append_cloned(words)
+    let command = std.sys.argv_command(argv)
+    command.cwd = bounds.start.clone()
+    command.env = .Some(git.environment.clone())
+    let options = std.sys.SpawnOptions { stdin: .Inherit, stdout: bounds.stdout.clone(), stderr: bounds.stderr.clone(), own_group: false, reset_sigpipe: false }
+    let child = std.sys.spawn_io(command, options) catch { error => fail refused("cannot run timeout: ${error.kind}") }
+    let received: Option<std.sys.Signal> = .None
+    loop {
+        if (child.wait_within(100_000_000) ?? .None) is .Some(_) { break }
+        let .Some(signal) = std.sys.Signals.try_recv(signals) ?? .None else { continue }
+        received = .Some(signal)
+        // The terminal has already interrupted everything in its foreground.
+        if !(git.terminal && signal == .Int) { std.sys.Process.kill(child.pid().to_u64(), signal.number()) ?? () }
+    }
+    let status = child.close_exit() catch { error => fail refused("cannot wait for git: ${error.kind}") }
+    if received.is_none() { received = std.sys.Signals.try_recv(signals) ?? .None }
+    if received is .Some(signal) {
+        fail kit.Failed { kind: SIGNALLED, message: "stopped by a signal", code: 128 + signal.number().to_u8() }
+    }
+    match status {
+        .Code(code) => code,
+        .Signal(number) => 128 + number,
+        .Unknown => fail refused("git ended abnormally"),
+    }
+}
+
+/// The variables git may see, as `NAME=value`.
+priv fn kept_environment() -> Vec<str> needs { std.sys.Env } {
+    let kept: Vec<str> = []
+    for entry in std.os.environ_bytes() {
+        let text = std.bytes.to_str(entry) ?? ""
+        let name = text[0..text.find("=") ?? 0]
+        if name.starts_with("LC_") || one_of(name, [
+            "PATH", "HOME", "USER", "LOGNAME", "LANG", "LANGUAGE", "TZ", "TERM", "TMPDIR", "XDG_CONFIG_HOME",
+        ]) { kept.push(text.clone()) }
+    }
+    kept
+}
+
+fn private_config(bare: bool, format: str, storage: str) -> str {
+    let version: u64 = if format.is_empty() && storage.is_empty() { 0 } else { 1 }
+    let text = "[core]\n\tbare = $bare\n\trepositoryformatversion = $version\n"
+    if version == 1 { text.push("[extensions]\n") }
+    if !format.is_empty() { text.push("\tobjectformat = $format\n") }
+    if !storage.is_empty() { text.push("\trefstorage = $storage\n") }
+    text
+}
+
+priv fn link_repository(common: str, directory: str) needs { std.sys.Fs } fails { kit.Failed } {
+    try {
+        for name in LINKED { std.sys.Fs.symlink("$common/$name", "$directory/$name")? }
+        std.sys.Fs.create_dir("$directory/info")?
+        std.sys.Fs.symlink("$common/info/exclude", "$directory/info/exclude")?
+    } catch { error => fail refused("cannot link the repository into $directory: ${error.kind}") }
+}
+
+fn is_config_key(key: str) -> bool {
+    for byte in std.bytes.of_str(key) {
+        let fine = (byte >= 'a' && byte <= 'z') || (byte >= 'A' && byte <= 'Z') || (byte >= '0' && byte <= '9') || byte == '.' || byte == '-'
+        if !fine { return false }
+    }
+    !key.is_empty() && !key.starts_with(".") && !key.starts_with("-")
+}
+
+priv fn write(path: str, bytes: [u8]) needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.write(path, bytes.to_vec()) catch { error => fail refused("cannot write $path: ${error.kind}") }
+}
+
+fn one_of(text: str, words: [str]) -> bool {
+    for word in words { if word == text { return true } }
+    false
+}
