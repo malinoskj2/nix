@@ -23,7 +23,7 @@ let
     };
 
   # Blood's cache isn't kept: one from the library or another tool saves a 3-second build nothing.
-  workspace = name: members: {
+  workspace = name: packages: members: {
     nativeBuildInputs = [ blood ];
     env.BLOOD_OFFLINE = "1";
     unpackPhase = ''
@@ -37,6 +37,13 @@ let
           cp -r --no-preserve=mode ${source} ${member}
         '') members
       )}
+      ${lib.concatMapStrings (package: ''
+        cp -r --no-preserve=mode ${blood.packages}/pkg/${package} ${package}
+        find ${package} -name '*_tests.blood' -delete
+        # A build can't fetch, so Blood's package becomes another member of the workspace.
+        substituteInPlace ${name}/package.blood \
+          --replace-fail 'name: "${package}", source: .Blood' 'name: "${package}"'
+      '') packages}
       cd ${name}
       runHook postUnpack
     '';
@@ -62,7 +69,7 @@ let
       description,
     }:
     stdenvNoCC.mkDerivation (
-      workspace pname (membersOf [ ] // { ${pname} = withTests directory; })
+      workspace pname [ ] (membersOf [ ] // { ${pname} = withTests directory; })
       // {
         name = pname;
         buildPhase = testPhase;
@@ -86,6 +93,8 @@ let
       runtimeEnv ? { },
       libraries ? [ ],
       passesArguments ? false,
+      # Blood's own packages that package.blood takes with `source: .Blood`.
+      packages ? [ ],
       # More checks for passthru.tests, given the built tool.
       tests ? _: { },
     }:
@@ -105,7 +114,7 @@ let
           ]) runtimeEnv
         );
       tool = stdenvNoCC.mkDerivation (
-        workspace pname (membersOf libraries // { ${pname} = withoutTests directory; })
+        workspace pname packages (membersOf libraries // { ${pname} = withoutTests directory; })
         // {
           name = pname;
           nativeBuildInputs = [
@@ -127,7 +136,7 @@ let
           '';
           passthru.tests = tests tool // {
             unit = stdenvNoCC.mkDerivation (
-              workspace pname (membersOf libraries // { ${pname} = withTests directory; })
+              workspace pname packages (membersOf libraries // { ${pname} = withTests directory; })
               // {
                 name = "${pname}-tests";
                 nativeBuildInputs = [
@@ -153,7 +162,7 @@ let
     tool;
 in
 stdenvNoCC.mkDerivation (
-  workspace "kit" { kit = withTests ./.; }
+  workspace "kit" [ ] { kit = withTests ./.; }
   // {
     name = "blood-kit";
     buildPhase = testPhase;

@@ -79,6 +79,11 @@ there.
 Code that only some tools share goes in a library of its own, built with
 `blood-kit.buildLibrary`. A tool names it in `libraries` and in its `deps`.
 
+Blood has more packages, such as `toml`, outside its standard library. Depend on
+one with `source: .Blood` in `package.blood`, name it in `buildTool`'s `packages`
+so the Nix build gets it, and run `blood pkg lock` to record it in
+`pkgs/package.lock`.
+
 `pkgs/workspace.blood` joins the tools for work outside Nix. In a tool's folder,
 run `blood test`, `blood lint` and `blood build -o /tmp/tool`. Nix gives each tool
 only its own folder, its `libraries` and `kit`, so a change to one tool never rebuilds another:

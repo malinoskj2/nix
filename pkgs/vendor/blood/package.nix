@@ -1,6 +1,7 @@
 {
   lib,
   stdenv,
+  fetchFromGitHub,
   fetchurl,
   autoPatchelfHook,
   makeWrapper,
@@ -8,7 +9,7 @@
   llvmPackages,
 }:
 let
-  inherit (lib.importJSON ./source.json) version sha256;
+  inherit (lib.importJSON ./source.json) version sha256 packages;
   archives = {
     aarch64-linux = "linux-arm64";
     x86_64-linux = "linux-x86_64";
@@ -45,6 +46,15 @@ stdenv.mkDerivation (finalAttrs: {
       --set-default BLOOD_TOOLCHAIN_AUTO 0
     runHook postInstall
   '';
+
+  # Blood's own packages, such as pkg/toml, at this compiler's tag.
+  passthru.packages = fetchFromGitHub {
+    owner = "anomalyco";
+    repo = "blood";
+    tag = "v${version}";
+    sparseCheckout = [ "pkg" ];
+    hash = packages;
+  };
 
   passthru.tests.program = stdenv.mkDerivation {
     name = "blood-program-test";

@@ -28,7 +28,12 @@ x86_64=$(digest linux-x86_64)
 previous=$(<source.json)
 trap 'printf "%s\n" "$previous" >source.json; echo "update.sh: failed, restored source.json" >&2' ERR
 jq -n --arg version "$version" --arg arm64 "$arm64" --arg x86_64 "$x86_64" \
-  '{$version, sha256: {"aarch64-linux": $arm64, "x86_64-linux": $x86_64}}' >source.json
+  '{$version, packages: "", sha256: {"aarch64-linux": $arm64, "x86_64-linux": $x86_64}}' >source.json
+# Nix reports the hash of a fetch that has none.
+packages=$(nix build --no-link '../../..#blood.packages' 2>&1 | sed -n 's/^ *got: *//p' | head -n 1)
+[[ $packages == sha256-* ]]
+found=$(jq --arg packages "$packages" '.packages = $packages' source.json)
+printf '%s\n' "$found" >source.json
 # A machine can't build the other system's fetch, so check both downloads here.
 nix store prefetch-file --expected-hash "sha256:$arm64" "$release/blood-$version-linux-arm64.tar.gz"
 nix store prefetch-file --expected-hash "sha256:$x86_64" "$release/blood-$version-linux-x86_64.tar.gz"

@@ -519,13 +519,14 @@ Treat a bump as a hardware change and test it on the device.
   or arm64 Linux release that `source.json` names, with its precompiled `std`, and
   points it at Clang with LLD. Releases come almost daily and break code, so move it only when
   a project needs to: `pkgs/vendor/blood/update.sh [VERSION]` takes both digests from
-  the release's `SHA256SUMS.txt`, checks both archives against them, then builds the
-  package and
+  the release's `SHA256SUMS.txt`, checks both archives against them, hashes Blood's own
+  packages at that tag, then builds the package and
   `checks.x86_64-linux.blood`, which builds, tests and runs a program offline in
   the Nix sandbox. The same checks exist for `aarch64-linux` and need an arm64
   machine. Then build `checks.x86_64-linux.blood-kit` and each Blood tool's
   tests ([command-line-tools.md](command-line-tools.md)). Blood's own packages lock
-  to the compiler's version, so run `blood pkg update` in projects that use them.
+  to the compiler's version, so run `blood pkg update` in projects that use them, which
+  includes [`pkgs/`](../pkgs) here (`package.lock`).
   The wrapper sets
   `BLOOD_TOOLCHAIN_AUTO=0`, so a project that pins another version gets an error
   rather than a download.
