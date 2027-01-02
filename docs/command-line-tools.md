@@ -85,8 +85,10 @@ nix build '.#game-latency-check.tests.unit'
 ```
 
 `tests.unit` runs the tool's tests and lints, then checks help, refused options,
-exit codes and JSON errors on the built program. Add it to `flake/checks.nix`,
-for both systems if `mac-vm` or `pi` installs the tool.
+exit codes and JSON errors on the built program. A tool that hands its whole
+command line to another program sets `passesArguments = true` in `buildTool`, which
+skips those last checks. Add `tests.unit` to `flake/checks.nix`, for both systems
+if `mac-vm` or `pi` installs the tool.
 
 Blood moves only when someone moves it ([updating.md](updating.md)). Build every
 Blood tool's tests when you do.
