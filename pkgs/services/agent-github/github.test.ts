@@ -1393,11 +1393,11 @@ void test("R2: a failed automatic read-token revocation is retried, and expired 
   assert.equal(w.fake.failRevoke, 0, "the deadline's revocation and one retry failed");
   assert.ok(w.fake.revoked.includes(hash(minted["token"])), "the next retry revoked it");
 
-  w.fake.tokenLifetime = 400;
+  w.fake.tokenLifetime = 3_000;
   w.fake.failRevoke = 1_000_000;
   for (let index = 0; index < 20; index++) assert.equal((await w.ask("kanna", { op: "read-token", repo: REPO }))["ok"], true);
   assert.match(error(await w.ask("kanna", { op: "read-token", repo: REPO })), /too many read tokens/);
-  await sleep(900);
+  await sleep(3_500);
   w.fake.failRevoke = 0;
   w.fake.tokenLifetime = 3600_000;
   assert.equal((await w.ask("kanna", { op: "read-token", repo: REPO }))["ok"], true, "tokens past their upstream expiry no longer count");

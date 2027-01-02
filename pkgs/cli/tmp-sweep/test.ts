@@ -444,11 +444,12 @@ test("archives an entry of thousands of files, each as its bytes hash", () => {
   put(path.join(dir, "big.bin"), "0123456789abcdef".repeat(200_000), 45);
   put(path.join(dir, `${"n".repeat(200)} é.txt`), "long name", 45);
   fs.symlinkSync("t".repeat(300), path.join(dir, "long-link"));
-  ageTree(path.join(f.tmp, "many"), 45);
   const hashes = execFileSync("bash", ["-c", `cd '${f.repo}' && find .tmp/many -type f -exec sha256sum -- {} + | LC_ALL=C sort`], {
     encoding: "utf8",
     maxBuffer: 1 << 26,
   });
+  // After the hashing, since reading a file can update its access time.
+  ageTree(path.join(f.tmp, "many"), 45);
   const s = sweep(f);
   assert.equal(s.status, 0, s.output.slice(-2000));
   assert.ok(!exists(f, "many"), s.output.slice(-2000));
