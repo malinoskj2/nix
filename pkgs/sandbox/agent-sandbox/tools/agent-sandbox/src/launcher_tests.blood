@@ -13,6 +13,8 @@ test "an agent's option or the first plain word ends the launcher's own argument
     let (none, literal) = split_arguments(["--", "--codex"])
     assert none.is_empty()
     assert literal == ["--codex"]
+    assert split_arguments(["help"]) == (["help"], [])
+    assert split_arguments(["--", "help"]) == ([], ["help"])
 }
 
 test "a model is a provider and a name without spaces or control characters" {

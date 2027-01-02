@@ -14,6 +14,7 @@ priv struct Args {
 @derive(std.Json)
 priv struct Greeting { text: str }
 
+@derive(Eq)
 priv struct Ran { code: u8, stdout: str, stderr: str }
 
 priv fn greet(args: Args) needs { std.sys.Stdio } fails { kit.Failed } {
@@ -56,13 +57,21 @@ priv enum Action {
     Up
 }
 
-test "a lone help is --help unless the tool takes the word" {
+test "a lone help is --help even where the tool takes a word" {
     provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
         std.sys.Env.Test.push_arg("help")
         assert kit.run<Action>("count") { _ => .Ok(()) } == 0
         assert std.sys.Stdio.Capture.stdout_text()?.contains("Usage: count <COMMAND>")
     }
-    assert run(["help"])?.stdout == "hi help\n"
+    assert run(["help"])? == run(["--help"])?
+    assert run(["--", "help"])?.stdout == "hi help\n"
+    assert run(["help", "--word=yo"])?.stdout == "yo help\n"
+}
+
+test "a repeated option is refused, and a repeated flag counts once" {
+    let refused = run(["ana", "--word=yo", "--word=hey"])?
+    assert refused.code == 2 && refused.stdout == ""
+    assert run(["ana", "--json", "--json"])? == run(["ana", "--json"])?
 }
 
 test "a failure exits 1 and names the tool" {

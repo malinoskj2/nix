@@ -17,12 +17,13 @@ pub fn run_for_code<T: cli.Command>(name: str, body: T -> Result<u8, Failed>) ->
 }
 
 /// Like `run_for_code`, for a tool that changes its command line before it's parsed, such as one that
-/// marks where another program's arguments begin.
+/// marks where another program's arguments begin. A lone `help` is `--help` even for a tool that could
+/// take the word, so asking for help never starts anything; `-- help` is the word itself.
 @inline
 pub fn run_args_for_code<T: cli.Command>(name: str, given: [str], body: T -> Result<u8, Failed>) -> u8
     needs { std.sys.Stdio }
 {
-    let args = asked_for_help<T>(name, given)
+    let args: Vec<str> = if given.len() == 1 && given[0] == "help" { ["--help"] } else { given.to_vec() }
     let json = wants_json(args)
     if missing_value<T>(name, args) is .Some(stopped) {
         return report(name, json, usage("${refusal(stopped.message)}; run '$name --help'"))
@@ -38,14 +39,6 @@ pub fn run_args_for_code<T: cli.Command>(name: str, given: [str], body: T -> Res
             report(name, json, usage("${refusal(stopped.message)}; run '$name --help'"))
         },
     }
-}
-
-/// `args`, with a lone `help` as `--help` for a tool that has no other use for the word.
-priv fn asked_for_help<T: cli.Command>(name: str, args: [str]) -> Vec<str> {
-    if args.len() == 1 && args[0] == "help" && (try cli.parse_spec<T>(cli.describe<T>(name), args)) is .Err {
-        return ["--help"]
-    }
-    args.to_vec()
 }
 
 /// The refusal of an option whose value would be the next option. `cli` takes `--out --dry-run` as

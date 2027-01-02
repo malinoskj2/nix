@@ -20,10 +20,13 @@ Tools in another language stay in it until they are ported.
 ## Standard
 
 1. **Help.** `-h` and `--help` work at every level, print on stdout and exit 0.
-   `tool help` is the same as `tool --help`.
+   `tool help` is the same as `tool --help`, even for a tool whose argument could be
+   that word. Write `tool -- help` to mean the word. Only a tool that hands its words to
+   another program, such as `qwen-opencode`, passes `help` on.
    Help describes each command and option, gives the defaults and has an example.
-2. **Arguments.** Every argument is used or refused, including extra ones and
-   repeated options. A value that starts with `--`, or with one of the tool's short
+2. **Arguments.** Every argument is used or refused, including extra ones. An option
+   with a value is refused when it's repeated, unless it takes a list. Repeating an
+   on/off flag changes nothing. A value that starts with `--`, or with one of the tool's short
    options such as `-h`, is written `--option=value`. A tool that deletes, switches
    or stops something does nothing without arguments.
 3. **Exit codes.** 0 is success, 1 is a failure or findings, and 2 is a command
