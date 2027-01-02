@@ -16,7 +16,7 @@ test('only resolved paths inside the configured shared SSD caches can load', () 
 // OpenCode display names may change.
 const UNCENSORED_ENGINE = {
   'qwen4-35b-a3b-uncensored': '{"version":2,"models":[{"model":"/leased/qwen4-35b-a3b-uncensored/Qwen4-35B-A3B-Uncensored-NVFP4.basalt","alias":"qwen4-35b-a3b-uncensored","gpu":"0","max-context":262144,"max-running":1,"kv":"int8","vision":"dynamic","ple-io":"ram"}],"engine":{"drafter":"dflash2","resident-budget-gib":2,"vram-reserve-mib":2048},"server":{"host":"127.0.0.1","port":1234,"lazy":false,"image-remote-only":true}}',
-  'qwen4-35b-a3b-uncensored-nvme': '{"version":2,"models":[{"model":"/leased/qwen4-35b-a3b-uncensored/Qwen4-35B-A3B-Uncensored-NVFP4.basalt","alias":"qwen4-35b-a3b-uncensored-nvme","gpu":"0","max-context":262144,"max-running":1,"kv":"int8","vision":"dynamic","ple-io":"direct"}],"engine":{"drafter":"dflash2","resident-budget-gib":2,"vram-reserve-mib":2048},"server":{"host":"127.0.0.1","port":1234,"lazy":false,"image-remote-only":true}}',
+  'qwen4-35b-a3b-uncensored-nvme': '{"version":2,"models":[{"model":"/leased/qwen4-35b-a3b-uncensored/Qwen4-35B-A3B-Uncensored-NVFP4.basalt","alias":"qwen4-35b-a3b-uncensored-nvme","gpu":"0","max-context":262144,"max-running":4,"conversation-cache-mib":4096,"kv":"int8","vision":"dynamic","ple-io":"direct"}],"engine":{"drafter":"dflash2","resident-budget-gib":2,"vram-reserve-mib":2048},"server":{"host":"127.0.0.1","port":1234,"lazy":false,"image-remote-only":true}}',
 } as const
 const UNCENSORED_PROXY = {
   'qwen4-35b-a3b-uncensored': `{"name":"qwen4-35b-a3b-uncensored","cmd":"'/bin/node' '/runtime/main.mjs' 'load' 'qwen4-35b-a3b-uncensored' '\${PORT}'","proxy":"http://127.0.0.1:\${PORT}","checkEndpoint":"/health","ttl":900,"unloadTimeout":30}`,
@@ -40,24 +40,24 @@ test('the uncensored aliases generate the same engine, proxy and OpenCode config
   assert.throws(() => parseAlias('qwen4-35b-a3b'))
 })
 
-const aktorEngine = (alias: string, pleIo: string) => ({
+const aktorEngine = (alias: string, pleIo: string, running: object) => ({
   version: 2,
   models: [{
     model: '/leased/qwen4-35b-a3b-aktor-bq6k/Qwen4-35B-A3B-NVFP4.basalt', alias, gpu: '0',
-    'max-context': 262144, 'max-running': 1, kv: 'int8', vision: 'dynamic', 'ple-io': pleIo,
+    'max-context': 262144, ...running, kv: 'int8', vision: 'dynamic', 'ple-io': pleIo,
     'resident-experts': true, 'kv-resident': 0, 'expert-profile': '/leased/qwen4-35b-a3b-aktor-bq6k/qwen4exp-40x256.prof',
     spec: 8, exp: 'df2_max_t=8,df2_solo_policy=0',
   }],
   server: { host: '127.0.0.1', port: 1234, lazy: false, 'image-remote-only': true },
 })
 
-test('the aktor aliases serve Pack B-Q6K with the 32gb-5090 recipe at 262,144 tokens and one request, differing only in ple-io', () => {
+test('the aktor aliases serve Pack B-Q6K with the 32gb-5090 recipe at 262,144 tokens, differing only in ple-io and in the requests they serve', () => {
   for (const alias of [AKTOR_ALIAS, AKTOR_RAM_ALIAS]) {
     assert.deepEqual(packOf(alias), { alias: 'qwen4-35b-a3b-aktor-bq6k', file: 'Qwen4-35B-A3B-NVFP4.basalt', size: 46176596756 })
     assert.equal(parseAlias(alias), alias)
   }
-  assert.deepEqual(engineConfig('/leased', AKTOR_ALIAS, 1234), aktorEngine(AKTOR_ALIAS, 'direct'))
-  assert.deepEqual(engineConfig('/leased', AKTOR_RAM_ALIAS, 1234), aktorEngine(AKTOR_RAM_ALIAS, 'ram'))
+  assert.deepEqual(engineConfig('/leased', AKTOR_ALIAS, 1234), aktorEngine(AKTOR_ALIAS, 'direct', { 'max-running': 4, 'conversation-cache-mib': 4096 }))
+  assert.deepEqual(engineConfig('/leased', AKTOR_RAM_ALIAS, 1234), aktorEngine(AKTOR_RAM_ALIAS, 'ram', { 'max-running': 1 }))
   const opencode = JSON.parse(readFileSync(new URL('./opencode.json', import.meta.url), 'utf8')) as
     { providers: { 'local-basalt': { models: Record<string, { name: string }> } } }
   const models = opencode.providers['local-basalt'].models
@@ -65,6 +65,20 @@ test('the aktor aliases serve Pack B-Q6K with the 32gb-5090 recipe at 262,144 to
   for (const alias of [AKTOR_ALIAS, AKTOR_RAM_ALIAS]) assert.deepEqual({ ...models[alias], name: '' }, { ...models[ALIASES[1]], name: '' })
   assert.equal(models[AKTOR_ALIAS]?.name, 'Qwen 4 aktor NVMe')
   assert.equal(models[AKTOR_RAM_ALIAS]?.name, 'Qwen 4 aktor RAM')
+})
+
+test('the four NVMe aliases serve four requests from a growing KV pool with a 4 GiB conversation cache, and no other alias changes', () => {
+  const entry = (alias: typeof ALIASES[number]) => (engineConfig('/leased', alias, 1234) as { models: [Record<string, unknown>] }).models[0]
+  for (const alias of ['qwen4-35b-a3b-uncensored-nvme', NVME_12G_ALIAS, AKTOR_ALIAS, AKTOR_12G_ALIAS] as const) {
+    assert.equal(entry(alias)['max-context'], 262144)
+    assert.equal(entry(alias)['max-running'], 4)
+    assert.equal(entry(alias)['conversation-cache-mib'], 4096)
+    assert(!('kv-pool' in entry(alias)))
+  }
+  for (const [alias, running] of [[PACK_ALIAS, 1], [AKTOR_RAM_ALIAS, 1], [MUSE_ALIAS, 4], [MUSE_UNCENSORED_ALIAS, 4]] as const) {
+    assert.equal(entry(alias)['max-running'], running)
+    assert(!('conversation-cache-mib' in entry(alias)))
+  }
 })
 
 test('each 12G alias is its NVMe alias with an exact 2,048-slot expert cache and GPU-only prompt reading', () => {

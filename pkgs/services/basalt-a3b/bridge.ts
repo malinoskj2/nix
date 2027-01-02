@@ -11,6 +11,9 @@ const ROUTES = new Map([
   ['/v1/models', 'GET'],
 ])
 const FORWARDED = ['accept', 'content-type', 'content-length', 'user-agent'] as const
+// The session names OpenCode sends that Basalt reads to return a turn to the slot holding its conversation.
+const SESSION_HEADERS = ['x-opencode-session-id', 'x-opencode-session', 'x-session-id', 'x-session-affinity'] as const
+const SESSION_ID = /^[A-Za-z0-9_-]{1,128}$/u
 const HOP_BY_HOP = new Set(['connection', 'keep-alive', 'proxy-connection', 'transfer-encoding', 'upgrade', 'trailer', 'te'])
 
 export interface BridgeOptions {
@@ -43,6 +46,10 @@ function requestHeaders(incoming: IncomingHttpHeaders, key: string, port: number
   for (const name of FORWARDED) {
     const value = incoming[name]
     if (value !== undefined) headers[name] = value
+  }
+  for (const name of SESSION_HEADERS) {
+    const value = incoming[name]
+    if (typeof value === 'string' && SESSION_ID.test(value)) headers[name] = value
   }
   return headers
 }

@@ -654,7 +654,8 @@ dedicated launcher to select it explicitly. Long-prompt tests peaked at
 `qwen-opencode --uncensored` and `qwen-prompt --model uncensored` serve Qwen 4
 35B-A3B Uncensored, the catalog's published Basalt pack, with Basalt 0.10.0, a
 256k context, an int8 KV cache and the per-layer embeddings read from the SSD,
-the settings of the `local-basalt` listener's NVMe alias.
+the settings of the `local-basalt` listener's NVMe alias, but for one request at
+a time.
 
 `qwen-opencode --bonsai` opens OpenCode with `local-qwen/ternary-bonsai-2.5-27b`.
 It uses the text-only Q2_0 GGUF with full GPU offload, one slot, Flash

@@ -32,11 +32,16 @@ export function isAktor(alias: Alias): alias is AktorAlias {
 }
 
 // The 12G aliases keep this many NVFP4 expert slots (about 1.69 MiB each) on the GPU and compute the rest on the CPU
-// pool, so the engine peaks near 12 GiB at full context: 4.5 GiB of other weights and drafter, 2.75 GiB of int8 KV,
+// pool, so the engine peaks near 12 GiB with one request at full context: 4.5 GiB of other weights and drafter, 2.75 GiB of int8 KV,
 // about 1.25 GiB of context, graphs and scratch, and 3.4 GiB of experts. An exact count is never trimmed: a start that
 // can't fit it fails.
 export const EXPERT_SLOTS_12G = 2048
 const LOW_VRAM = { 'expert-cache': EXPERT_SLOTS_12G, 'prefill-cpu-share': 0 }
+
+// The NVMe aliases serve OpenCode sessions side by side. Their slots share one KV pool that grows with use, so no slot
+// reserves a full context; a conversation that loses its place waits in this much RAM instead of being read again.
+const SHARED = { 'max-running': 4, 'conversation-cache-mib': 4096 }
+const SINGLE = { 'max-running': 1 }
 
 export const RESERVE_MIB = 2048
 
@@ -74,7 +79,7 @@ export function engineConfig(root: string, alias: Alias, port: number): object {
     version: 2,
     models: [{
       model: join(root, PACK_ALIAS, PACK_FILE), alias, gpu: '0',
-      'max-context': 262144, 'max-running': 1, kv: 'int8', vision: 'dynamic',
+      'max-context': 262144, ...(alias === PACK_ALIAS ? SINGLE : SHARED), kv: 'int8', vision: 'dynamic',
       'ple-io': alias === PACK_ALIAS ? 'ram' : 'direct',
       ...(alias === NVME_12G_ALIAS ? LOW_VRAM : {}),
     }],
@@ -84,7 +89,7 @@ export function engineConfig(root: string, alias: Alias, port: number): object {
   }
 }
 
-// aktor-lab's tools/start.sh --tier 32gb-5090 serving recipe, with the long context and a single request.
+// aktor-lab's tools/start.sh --tier 32gb-5090 serving recipe, with the long context.
 // The pack's bundled dflash2-nvfp4 drafter is selected by the engine itself under --spec 8.
 // The RAM alias stages the n-gram table in anonymous RAM and mlocks it instead of reading it from the SSD.
 function aktorConfig(root: string, alias: AktorAlias, port: number): object {
@@ -92,7 +97,7 @@ function aktorConfig(root: string, alias: AktorAlias, port: number): object {
     version: 2,
     models: [{
       model: join(root, AKTOR_PACK_ALIAS, AKTOR_PACK_FILE), alias, gpu: '0',
-      'max-context': 262144, 'max-running': 1, kv: 'int8', vision: 'dynamic',
+      'max-context': 262144, ...(alias === AKTOR_RAM_ALIAS ? SINGLE : SHARED), kv: 'int8', vision: 'dynamic',
       'ple-io': alias === AKTOR_RAM_ALIAS ? 'ram' : 'direct',
       'resident-experts': true, 'kv-resident': 0, 'expert-profile': join(root, AKTOR_PACK_ALIAS, AKTOR_PROFILE_FILE),
       spec: 8, exp: 'df2_max_t=8,df2_solo_policy=0',

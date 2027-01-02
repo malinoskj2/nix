@@ -62,17 +62,47 @@ video decoder. The
 keeps version 2 packs and configuration files. The measurements on this page
 were taken on 0.7.1 and 0.7.2.
 
-Both modes configure DFlash 2, int8 KV, 262,144 context tokens, one request
-at a time (`max-running 1`), dynamic vision, and a 2 GiB resident RAM budget.
-`max-running 1` is 0.7.2's default, but the profile states it: before 0.7.2
-the engine reserved 64 batch slots, 3.9 GiB of VRAM that kept two expert
-slots out of the GPU cache. OpenCode advertises text, image,
+Both modes configure DFlash 2, int8 KV, 262,144 context tokens, dynamic
+vision, and a 2 GiB resident RAM budget. The RAM alias serves one request at a
+time (`max-running 1`), and the NVMe alias serves four
+([Several sessions at once](#several-sessions-at-once)). The profile always
+states the number: before 0.7.2 the engine reserved 64 batch slots, 3.9 GiB of
+VRAM that kept two expert slots out of the GPU cache. OpenCode advertises text, image,
 and video inputs, reasoning, tools, and up to 32,768 output tokens.
 These declarations describe the intended interface. Runtime validation of
 multimodal inputs is separate from text and file-tool checks.
 The backend enables `image-remote-only` with no file or URL allowlist.
 Media must use inline data URLs. Local paths, `file://` URLs, and arbitrary
 HTTP media URLs are refused even when the proxy forwards a loopback request.
+
+## Several sessions at once
+
+The four NVMe aliases (`qwen4-35b-a3b-uncensored-nvme`, `qwen4-35b-a3b-aktor`
+and their 12G versions) let several OpenCode sessions use the model together.
+This setup is unmeasured. Nobody has yet checked its speed, its peak VRAM and
+RAM, or how many long chats fit, and every figure on this page for these
+aliases was taken with one request at a time.
+
+- `max-running 4` runs up to four requests at once. A fifth waits.
+- `max-context 262144` is still the most one chat can use. The chats share one
+  pool of KV memory that grows as they do, so four full contexts are never
+  reserved. The profile leaves `kv-pool` at the engine's default for this. As
+  the pool grows it takes room from the experts kept on the GPU, so long chats
+  slow each other down. When the pool is full, idle chats move out first, then
+  new requests wait.
+- `conversation-cache-mib 4096` keeps chats that lost their place on the GPU in
+  up to 4 GiB of RAM, so their next turn doesn't read the whole chat again. The
+  engine keeps at most four there, and stores one only while 2.5 GiB of RAM
+  stays free. Basalt 0.10.0 page-locks this RAM, so it can't be swapped. It is
+  on top of the RAM figures below, and goes when the engine unloads.
+
+Each chat is matched to its place by the session ID OpenCode sends. OpenCode
+2.6.7 names it in `x-opencode-session-id`, and repeats it in
+`x-opencode-session`, `x-session-id` and `x-session-affinity`. In a subagent's
+request those three name the main chat instead. Both engines read
+`x-opencode-session-id` first, so a subagent counts as a chat of its own.
+
+The RAM aliases still run one request at a time without this cache.
 
 ## Host RAM
 
@@ -146,13 +176,15 @@ RTX 5090 setup, by Maxrio9 and Nipale-ai.
   `--expert-profile`, `--resident-experts`, `--kv int8`,
   `--spec 8` (the engine selects the bundled drafter itself) and
   `--exp df2_max_t=8,df2_solo_policy=0`, Basalt's default prefix caching,
-  and `--max-context 262144 --max-running 1`. At that context their script
-  also adds `--kv-resident 0`, and so does this profile.
+  and `--max-context 262144`. At that context their script also adds
+  `--kv-resident 0`, and so does this profile. The NVMe aliases serve
+  [four requests at once](#several-sessions-at-once), and the RAM alias one.
 - Differences from their launcher: `--vision dynamic` instead of their
   `off`, so the OpenCode entries keep image and video input; and
   `--ple-io` is fixed per alias instead of their `auto`, which would choose
   `ram` on `home`: `direct` for `qwen4-35b-a3b-aktor`, `ram` for
-  `qwen4-35b-a3b-aktor-ram`. Nothing else differs between the two.
+  `qwen4-35b-a3b-aktor-ram`. Apart from that and the number of requests, the
+  two are the same.
   No VRAM reserve or resident RAM budget is set, as in their recipe.
 
 The OpenCode entries have the same limits and capabilities as the other two.
@@ -195,8 +227,8 @@ MiB on both, of which about 3,300 MiB was there before the load.
 `qwen4-35b-a3b-uncensored-nvme-12g` and `qwen4-35b-a3b-aktor-12g` are
 `qwen4-35b-a3b-uncensored-nvme` and `qwen4-35b-a3b-aktor` with two engine
 settings added, for when a game or another job needs half the card. Pack,
-engine, drafter, int8 KV, 262,144 context tokens, vision and `ple-io` stay
-the same.
+engine, drafter, int8 KV, 262,144 context tokens, four requests at once, vision
+and `ple-io` stay the same.
 
 - `expert-cache 2048` keeps 2,048 of the 10,240 NVFP4 experts on the GPU, in
   the order the expert profile ranks them. The rest are computed on the CPU
@@ -218,8 +250,9 @@ The count comes from a 12 GiB target, with 13 GiB as the ceiling:
 | 2,048 expert slots at about 1.69 MiB | 3.4 |
 | Total | 11.9 |
 
-These are estimates; the peak still needs measuring at load and after a
-long prompt. Decode is slower than the full-VRAM aliases, since most routed
+These are estimates for one request at a time; the peak still needs measuring
+at load and after a long prompt. Serving four requests also needs larger
+buffers, which the table leaves out, so the peak may be higher. Decode is slower than the full-VRAM aliases, since most routed
 experts miss the GPU, and uses more CPU.
 
 ## Muse Glimmer 1.5
@@ -342,6 +375,11 @@ and the container's entrypoint forwards its own `127.0.0.1:8742` to the
 socket, so the provider's `baseURL` is the same on the host and in a sandbox.
 The key file isn't mounted: OpenCode in a sandbox finds no key, and the bridge
 discards any credentials a client sends and adds the host key itself.
+It passes on OpenCode's four session ID headers, `x-opencode-session-id`,
+`x-opencode-session`, `x-session-id` and `x-session-affinity`, so each
+sandboxed chat [keeps its place](#several-sessions-at-once). A session ID may
+have up to 128 letters, digits, `-` and `_`. The bridge drops any other value,
+and every header it doesn't know.
 
 The bridge forwards `POST /v1/chat/completions`, `POST /v1/completions` and
 `GET /v1/models` to `127.0.0.1:8742` and nothing else, so sandboxes can't

@@ -25,6 +25,8 @@ async function freePort(): Promise<number> {
   return address.port
 }
 
+const SESSION_HEADERS = ['x-opencode-session-id', 'x-opencode-session', 'x-session-id', 'x-session-affinity'] as const
+
 interface Seen { readonly method: string; readonly path: string; readonly headers: IncomingHttpHeaders; readonly body: string }
 
 interface Rig {
@@ -131,6 +133,35 @@ test('a sandbox OpenCode without the host key completes a tool turn through soca
     assert.equal(entry.method, 'POST')
     assert.equal(entry.path, '/v1/chat/completions')
     assert.equal(entry.headers.authorization, `Bearer ${state.key}`)
+    for (const name of SESSION_HEADERS) assert.match(String(entry.headers[name]), /^ses_[A-Za-z0-9]+$/u, name)
+  }
+  assert.equal(new Set(state.seen.map(entry => entry.headers['x-opencode-session-id'])).size, 1)
+})
+
+test('the bridge forwards only well-formed OpenCode session names, and no credential beside them', { timeout: 20000 }, async t => {
+  const state = await rig(t)
+  const host = `127.0.0.1:${String(state.port)}`
+  const send = async (headers: Record<string, string>): Promise<IncomingHttpHeaders> => {
+    state.seen.length = 0
+    assert.equal((await call(state.port, { method: 'POST', path: '/v1/chat/completions', headers: { host, ...headers }, body: '{}' })).status, 200)
+    const [entry] = state.seen
+    assert(entry)
+    return entry.headers
+  }
+  const names = Object.fromEntries(SESSION_HEADERS.map((name, index) => [name, `ses_Session-${String(index)}`]))
+  const secret = randomBytes(12).toString('hex')
+  const dropped = ['cookie', 'proxy-authorization', 'x-api-key', 'x-opencode-ticket', 'x-opencode-org-id', 'x-opencode-project',
+    'x-parent-session-id', 'x-opencode-parent-session-id', 'x-session-conversations', 'x-session-token', 'x-forwarded-for']
+  const forwarded = await send({ ...names, authorization: `Bearer ${secret}`, ...Object.fromEntries(dropped.map(name => [name, secret])) })
+  for (const [name, value] of Object.entries(names)) assert.equal(forwarded[name], value)
+  for (const name of dropped) assert.equal(forwarded[name], undefined, name)
+  assert.equal(forwarded.authorization, `Bearer ${state.key}`)
+  assert(!JSON.stringify(forwarded).includes(secret))
+
+  const longest = 's'.repeat(128)
+  assert.equal((await send({ 'x-opencode-session-id': longest }))['x-opencode-session-id'], longest)
+  for (const value of ['', `${longest}s`, 'ses_a b', 'ses_a,ses_b', 'ses_a;b', 'ses_a/../b', `Bearer ${secret}`, 'ses_\u00e9']) {
+    for (const name of SESSION_HEADERS) assert.equal((await send({ [name]: value }))[name], undefined, `${name}: ${value}`)
   }
 })
 
