@@ -40,9 +40,7 @@ priv struct Refused { error: Refusal, fallback: str }
 pub fn main() -> u8 needs { kit.Http, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } { run() }
 
 fn run() -> u8 needs { kit.Http, std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Random, std.sys.Stdio } {
-    let code: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
-    let refused = kit.run<Args>(TOOL) { args => try { if !respond(args)? { code.store(1, .SeqCst) } } }
-    if refused != 0 { refused } else { code.load(.SeqCst).to_u8() }
+    kit.run_for_code<Args>(TOOL) { args => try { if respond(args)? { 0u8 } else { 1 } } }
 }
 
 /// Prints the answer, or why there is none, and says whether there was one.

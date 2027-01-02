@@ -31,13 +31,12 @@ priv fn run_in(root: str, fakes: Vec<Fake>, words: Vec<str>) -> Ran
     std.sys.write_text("$root/request.md", "Is this right?\n")?
     let path = std.sys.Env.var("PATH") ?? "/bin:/usr/bin"
     let host = Host { home: "$root/home", path: ["$root/bin"], environment: ["PATH=$path", "ROOT=$root"] }
-    let code: std.sync.Atomic<u64> = std.sync.Atomic.new(0)
     provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
         for word in ["--prompt-file", "$root/request.md", "--out", "$root/out"] { std.sys.Env.Test.push_arg(word) }
         for word in words { std.sys.Env.Test.push_arg(word.replace("ROOT", root)) }
-        let refused = kit.run<Args>(TOOL) { args => try { code.store(convene(args, host)?, .SeqCst) } }
+        let code = kit.run_for_code<Args>(TOOL) { args => try { convene(args, host)? } }
         Ran {
-            code: if refused != 0 { refused } else { code.load(.SeqCst).to_u8() },
+            code,
             stdout: std.sys.Stdio.Capture.stdout_text()?,
             stderr: std.sys.Stdio.Capture.stderr_text()?,
             answer: text_if_any("$root/out/gemini.md") ?? "",
