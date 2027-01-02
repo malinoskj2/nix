@@ -635,7 +635,7 @@ Treat a bump as a hardware change and test it on the device.
   graphql-js must stay on a major the schema package's `dependencies` allow.
 - **soulseek-rs.** [`pkgs/vendor/soulseek-rs/`](../pkgs/vendor/soulseek-rs) installs one
   release's static musl binary for x86_64 as `soulseek-rs-unwrapped`, behind a
-  Node wrapper that seeds `config.toml` with `shared_dirs = []`, reads the
+  Blood wrapper (`src/`) that seeds `config.toml` with `shared_dirs = []`, reads the
   login from `/run/secrets-agents/soulseek-{username,password}` (the password
   through `SOULSEEK_PASSWORD_CMD`, never argv) and runs `soulseek-rs daemon`
   under a watchdog that calls `daemon.stop` after two minutes with no queued

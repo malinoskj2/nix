@@ -1,0 +1,106 @@
+namespace soulseek
+
+@derive(Copy)
+priv struct Timing { poll_ms: u64, idle_ms: u64, grace_ms: u64 }
+
+fn timing() -> Timing needs { std.sys.Env } {
+    Timing {
+        poll_ms: milliseconds("SOULSEEK_IDLE_POLL_SECS", 10.0),
+        idle_ms: milliseconds("SOULSEEK_IDLE_TIMEOUT_SECS", 120.0),
+        grace_ms: milliseconds("SOULSEEK_STOP_GRACE_SECS", 5.0),
+    }
+}
+
+fn milliseconds(name: str, fallback: f64) -> u64 needs { std.sys.Env } {
+    let given = std.num.parse_f64(variable(name).trim()) ?? 0.0
+    let seconds = if given > 0.0 && given < 1_000_000_000.0 { given } else { fallback }
+    (seconds * 1000.0).to_u64()
+}
+
+fn note(message: str) needs { std.sys.Stdio } { std.sys.Stdio.eprintln("$TOOL watchdog: $message") }
+
+/// Runs the daemon until it ends, a signal comes, or it has been idle for two minutes.
+pub fn supervise(program: str, args: [str], environment: std.sys.EnvMap) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
+    fails { std.sys.IoError }
+{
+    let stops = Stops.watch()?
+    let code = try {
+        let child = start(program, args, environment)?
+        let watched = try watch(mut child, timing(), "${state_folder()}/daemon.sock", mut stops)
+        let exit = child.close_exit()?
+        if watched? { 0 } else { exit_code(exit) }
+    }
+    Stops.close(move stops)
+    code?
+}
+
+/// The kernel ends the daemon with the watchdog, even when the watchdog is killed outright.
+fn start(program: str, args: [str], environment: std.sys.EnvMap) -> std.sys.IoChild needs { std.sys.Process } fails { std.sys.IoError } {
+    let words: Vec<str> = ["setpriv", "--pdeathsig", "TERM", "--", program.clone()]
+    for arg in args { words.push(arg.clone()) }
+    let command = std.sys.argv_command(words)
+    command.env = .Some([
+        "${std.text.from_utf8_lossy(entry.key)}=${std.text.from_utf8_lossy(entry.value)}" for entry in environment.entries_bytes()
+    ])
+    std.sys.spawn_io(command, .{ stdin: .Inherit, stdout: .Inherit, stderr: .Inherit, own_group: false, reset_sigpipe: true })?
+}
+
+fn exit_code(exit: std.sys.Exit) -> u8 {
+    match exit {
+        .Code { code } => code,
+        .Signal { number } => 128 + number,
+        .Unknown => 1,
+    }
+}
+
+/// Waits for the daemon to end, and says whether the watchdog was what ended it.
+fn watch(mut child: std.sys.IoChild, timing: Timing, socket: str, mut stops: Stops) -> bool
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Process, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
+    fails { std.sys.IoError }
+{
+    let idle = std.time.Timer.start()
+    let asked = std.time.Timer.start()
+    loop {
+        let slice = std.num.min(timing.poll_ms * 1_000_000, SLICE_NS)
+        if child.wait_within(slice)?.is_some() { return false }
+        if stops.came() {
+            end_daemon(mut child, timing.grace_ms)?
+            return true
+        }
+        if asked.elapsed_ms() < timing.poll_ms { continue }
+        asked = std.time.Timer.start()
+        let busy = match try ask_daemon(socket, ["daemon.status", "download.list"], 5000, mut stops) {
+            .Ok(answers) => is_busy(answers[0], answers[1]),
+            .Err(_) => false,
+        }
+        if busy { idle = std.time.Timer.start(); continue }
+        if idle.elapsed_ms() < timing.idle_ms || stops.came() { continue }
+        note("idle for ${(idle.elapsed_ms() + 500) / 1000}s; stopping the daemon")
+        if !ask_to_stop(mut child, socket, timing.grace_ms, mut stops)? { end_daemon(mut child, timing.grace_ms)? }
+        return true
+    }
+}
+
+/// Asks the daemon to stop, and says whether it did within the grace time.
+fn ask_to_stop(mut child: std.sys.IoChild, socket: str, grace_ms: u64, mut stops: Stops) -> bool
+    needs { std.sys.Clock, std.sys.Net, std.sys.Poll, std.sys.Signals, std.sys.Stdio, std.sys.Unix }
+    fails { std.sys.IoError }
+{
+    if (try ask_daemon(socket, ["daemon.stop"], grace_ms, mut stops)) is .Err(silence) { note("daemon.stop failed: ${silence.reason}") }
+    if child.wait_within(grace_ms * 1_000_000)?.is_some() { return true }
+    note("the daemon ignored daemon.stop; sending SIGTERM")
+    false
+}
+
+fn end_daemon(mut child: std.sys.IoChild, grace_ms: u64) needs { std.sys.Process, std.sys.Stdio } fails { std.sys.IoError } {
+    send(child, .Term)
+    if child.wait_within(grace_ms * 1_000_000)?.is_some() { return }
+    note("the daemon ignored SIGTERM; sending SIGKILL")
+    std.sys.Process.kill(child.pid().to_u64(), 9) ?? ()
+    let _ = child.wait_within(grace_ms * 1_000_000)?
+}
+
+fn send(child: std.sys.IoChild, signal: std.sys.Signal) needs { std.sys.Process } {
+    std.sys.Process.kill(child.pid().to_u64(), signal.number()) ?? ()
+}

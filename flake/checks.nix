@@ -259,6 +259,7 @@
             gflow-cli = self'.packages.gflow-cli.tests.settings;
             gflow-cli-lease = self'.packages.gflow-cli.tests.lease;
             soulseek-rs = self'.packages.soulseek-rs.tests.watchdog;
+            soulseek-rs-wrapper = self'.packages.soulseek-rs.tests.unit;
             gdrive-eval = import ../hosts/common/optional/gdrive-eval-test.nix { inherit inputs pkgs; };
             memory-notifications =
               pkgs.runCommand "memory-notifications-tests" { nativeBuildInputs = [ pkgs.nodejs-slim ]; }

@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { test } from "node:test";
 
 const wrapper = process.argv[2] ?? process.env.SOULSEEK_WRAPPER;
-assert.ok(wrapper, "usage: node soulseek-rs.test.mts <wrapper.mts>");
+assert.ok(wrapper, "usage: node soulseek-rs.test.mts <soulseek-rs>");
 
 // A stand-in for soulseek-rs-unwrapped: it records its argv and env, and as `daemon` it serves
 // newline-delimited JSON-RPC on the state dir's socket from a state file the test rewrites.
@@ -101,11 +101,11 @@ function events(f: Fixture): string[] {
 }
 
 function run(f: Fixture, args: string[], input = "") {
-  return spawnSync(process.execPath, [wrapper!, ...args], { env: f.env, input, encoding: "utf8" });
+  return spawnSync(wrapper!, args, { env: f.env, input, encoding: "utf8" });
 }
 
 function start(f: Fixture, args: string[] = ["daemon"]) {
-  const child = spawn(process.execPath, [wrapper!, ...args], { env: f.env, stdio: ["ignore", "pipe", "pipe"] });
+  const child = spawn(wrapper!, args, { env: f.env, stdio: ["ignore", "pipe", "pipe"] });
   let stderr = "";
   child.stderr!.on("data", (d) => (stderr += d));
   const exit = new Promise<{ code: number | null; elapsed: number }>((resolve) => {
