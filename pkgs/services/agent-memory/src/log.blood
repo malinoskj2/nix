@@ -57,9 +57,9 @@ priv fn append_line(path: str, line: str) needs { std.sys.Fs } fails { std.sys.I
     std.sys.Fs.write_all(fd, "$line\n")?
     if std.sys.Fs.size(fd)? < EVENT_BYTES { return }
     let lines = text_of(path).trim().lines()
-    let text = ""
-    for i in lines.len() - std.num.min(lines.len(), EVENT_LINES)..lines.len() { text = "$text${lines[i]}\n" }
-    std.sys.Fs.write_atomic(path, text)?
+    let text = std.text.Builder.new()
+    for i in lines.len() - std.num.min(lines.len(), EVENT_LINES)..lines.len() { text.push_line(lines[i]) }
+    std.sys.Fs.write_atomic(path, text.finish())?
 }
 
 /// The newest `most` events since `since`, oldest first.
