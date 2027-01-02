@@ -1,13 +1,10 @@
 {
+  blood-kit,
   coreutils,
   ffmpeg,
   hyprland,
-  jq,
-  lib,
   pulseaudio,
   wf-recorder,
-  writeShellApplication,
-  writeShellScript,
 }:
 
 let
@@ -19,22 +16,15 @@ let
     '';
   });
 in
-writeShellApplication {
-  name = "monitor-recorder";
+blood-kit.buildTool {
+  pname = "monitor-recorder";
+  directory = ./.;
+  description = "Record a Hyprland monitor with NVIDIA NVENC and desktop and microphone audio";
   runtimeInputs = [
     coreutils
     ffmpeg
     hyprland
-    jq
     pulseaudio
     hyprlandRecorder
   ];
-  runtimeEnv.MONITOR_RECORDER_WORKER = writeShellScript "monitor-recorder-worker" (
-    builtins.readFile ./record.sh
-  );
-  text = builtins.readFile ./monitor-recorder.sh;
-  meta = {
-    description = "Record a Hyprland monitor with NVIDIA NVENC and desktop and microphone audio";
-    platforms = lib.platforms.linux;
-  };
 }

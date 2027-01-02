@@ -1,0 +1,113 @@
+namespace wallpaper
+
+const LIBRARY: str = "/nix/library"
+const OLD: str = "/nix/old-library"
+const SAVED: str = "/state/assignments.json"
+
+priv fn write_files(names: [str]) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.Fs.make_dir_all(LIBRARY)?
+    for name in names { std.sys.write_text("$LIBRARY/$name", "")? }
+}
+
+priv fn scan_text(owner: str, monitors: [str], assignments: str) -> str {
+    let names = std.text.join(["{\"name\":\"$name\"}" for name in monitors], ",")
+    let files = std.text.join(["{\"kind\":\"video\",\"path\":\"$LIBRARY/$name.mp4\"}" for name in ["a", "b", "c"]], ",")
+    "{\"discovery\":\"ok\",\"owner\":$owner,\"monitors\":[$names],\"assignments\":$assignments,\"files\":[$files,{\"kind\":\"image\",\"path\":\"$LIBRARY/still.jpg\"}]}"
+}
+
+priv fn library_of(videos: [str]) -> Library needs { std.sys.Fs } fails { std.sys.IoError } {
+    write_files(videos)?
+    let by_real: Map<str, str> = Map.new()
+    let by_name: Map<str, str> = Map.new()
+    for name in videos {
+        by_real.insert("$LIBRARY/$name", "$LIBRARY/$name")
+        by_name.insert(name.clone(), "$LIBRARY/$name")
+    }
+    Library { videos: ["$LIBRARY/$name" for name in videos], by_real, by_name }
+}
+
+priv fn planned(library: Library, assignments: str, monitors: [str], missing: bool) -> str
+    needs { std.sys.Fs }
+    fails { std.json.Bad }
+{
+    let current = std.json.decode<Map<str, std.json.Value>>(assignments)?
+    std.text.join(["${p.monitor}=${base_name(p.video)}" for p in library.plan(current, monitors.to_vec(), missing)], " ")
+}
+
+test "monitors get different videos that also differ from their last one" {
+    provide { std.sys.MemFs } {
+        let library = library_of(["a", "b", "c"])?
+        assert planned(library, "{}", ["one", "two", "three"], false)? == "one=a two=b three=c"
+        assert planned(library, "{\"one\":\"$LIBRARY/a\"}", ["one", "two"], false)? == "one=b two=a"
+        assert planned(library, "{\"two\":\"$LIBRARY/a\"}", ["one"], false)? == "one=b"
+        assert planned(library, "{}", ["one", "two", "three", "four"], false)? == "one=a two=b three=c four=a"
+        let single = library_of(["a"])?
+        assert planned(single, "{\"one\":\"$LIBRARY/a\"}", ["one"], false)? == "one=a"
+    }
+}
+
+test "missing keeps playable wallpapers and follows a name to the new library" {
+    provide { std.sys.MemFs } {
+        let library = library_of(["a", "b", "c"])?
+        assert planned(library, "{\"one\":\"$LIBRARY/a\"}", ["one", "two"], true)? == "two=b"
+        assert planned(library, "{\"one\":\"$OLD/b\",\"two\":\"$OLD/gone\"}", ["one", "two", "three"], true)? == "one=b two=a three=c"
+    }
+}
+
+priv struct Ran { code: u8, stdout: str, stderr: str }
+
+priv fn run(args: [str], answers: Vec<kit.Answer>, saved_at: str) -> Ran needs { std.sys.Fs } fails { std.Malformed } {
+    provide { kit.Scripted(answers.clone()), std.sys.Clock.Test, std.sys.Env.Test, std.sys.Random.Fixed, std.sys.Stdio.Capture } {
+        for arg in args { std.sys.Env.Test.push_arg(arg) }
+        std.sys.Env.Test.set("WALLPAPER_ASSIGNMENTS", saved_at)
+        std.sys.Env.Test.set("WALLPAPER_RANDOMIZE_ATTEMPTS", "3")
+        let code = kit.run<Args>(TOOL) { args => try randomize(args) }
+        Ran { code, stdout: std.sys.Stdio.Capture.stdout_text()?, stderr: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+test "the running owner is asked, and its refusal is a failure" {
+    provide { std.sys.MemFs } {
+        write_files(["a.mp4", "b.mp4", "c.mp4", "still.jpg"])?
+        let scan = scan_text("\"tohru\"", ["DP-1", "DP-2"], "{\"DP-1\":\"$LIBRARY/a.mp4\",\"DP-2\":\"$OLD/b.mp4\"}")
+        let accepted: Vec<kit.Answer> = [
+            .{ command: "tohru-wallpaper scan", stdout: scan.clone() },
+            .{ command: "tohru-wallpaper apply-missing DP-2 $LIBRARY/b.mp4", stdout: "{}" },
+        ]
+        let missing = run(["--missing"], accepted, "")?
+        assert missing.code == 0 && missing.stdout == "" && missing.stderr == ""
+        let refused: Vec<kit.Answer> = [
+            .{ command: "tohru-wallpaper scan", stdout: scan.clone() },
+            .{ command: "tohru-wallpaper apply-missing DP-2 $LIBRARY/b.mp4", code: 1, stderr: "busy\n" },
+        ]
+        let failed = run(["--missing"], refused, "")?
+        assert failed.code == 1 && failed.stderr.contains("DP-2: tohru-wallpaper exited with status 1: busy\n")
+    }
+}
+
+test "without an owner the picks are merged into its assignments" {
+    provide { std.sys.MemFs } {
+        write_files(["a.mp4", "b.mp4", "c.mp4", "still.jpg"])?
+        std.sys.Fs.make_dir_all("/state")?
+        std.sys.write_text(SAVED, "{\"assignments\":{\"HDMI-1\":\"$LIBRARY/a.mp4\",\"DP-1\":\"$OLD/c.mp4\"}}")?
+        let answers: Vec<kit.Answer> = [.{ command: "tohru-wallpaper scan", stdout: scan_text("null", ["DP-1"], "{}") }]
+        let saved = run(["--missing"], answers, SAVED)?
+        assert saved.code == 0 && saved.stderr == "$TOOL: the owner is not running; saved for its next start\n"
+        let wanted = "{\n  \"assignments\": {\n    \"HDMI-1\": \"$LIBRARY/a.mp4\",\n    \"DP-1\": \"$LIBRARY/c.mp4\"\n  }\n}\n"
+        assert std.sys.Fs.read_text(SAVED)? == wanted
+        let settled = run(["--missing"], answers, SAVED)?
+        assert settled.code == 0 && settled.stderr == ""
+        assert run([], answers, "")?.stderr.contains("WALLPAPER_ASSIGNMENTS is unset")
+    }
+}
+
+test "an unusable output list is retried, then named" {
+    provide { std.sys.MemFs } {
+        let empty: Vec<kit.Answer> = [.{ command: "tohru-wallpaper scan", stdout: scan_text("null", [], "{}") }]
+        assert run([], empty, SAVED)?.stderr == "$TOOL: no usable output list from tohru-wallpaper scan: it lists no monitors\n"
+        let other: Vec<kit.Answer> = [.{ command: "tohru-wallpaper scan", stdout: scan_text("null", ["DP-1"], "{}") }]
+        let unknown = run(["DP-9"], other, SAVED)?
+        assert unknown.code == 1 && unknown.stderr.contains("no monitor 'DP-9', only DP-1")
+        assert run(["--bogus"], other, SAVED)?.code == 2
+    }
+}

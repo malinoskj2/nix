@@ -50,15 +50,30 @@ priv fn asked_for_help<T: cli.Command>(name: str, args: [str]) -> Vec<str> {
 
 /// The refusal of an option whose value would be the next option. `cli` takes `--out --dry-run` as
 /// a file named `--dry-run` and drops the flag, so such a value has to be written `--out=--dry-run`.
+/// A single dash starts an option only when the tool has that letter: `-h` always, but `-draft 1`
+/// can be a file name, and a negative number or a lone `-` is a value.
 priv fn missing_value<T: cli.Command>(name: str, args: [str]) -> Option<cli.Usage> {
     for i in 1..args.len() {
         if args[i - 1] == "--" { return .None }
-        if !args[i].starts_with("--") || args[i] == "--" { continue }
+        if !args[i].starts_with("-") || args[i] == "-" || args[i] == "--" { continue }
         if (try cli.parse_spec<T>(cli.describe<T>(name), args[0..i])) is .Err(stopped) {
-            if stopped.kind is .Error(reason) && reason is .MissingValue { return .Some(stopped.clone()) }
+            if stopped.kind is .Error(reason) && reason is .MissingValue {
+                if args[i].starts_with("--") || has_short<T>(name, args[0..i - 1], args[i]) { return .Some(stopped.clone()) }
+            }
         }
     }
     .None
+}
+
+/// Whether the command that `before` leads to has the short option that `arg` starts with.
+priv fn has_short<T: cli.Command>(name: str, before: [str], arg: str) -> bool {
+    if !std.text.is_ascii_alpha(arg.byte(1)) { return false }
+    let args = before.to_vec()
+    args.push(arg[0..2].clone())
+    if (try cli.parse_spec<T>(cli.describe<T>(name), args)) is .Err(stopped) {
+        if stopped.kind is .Error(reason) && reason is .UnknownFlag { return false }
+    }
+    true
 }
 
 /// The reason in a refusal, which `cli` words as an `error:` paragraph before its tips and usage.

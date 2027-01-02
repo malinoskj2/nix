@@ -1,0 +1,143 @@
+namespace web
+
+@derive(std.Json)
+pub struct Alias { pub label: str, pub url: str }
+
+@derive(std.Json)
+pub struct Entry {
+    pub port: u64
+    pub via: str
+    pub url: str
+    pub status: u64
+    pub content_type: str
+    pub title: str
+    pub upstream: str
+    pub label: str
+    pub containers: Vec<str>
+    pub units: Vec<str>
+    pub processes: Vec<str>
+    pub aliases: Vec<Alias>
+}
+
+/// An entry and the key it shares with the other addresses of the same page.
+pub struct Listed { pub entry: Entry, pub same: str }
+
+/// The pages worth showing, each on its own. Two addresses are the same page when they answer the
+/// same on the same port and either both are the listener itself or both proxy to one upstream.
+/// Sites without an upstream stay apart, since different apps can serve one static shell.
+fn listed(
+    candidates: Vec<Candidate>,
+    direct: Vec<PortAnswer>,
+    tunneled: Vec<PortAnswer>,
+    sites: Vec<Site>,
+    pages: Vec<Option<Page>>,
+    lan: str,
+    api: bool,
+) -> Vec<Listed> {
+    let found: Vec<Listed> = []
+    for c in candidates {
+        let via: str = "direct"
+        let page = page_at(direct, c.port)
+        if page.is_none() {
+            via = "ssh"
+            page = page_at(tunneled, c.port)
+        }
+        let .Some(shown) = page else { continue }
+        if !is_shown(shown, api) { continue }
+        let entry = entry_of(shown, c.port, c.label)
+        entry.via = via
+        entry.containers = c.containers.clone()
+        entry.units = c.units.clone()
+        entry.processes = c.processes.clone()
+        found.push(Listed { entry, same: same_page(shown, c.port, "listener") })
+    }
+    for i in 0..sites.len() {
+        let .Some(page) = pages[i] else { continue }
+        if !is_shown(page, api) { continue }
+        let entry = entry_of(page, sites[i].port, sites[i].label)
+        entry.upstream = sites[i].upstream.clone()
+        entry.containers = [sites[i].proxy.clone()]
+        let is_listener = sites[i].host == lan && sites[i].path == "/"
+        let owner = if !entry.upstream.is_empty() { "upstream ${entry.upstream}" } else if is_listener { "listener" } else { "" }
+        found.push(Listed { entry, same: same_page(page, sites[i].port, owner) })
+    }
+    found
+}
+
+priv fn page_at(answers: Vec<PortAnswer>, port: u64) -> Option<Page> {
+    for a in answers { if a.port == port && a.outcome is .Answered { page } { return .Some(page.clone()) } }
+    .None
+}
+
+priv fn same_page(page: Page, port: u64, owner: str) -> str {
+    if page.hash.is_empty() || owner.is_empty() { page.url.clone() } else { "$port ${page.status} ${page.hash} $owner" }
+}
+
+priv fn is_shown(page: Page, api: bool) -> bool {
+    let kind = page.content_type.ascii_lower_str()
+    kind.contains("text/html") || kind.contains("application/xhtml") || (api && kind.contains("json"))
+}
+
+priv fn entry_of(page: Page, port: u64, label: str) -> Entry {
+    Entry {
+        port,
+        via: "direct",
+        url: page.url.clone(),
+        status: page.status,
+        content_type: page.content_type.clone(),
+        title: page.title.clone(),
+        upstream: "",
+        label: label.clone(),
+        containers: [],
+        units: [],
+        processes: [],
+        aliases: [],
+    }
+}
+
+/// One entry for each page, under its shortest named address, with the others as aliases.
+fn group(found: Vec<Listed>) -> Vec<Entry> {
+    let ordered = found.clone()
+    ordered.sort_by_key() { l => (is_numeric(host_of(l.entry.url)), l.entry.url.len()) }
+    let keys: Vec<str> = []
+    let entries: Vec<Entry> = []
+    for l in ordered {
+        let known = keys.find_index() { k => k == l.same }
+        match known {
+            .Some(i) => entries[i].aliases.push(Alias { label: l.entry.label.clone(), url: l.entry.url.clone() }),
+            .None => {
+                keys.push(l.same.clone())
+                entries.push(l.entry.clone())
+            },
+        }
+    }
+    entries.sort_by_key() { e => (e.label.clone(), e.port) }
+    entries
+}
+
+priv fn host_of(url: str) -> str {
+    let rest = (std.text.split_once(url, "://") catch { std.NotFound => return "" }).after
+    if rest.starts_with("[") { return rest[0..(rest.find("]") ?? rest.len())].clone() }
+    rest[0..std.text.skip_bytes(rest, 0) { b => b != ':' && b != '/' }].clone()
+}
+
+priv fn cells(entry: Entry) -> Vec<str> {
+    [
+        with_spaces(entry.label),
+        "${entry.port}",
+        if entry.title.is_empty() { "-" } else { entry.title.clone() },
+        if entry.via == "ssh" { "${with_spaces(entry.url)} (ssh)" } else { with_spaces(entry.url) },
+    ]
+}
+
+fn table(entries: Vec<Entry>) -> str {
+    let rows = [cells(e) for e in entries]
+    let widths: Vec<u64> = [0, 0, 0, 0]
+    for row in rows { for i in 0..row.len() { widths[i] = std.num.max(widths[i], row[i].char_count()) } }
+    let text: str = ""
+    for row in rows {
+        for i in 0..3 { text.push("${row[i]}${std.text.repeat(" ", widths[i] - row[i].char_count() + 2)}") }
+        text.push("${row[3]}\n")
+    }
+    text
+}

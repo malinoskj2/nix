@@ -1,0 +1,243 @@
+namespace offsets
+
+const BOOT: str = "11111111-2222-3333-4444-555555555555"
+const OTHER_BOOT: str = "11111111-2222-3333-4444-555555555556"
+const BIOS: [i64; 16] = [-1, -2, -3, -4, -5, -6, -7, -8, -9, -10, -11, -12, -13, 0, 3, -16]
+
+/// The SMU over an in-memory `/sys`: every command byte is answered the way the driver answers it,
+/// from the offsets in `/offsets`, and noted in `/traffic`.
+priv layer FakeSmu(move fault: str): std.sys.Fs needs { std.sys.Fs } {
+    fn write_all(fd: std.os.Fd, bytes: [u8]) fails { std.sys.IoError } {
+        std.sys.Fs.write_all(fd, bytes)?
+        if bytes.len() == 1 { answer(bytes[0], fault)? }
+    }
+    ..
+}
+
+priv fn answer(opcode: u8, fault: str) needs { std.sys.Fs } fails { std.sys.IoError } {
+    let packet = std.sys.Fs.read("$SMU/smu_args")?
+    assert packet.len() == 24
+    for i in 4..24 { assert packet[i] == 0 }
+    assert packet[2] % 16 == 0 && packet[3] % 16 == 0
+    let core = packet[3].to_u64() / 16 * 8 + packet[2].to_u64() / 16
+    let word = packet[0].to_i64() + packet[1].to_i64() * 256
+    let offset = if word >= 32_768 { word - 65_536 } else { word }
+    let traffic = std.sys.Fs.read_text("/traffic") ?? ""
+    std.sys.write_text("/traffic", "$traffic$opcode $core $offset\n")?
+    let status: Vec<u8> = [1, 0, 0, 0]
+    if opcode == READ_OFFSET {
+        assert offset == 0
+        let value = offset_at(core) & 0xffff
+        let response = Vec.filled<u8>(if fault == "short" { 23 } else { 24 }, 0)
+        response[0] = (value & 255).to_u8()
+        response[1] = (value >> 8).to_u8()
+        std.sys.Fs.write("$SMU/smu_args", response)?
+        if fault == "read" { status[0] = 255 }
+        if fault == "status" { status = [1] }
+    } else {
+        assert opcode == WRITE_OFFSET
+        if fault == "reject" && core == 1 {
+            status[0] = 253
+        } else if !(fault == "ignore" && core == 0) {
+            set_offset(core, offset)?
+            if fault == "drift" { set_offset(4, -33)? }
+        }
+    }
+    std.sys.Fs.write("$SMU/rsmu_cmd", status)?
+}
+
+priv fn offset_at(core: u64) -> i64 needs { std.sys.Fs } {
+    std.num.parse_i64(std.sys.Fs.read_text("/offsets/$core") ?? "") ?? 0
+}
+
+priv fn set_offset(core: u64, offset: i64) needs { std.sys.Fs } fails { std.sys.IoError } {
+    std.sys.write_text("/offsets/$core", "$offset")?
+}
+
+priv fn offsets_now() -> Vec<i64> needs { std.sys.Fs } { [offset_at(core) for core in 0..CORES] }
+
+priv fn cpuinfo() -> str {
+    let text: str = ""
+    for cpu in 0u64..32 {
+        text.push("processor\t: $cpu\nvendor_id\t: AuthenticAMD\ncpu family\t: 26\nmodel\t\t: 68\nmodel name\t: $PROCESSOR\n")
+        text.push("physical id\t: 0\ncore id\t\t: ${cpu % 16}\napicid\t\t: ${cpu % 16 * 2 + cpu / 16}\n\n")
+    }
+    text
+}
+
+priv fn write_machine() needs { std.sys.Fs } fails { std.sys.IoError } {
+    for dir in [SMU, "/proc/sys/kernel/random", "/offsets", "/run"] { std.sys.Fs.make_dir_all(dir)? }
+    std.sys.write_text("$SMU/smu_args", "")?
+    std.sys.write_text("$SMU/rsmu_cmd", "")?
+    std.sys.write_text("$SMU/codename", "23\n")?
+    std.sys.write_text("/proc/sys/kernel/random/boot_id", "$BOOT\n")?
+    std.sys.write_text("/proc/cpuinfo", cpuinfo())?
+    for core in 0..CORES { set_offset(core, BIOS[core])? }
+}
+
+priv struct Ran { code: u8, stdout: str, stderr: str, traffic: str }
+
+priv fn Ran.writes(ran: Ran) -> u64 {
+    let count: u64 = 0
+    for line in ran.traffic.lines() { if line.starts_with("6 ") { count += 1 } }
+    count
+}
+
+priv fn run_as(user: u32, line: str, fault: str) -> Ran needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } {
+    std.sys.write_text("/traffic", "")?
+    provide { FakeSmu(fault.clone()), std.sys.Env.Test, std.sys.Stdio.Capture, std.sys.Signals.Test } {
+        for word in std.text.split_whitespace(line) { std.sys.Env.Test.push_arg(word) }
+        let code = kit.run<Args>(TOOL) { args => try tune(args, .Some(user)) }
+        Ran {
+            code,
+            stdout: std.sys.Stdio.Capture.stdout_text()?,
+            stderr: std.sys.Stdio.Capture.stderr_text()?,
+            traffic: std.sys.Fs.read_text("/traffic")?,
+        }
+    }
+}
+
+priv fn run(line: str) -> Ran needs { std.sys.Fs } fails { std.sys.IoError, std.Malformed } { run_as(0, line, "")? }
+
+priv fn refuses(ran: Ran, code: u8, reason: str) -> bool { ran.code == code && ran.stderr.contains(reason) }
+
+priv fn verify_line(bios: [i64]) -> str { "verify-bios ${std.text.join(["$offset" for offset in bios], " ")}" }
+
+test "a refused command line never reaches the SMU" {
+    provide { std.sys.MemFs } {
+        write_machine()?
+        for id in ["-1", "16", "00", "08", "1+2", "18446744073709551616"] {
+            let ran = run("--apply core 0 -5 $id -4")?
+            assert refuses(ran, 2, "invalid physical core '$id'") && ran.traffic == ""
+        }
+        for offset in ["-51", "11", "1.2", "1e2", "+", "09", "1+2", "18446744073709551616"] {
+            for line in ["--apply all $offset", "--apply core 0 -5 1 $offset"] {
+                let ran = run(line)?
+                assert refuses(ran, 2, "invalid offset '$offset'") && ran.traffic == ""
+            }
+        }
+        let refusals = [
+            ("core 2 -1 2 -2", "duplicate core 2"),
+            ("core 8", "expected core"),
+            ("core", "expected core"),
+            ("verify-bios -1", "enter 16"),
+            ("all", "<OFFSET>"),
+            ("all -1 -2", "unexpected argument '-2'"),
+            ("show extra", "unexpected argument 'extra'"),
+            ("--apply", "--apply requires a change"),
+            ("--apply show", "--apply requires a change"),
+            ("${verify_line(BIOS)} --apply", "--apply requires a change"),
+            ("--apply all --3", "unexpected argument '--3'"),
+            ("bogus", "unexpected argument 'bogus'"),
+        ]
+        for refusal in refusals { assert refuses(run(refusal.0)?, 2, refusal.1) }
+        assert run("")?.stdout.contains("Usage: amd-co")
+        assert run("")?.code == 0
+    }
+}
+
+test "only root on a full 9950X3D with the mailbox gets through" {
+    provide { std.sys.MemFs } {
+        write_machine()?
+        let user = run_as(1000, "show", "")?
+        assert refuses(user, 1, "run with sudo") && user.traffic == ""
+        std.sys.write_text("/proc/cpuinfo", cpuinfo().replace("apicid\t\t: 31\n", "apicid\t\t: 30\n"))?
+        assert refuses(run("show")?, 1, "expected a 9950X3D")
+        std.sys.write_text("/proc/cpuinfo", cpuinfo())?
+        std.sys.write_text("$SMU/codename", "20\n")?
+        assert refuses(run("show")?, 1, "mailbox unavailable")
+    }
+}
+
+test "changes need the BIOS offsets verified in this boot" {
+    provide { std.sys.MemFs } {
+        write_machine()?
+        for line in ["--apply minus10", "--apply bios", "minus10"] {
+            let ran = run(line)?
+            assert refuses(ran, 1, "no verified BIOS") && ran.traffic == ""
+        }
+        let shown = run("show")?
+        assert shown.code == 0 && shown.stdout.ends_with("\n  15       ?     -16      -16\n")
+        set_offset(15, -22)?
+        assert refuses(run(verify_line(BIOS))?, 1, "core 15 reads -22, BIOS says -16. Possible runtime override")
+        set_offset(15, -16)?
+        for fault in ["read", "short", "status"] { assert refuses(run_as(0, verify_line(BIOS), fault)?, 1, "SMU") }
+        set_offset(1, 11)?
+        assert refuses(run(verify_line(BIOS))?, 1, "invalid offset '11'")
+        set_offset(1, -2)?
+        assert !std.sys.Fs.exists(baseline_path(BOOT))?
+        assert run(verify_line(BIOS))?.stdout == "Recorded verified BIOS offsets for this boot.\n"
+        let again = run(verify_line(BIOS))?
+        assert refuses(again, 1, "already recorded") && again.traffic == ""
+        let record = std.sys.Fs.read_text(baseline_path(BOOT))?
+        assert record == "a17d1007b5d26f80d4c83cf5ed7c735a09a40c50b7db0820219aab6916fff8d8 -1 -2 -3 -4 -5 -6 -7 -8 -9 -10 -11 -12 -13 0 3 -16\n"
+        std.sys.write_text(baseline_path(BOOT), record.replace(" -16\n", " -15\n"))?
+        assert refuses(run("--apply bios")?, 1, "corrupt or stale")
+        std.sys.write_text(baseline_path(BOOT), "bad\n")?
+        assert refuses(run("--apply bios")?, 1, "incomplete")
+        std.sys.write_text("/proc/sys/kernel/random/boot_id", "$OTHER_BOOT\n")?
+        assert refuses(run("--apply bios")?, 1, "no verified BIOS")
+        std.sys.write_text(baseline_path(OTHER_BOOT), record)?
+        let stale = run("--apply bios")?
+        assert refuses(stale, 1, "corrupt or stale") && stale.traffic == ""
+    }
+}
+
+test "only differing offsets are written and every one is checked" {
+    provide { std.sys.MemFs } {
+        write_machine()?
+        run(verify_line(BIOS))?
+        let preview = run("minus10")?
+        assert preview.stdout.contains("\n  15     -16     -16      -10\n") && preview.stdout.ends_with("Preview only. Use --apply to change runtime offsets.\n")
+        assert preview.writes() == 0 && offsets_now() == BIOS
+        let tens = Vec.filled<i64>(CORES, -10)
+        let applied = run("--apply minus10")?
+        assert applied.code == 0 && applied.stdout.ends_with("Verified all 16 runtime offsets.\n")
+        assert applied.writes() == 15 && offsets_now() == tens
+        assert run("--apply core 0 -50 8 +10 15 0")?.writes() == 3
+        assert offsets_now() == [-50, -10, -10, -10, -10, -10, -10, -10, 10, -10, -10, -10, -10, -10, -10, 0]
+        assert run("all -23 --apply")?.code == 0 && offsets_now() == Vec.filled<i64>(CORES, -23)
+        assert run("--apply bios")?.code == 0 && offsets_now() == BIOS
+        assert run("--apply bios")?.writes() == 0
+    }
+}
+
+test "a failed change stops at once and says offsets may have changed" {
+    provide { std.sys.MemFs } {
+        write_machine()?
+        run(verify_line(BIOS))?
+        let ignored = run_as(0, "--apply all -20", "ignore")?
+        assert refuses(ignored, 1, "core 0 readback mismatch: expected -20, got -1. Update incomplete.") && ignored.writes() == 1
+        let rejected = run_as(0, "--apply all -20", "reject")?
+        assert refuses(rejected, 1, "core 1 SMU command 0x06 failed (status fd000000). Update incomplete.")
+        assert rejected.writes() == 2 && offset_at(0) == -20 && offset_at(1) == -2
+        assert refuses(run_as(0, "--apply core 15 -5", "drift")?, 1, "core 4 readback mismatch")
+    }
+}
+
+test "a second command is refused while one runs" {
+    provide { std.sys.MemFs } {
+        write_machine()?
+        run("show")?
+        {
+            let held = open_state()?
+            defer std.sys.Fs.close_quiet(move held)
+            let second = run("show")?
+            assert refuses(second, 1, "another amd-co command is running") && second.traffic == ""
+        }
+        assert run("show")?.code == 0
+    }
+}
+
+test "a signal stops a change between two cores" {
+    provide { std.sys.MemFs, FakeSmu(""), std.sys.Signals.Test } {
+        write_machine()?
+        let signals = std.sys.Signals.open([.Int])?
+        defer std.sys.Signals.close(move signals) ?? ()
+        std.sys.Signals.Test.inject(.Int)
+        let current = BIOS.to_vec()
+        let stopped = try write_changes(mut current, Vec.filled<i64>(CORES, -20), signals)
+        assert stopped is .Err(failure) && failure.code == 130
+        assert offsets_now() == BIOS
+    }
+}

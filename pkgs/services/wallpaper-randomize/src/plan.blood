@@ -1,0 +1,77 @@
+namespace wallpaper
+
+pub struct Pick { pub monitor: str, pub video: str }
+
+/// The videos in the order they are tried, and every wallpaper by its real path and its name.
+pub struct Library {
+    pub videos: Vec<str>
+    pub by_real: Map<str, str>
+    pub by_name: Map<str, str>
+}
+
+fn open_library(files: [File]) -> Library needs { std.sys.Fs, std.sys.Random } fails { kit.Failed } {
+    let videos = [f.path.clone() for f in files if f.kind == "video"]
+    let seed = std.rand.below(std.u64.MAX) catch { e => fail kit.failed("cannot get random numbers: $e") }
+    let rng = std.rand.seeded(seed)
+    rng.shuffle(mut videos)
+    let by_real: Map<str, str> = Map.new()
+    let by_name: Map<str, str> = Map.new()
+    for file in files {
+        let .Some(real) = real_path(file.path) else { continue }
+        by_real.insert(real, file.path.clone())
+        by_name.insert(base_name(file.path), file.path.clone())
+    }
+    Library { videos, by_real, by_name }
+}
+
+/// A video for each of `monitors`, or with `missing` only for those without a playable wallpaper.
+/// One of those keeps its wallpaper's name when the library still has it, and otherwise a monitor
+/// gets a video that differs from its last one and, while there are enough, from the others'.
+fn Library.plan(library: Library, assignments: Map<str, std.json.Value>, monitors: Vec<str>, missing: bool) -> Vec<Pick>
+    needs { std.sys.Fs }
+{
+    let used: Set<str> = Set.new()
+    for monitor in assignments.keys_view() {
+        if missing || !monitors.contains(monitor) {
+            if library.playable(assigned(assignments, monitor)) is .Some(path) { used.insert(base_name(path)) }
+        }
+    }
+    let picks: Vec<Pick> = []
+    for monitor in monitors {
+        let current = assigned(assignments, monitor)
+        if missing && library.playable(current).is_some() { continue }
+        let last = base_name(current)
+        let kept: Option<str> = if missing { library.by_name.lookup(last) } else { .None }
+        let video = kept ?? library.next_video(last, used)
+        used.insert(base_name(video))
+        picks.push(Pick { monitor: monitor.clone(), video })
+    }
+    picks
+}
+
+/// An assignment counts only while it names a file the owner would still play: the library is a
+/// store path, so a changed library leaves older assignments pointing elsewhere.
+fn Library.playable(library: Library, path: str) -> Option<str> needs { std.sys.Fs } {
+    let .Some(real) = real_path(path) else { return .None }
+    library.by_real.lookup(real)
+}
+
+fn Library.next_video(library: Library, last: str, used: Set<str>) -> str {
+    for video in library.videos {
+        let name = base_name(video)
+        if name != last && !used.contains(name) { return video.clone() }
+    }
+    for video in library.videos { if base_name(video) != last { return video.clone() } }
+    library.videos[0].clone()
+}
+
+fn real_path(path: str) -> Option<str> needs { std.sys.Fs } {
+    if path.is_empty() { return .None }
+    let .Ok(real) = try std.sys.Fs.resolve(path) else { return .None }
+    if std.sys.Fs.exists(real) ?? false { .Some(real) } else { .None }
+}
+
+fn base_name(path: str) -> str {
+    let parts = path.split("/")
+    parts[parts.len() - 1].clone()
+}

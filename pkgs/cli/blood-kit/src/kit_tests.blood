@@ -97,7 +97,15 @@ test "an option is never another option's value" {
         let swallowed = run(["ana", word.clone(), "--json"])?
         assert swallowed.code == 2
         assert swallowed.stdout.contains("a value is required for")
+        for short in ["-h", "-w", "-wyo"] {
+            let refused = run(["ana", word.clone(), short.clone()])?
+            assert refused.code == 2 && refused.stdout == ""
+            assert refused.stderr.contains("a value is required for")
+        }
+        for value in ["-15", "-.5", "-", "-é", "-draft 1"] { assert run(["ana", word.clone(), value.clone()])?.stdout == "$value ana\n" }
     }
+    assert run(["ana", "--word=-h"])?.stdout == "-h ana\n"
+    assert run(["ana", "-w", "yo", "-h"])?.stdout.contains("Usage: greet")
     assert run(["ana", "--word", "yo"])?.stdout == "yo ana\n"
     assert run(["ana", "--word=--json"])?.stdout == "--json ana\n"
     assert run(["--", "--word"])?.stdout == "hi --word\n"

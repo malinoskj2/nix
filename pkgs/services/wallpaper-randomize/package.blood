@@ -1,0 +1,6 @@
+Package {
+    name: "wallpaper-randomize"
+    entry: "wallpaper.main"
+    caps: [.Clock, .Env, .Fs, .Process, .Random, .Stdio]
+    deps: [Dep { name: "kit", caps: [.Env, .Process, .Stdio] }]
+}

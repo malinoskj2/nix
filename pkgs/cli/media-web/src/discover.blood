@@ -1,0 +1,285 @@
+namespace web
+
+const PROC_UNITS: str = "exec timeout 10 grep -H -o '[^/]*\\.service' /proc/[0-9]*/cgroup"
+const HOST_CADDY: str = "command -v caddy >/dev/null && exec timeout 8 curl -s --max-time 3 http://127.0.0.1:2019/config/"
+const CONTAINER_CADDY: str = "wget -q -T 3 -O- http://127.0.0.1:2019/config/ 2>/dev/null || caddy adapt --config /etc/caddy/Caddyfile 2>/dev/null"
+const LONGEST_COMMAND: u64 = 10
+const TIMED_OUT: i32 = 124
+const NOT_FOUND: i32 = 127
+
+/// A port something listens on, with what is known about its owner.
+pub struct Candidate {
+    pub port: u64
+    pub containers: Vec<str>
+    pub units: Vec<str>
+    pub processes: Vec<str>
+    pub label: str
+    pub lan: bool
+    pub target: str
+}
+
+/// An address that a Caddy configuration serves. `upstream` is where it proxies to, if anywhere.
+pub struct Site {
+    pub proxy: str
+    pub host: str
+    pub path: str
+    pub port: u64
+    pub upstream: str
+    pub url: str
+    pub label: str
+}
+
+pub struct Discovery { pub candidates: Vec<Candidate>, pub sites: Vec<Site> }
+
+/// One address a port is bound to. A container has no process or pid, and a process no container.
+pub struct Binding {
+    pub port: u64
+    pub address: str
+    pub container: str = ""
+    pub process: str = ""
+    pub pid: str = ""
+}
+
+fn discover(host: str) -> Discovery needs { Machines, std.sys.Stdio } fails { kit.Failed } {
+    let ran = Machines.run(.There, [
+        ["timeout", "10", "ss", "-ltnpH"],
+        ["sh", "-c", PROC_UNITS],
+        ["timeout", "10", "docker", "ps", "--format", "{{.Names}}\t{{.Image}}\t{{.Ports}}"],
+        ["sh", "-c", HOST_CADDY],
+    ], LONGEST_COMMAND)?
+    if ran[0].code != 0 && ran[2].code != 0 { fail kit.failed("neither ss nor docker lists the ports of $host") }
+    if ran[0].code == NOT_FOUND { std.sys.Stdio.eprintln("$TOOL: ss is missing on $host") }
+    let bindings = listeners(text_of(ran[0]))
+    let containers = text_of(ran[2])
+    bindings.append_cloned(published(containers))
+    let sites: Vec<Site> = []
+    let proxies = caddy_containers(containers)
+    let asked: Vec<Vec<str>> = []
+    for name in proxies { asked.push(["timeout", "8", "docker", "exec", name.clone(), "sh", "-c", CONTAINER_CADDY]) }
+    let configs = Machines.run(.There, asked, LONGEST_COMMAND)?
+    for i in 0..proxies.len() { add_sites(mut sites, proxies[i], configs[i]) }
+    add_sites(mut sites, "caddy", ran[3])
+    Discovery { candidates: candidates(bindings, units(text_of(ran[1]))), sites: by_url(sites) }
+}
+
+priv fn text_of(ran: Ran) -> str { std.text.from_utf8_lossy(ran.stdout.view_of()) }
+
+priv fn add_sites(mut sites: Vec<Site>, proxy: str, config: Ran) needs { std.sys.Stdio } {
+    if config.code == TIMED_OUT { std.sys.Stdio.eprintln("$TOOL: skipped $proxy's Caddy config: timed out") }
+    let parsed: Option<std.json.Value> = try std.json.Value.parse_bytes(config.stdout.view_of())
+    if parsed is .Some(value) { sites.append_cloned(caddy_sites(proxy, value)) }
+}
+
+/// `address:port` at its last colon, since an IPv6 address has more of them.
+priv fn split_port(text: str) -> Option<(str, str)> {
+    let colon = text.rfind(":") catch { std.NotFound => return .None }
+    .Some((text[0..colon].clone(), text[colon + 1..text.len()].clone()))
+}
+
+fn listeners(text: str) -> Vec<Binding> {
+    let found: Vec<Binding> = []
+    for line in text.lines() {
+        let words = std.text.split_whitespace(line)
+        if words.len() < 4 { continue }
+        let .Some((address, digits)) = split_port(words[3]) else { continue }
+        let .Some(port) = number(digits) else { continue }
+        let owner = owner_of(line)
+        found.push(Binding { port, address: address.clone(), process: owner.0.clone(), pid: owner.1.clone() })
+    }
+    found
+}
+
+/// The first process in `users:(("name",pid=12,fd=3),…)` and its pid.
+priv fn owner_of(line: str) -> (str, str) {
+    let owner: Option<(str, str)> = try {
+        let users = std.text.split_once(line, "users:((\"")?
+        let name = std.text.split_once(users.after, "\",pid=")?
+        (name.before, leading_digits(name.after))
+    }
+    owner ?? ("", "")
+}
+
+priv fn leading_digits(text: str) -> str {
+    text[0..std.text.skip_bytes(text, 0) { b => b >= '0' && b <= '9' }].clone()
+}
+
+/// The systemd service of each pid, from lines such as `/proc/12/cgroup:docker.service`.
+fn units(text: str) -> Map<str, str> {
+    let found: Map<str, str> = Map.new()
+    for line in text.lines() {
+        if !line.starts_with("/proc/") || !line.ends_with(".service") { continue }
+        let pid = leading_digits(line["/proc/".len()..line.len()].clone())
+        let .Some((_, unit)) = split_port(line) else { continue }
+        found.insert(pid, unit[0..unit.len() - ".service".len()].clone())
+    }
+    found
+}
+
+/// The TCP ports that `docker ps` shows as published, with ranges spelled out.
+fn published(text: str) -> Vec<Binding> {
+    let found: Vec<Binding> = []
+    for line in text.lines() {
+        let fields = line.split("\t")
+        if fields.len() != 3 { continue }
+        for port in fields[2].split(", ") {
+            if !port.ends_with("/tcp") { continue }
+            let sides = std.text.split_once(port, "->") catch { std.NotFound => continue }
+            let .Some((address, range)) = split_port(sides.before) else { continue }
+            let ends = range.split("-")
+            let .Some(first) = number(ends[0]) else { continue }
+            let .Some(last) = number(ends[ends.len() - 1]) else { continue }
+            if last > 65535 { continue }
+            for p in first..last + 1 {
+                found.push(Binding { port: p, address: address.clone(), container: fields[0].clone() })
+            }
+        }
+    }
+    found
+}
+
+fn caddy_containers(text: str) -> Vec<str> {
+    let found: Vec<str> = []
+    for line in text.lines() {
+        let fields = line.split("\t")
+        if fields.len() == 3 && fields[1].contains("caddy") { found.push(fields[0].clone()) }
+    }
+    found
+}
+
+fn candidates(bindings: Vec<Binding>, units: Map<str, str>) -> Vec<Candidate> {
+    let ports = [b.port for b in bindings]
+    ports.sort_by_key() { p => p }
+    ports.dedup()
+    let found: Vec<Candidate> = []
+    for port in ports {
+        let addresses: Vec<str> = []
+        let containers: Vec<str> = []
+        let services: Vec<str> = []
+        let processes: Vec<str> = []
+        for b in bindings {
+            if b.port != port { continue }
+            addresses.push(b.address.clone())
+            if !b.container.is_empty() { containers.push(b.container.clone()) }
+            if units.get_cloned(b.pid) is .Some(unit) { services.push(unit) }
+            if !b.process.is_empty() { processes.push(b.process.clone()) }
+        }
+        tidy(mut addresses)
+        tidy(mut containers)
+        tidy(mut services)
+        tidy(mut processes)
+        let owners = containers.clone()
+        owners.append_cloned(services)
+        owners.append_cloned(processes)
+        found.push(Candidate {
+            port,
+            label: if owners.is_empty() { "port $port" } else { owners[0].clone() },
+            lan: addresses.view_of().any { a => !is_loopback(a) },
+            target: target_of(addresses),
+            containers,
+            units: services,
+            processes,
+        })
+    }
+    found
+}
+
+priv fn tidy(mut names: Vec<str>) {
+    names.sort_by_key() { n => n.clone() }
+    names.dedup()
+}
+
+priv fn is_loopback(address: str) -> bool {
+    address.starts_with("127.") || address == "[::1]" || address.ends_with("::1")
+}
+
+/// Where the host itself reaches the port: loopback, unless it is bound to one other address.
+priv fn target_of(addresses: Vec<str>) -> str {
+    for a in addresses {
+        if a == "*" || a == "0.0.0.0" || a == "[::]" { continue }
+        if is_loopback(a) { return "127.0.0.1" }
+        let bare = std.text.strip_prefix(a, "[") ?? a.clone()
+        return std.text.strip_suffix(bare, "]") ?? bare
+    }
+    "127.0.0.1"
+}
+
+fn caddy_sites(proxy: str, config: std.json.Value) -> Vec<Site> {
+    let found: Vec<Site> = []
+    let servers = member(member(member(config, "apps"), "http"), "servers")
+    let std.json.Value.Object { values, .. } = servers else { return found }
+    for server in values.view_of() {
+        let ports: Vec<u64> = []
+        for listen in strings(member(server, "listen")) {
+            let port = if split_port(listen) is .Some((_, digits)) { digits.clone() } else { listen.clone() }
+            if number(port) is .Some(n) { ports.push(n) }
+        }
+        for route in items(member(server, "routes")) {
+            let dials: Vec<str> = []
+            add_dials(mut dials, member(route, "handle"))
+            tidy(mut dials)
+            let upstream = std.text.join(dials, ",")
+            for matched in items(member(route, "match")) {
+                let paths = strings(member(matched, "path"))
+                if paths.is_empty() { paths.push("/") }
+                for host in strings(member(matched, "host")) {
+                    if host.contains("*") { continue }
+                    for path in paths { for port in ports { found.push(site(proxy, host, path, port, upstream)) } }
+                }
+            }
+        }
+    }
+    found
+}
+
+priv fn site(proxy: str, host: str, pattern: str, port: u64, upstream: str) -> Site {
+    let bare = std.text.strip_suffix(pattern, "*") ?? pattern.clone()
+    let path = if bare.starts_with("/") { bare } else { "/$bare" }
+    let scheme = if port == 443 { "https" } else { "http" }
+    let suffix = if port == 80 || port == 443 { "" } else { ":$port" }
+    Site {
+        proxy: proxy.clone(),
+        host: host.clone(),
+        port,
+        upstream: upstream.clone(),
+        url: "$scheme://$host$suffix$path",
+        label: if path == "/" { host.clone() } else { "$host$path" },
+        path,
+    }
+}
+
+/// Every upstream address in a route's handlers, however deep its subroutes go.
+priv fn add_dials(mut dials: Vec<str>, value: std.json.Value) {
+    match value {
+        .List { items: list } => for item in list.view_of() { add_dials(mut dials, item) },
+        .Object { values, .. } => {
+            if member(value, "handler").as_str() == .Some("reverse_proxy") {
+                for upstream in items(member(value, "upstreams")) {
+                    if member(upstream, "dial").as_str() is .Some(dial) { dials.push(dial) }
+                }
+            }
+            for inner in values.view_of() { add_dials(mut dials, inner) }
+        },
+        .Null | .Bool { .. } | .Number { .. } | .Str { .. } => (),
+    }
+}
+
+priv fn member(value: std.json.Value, key: str) -> std.json.Value { value.get(key) ?? .Null }
+
+priv fn items(value: std.json.Value) -> Vec<std.json.Value> {
+    let found: Vec<std.json.Value> = []
+    if value is .List { items: list } { for item in list.view_of() { found.push(item.clone()) } }
+    found
+}
+
+priv fn strings(value: std.json.Value) -> Vec<str> {
+    let found: Vec<str> = []
+    for item in items(value) { if item.as_str() is .Some(text) { found.push(text) } }
+    found
+}
+
+priv fn by_url(sites: Vec<Site>) -> Vec<Site> {
+    let sorted = sites.clone()
+    sorted.sort_by_key() { s => s.url.clone() }
+    sorted.dedup_by() { a, b => a.url == b.url }
+    sorted
+}

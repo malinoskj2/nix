@@ -1,0 +1,83 @@
+namespace recorder
+
+pub struct Audio { pub desktop: str, pub microphone: str }
+
+pub struct Take { pub choice: Choice, pub audio: Audio, pub gain: str, pub output: str }
+
+@derive(std.Json)
+priv struct Sink { name: str, monitor_source: Option<str> = .None }
+
+fn audio_sources() -> Audio needs { std.sys.Process } fails { kit.Failed } {
+    let sink = default_device("get-default-sink", "audio output")?
+    let microphone = default_device("get-default-source", "microphone")?
+    let text = kit.capture(["pactl", "--format=json", "list", "sinks"], 10)?
+    let sinks = std.json.decode<Vec<Sink>>(text) catch { e => fail kit.failed("pactl gave no list of audio outputs: $e") }
+    let desktop: str = ""
+    for candidate in sinks { if candidate.name == sink { desktop = (candidate.monitor_source ?? "").clone() } }
+    if desktop.is_empty() { fail kit.failed("the default audio output '$sink' has no monitor source") }
+    if microphone.is_empty() || microphone == desktop { fail kit.failed("the default audio input isn't a microphone; select one") }
+    Audio { desktop, microphone }
+}
+
+fn default_device(query: str, what: str) -> str needs { std.sys.Process } fails { kit.Failed } {
+    let answer = kit.capture(["pactl", query.clone()], 10) catch {
+        e => fail kit.failed("cannot find the default $what: ${e.message}"),
+    }
+    answer.trim().clone()
+}
+
+fn Codec.encoder(codec: Codec) -> str {
+    match codec { .H264 => "h264_nvenc", .H265 => "hevc_nvenc", .Av1 => "av1_nvenc" }
+}
+
+fn Container.extension(container: Container) -> str { match container { .Mkv => "mkv", .Mp4 => "mp4" } }
+
+/// The recorder needs the host's NVIDIA driver libraries, and `env` adds them for it alone.
+fn Take.recorder_argv(take: Take, libraries: str) -> Vec<str> {
+    let path = if libraries.is_empty() { "/run/opengl-driver/lib" } else { "/run/opengl-driver/lib:$libraries" }
+    let quality = if take.choice.codec is .Av1 { "76" } else { "21" }
+    [
+        "env", "LD_LIBRARY_PATH=$path",
+        "wf-recorder", "--output", take.choice.monitor.clone(), "--no-dmabuf", "--no-damage", "--framerate", "60",
+        "--codec", take.choice.codec.encoder(), "--pixel-format", "yuv420p", "--bframes", "0",
+        "-p", "preset=p4", "-p", "rc=constqp", "-p", "qp=$quality", "-p", "zerolatency=1",
+        "--overwrite", "--muxer", "nut", "--file", "pipe:1",
+    ]
+}
+
+fn Take.muxer_argv(take: Take) -> Vec<str> {
+    let mp4 = take.choice.container is .Mp4
+    let label = if mp4 { "handler_name" } else { "title" }
+    let argv: Vec<str> = ["ffmpeg", "-hide_banner", "-loglevel", "warning", "-nostdin", "-n"]
+    push_all(mut argv, ["-thread_queue_size", "64", "-analyzeduration", "100000", "-f", "nut", "-i", "pipe:0"])
+    for source in [take.audio.desktop.clone(), take.audio.microphone.clone()] {
+        push_all(mut argv, ["-thread_queue_size", "64", "-fragment_size", "4096", "-f", "pulse", "-i", source.clone()])
+    }
+    push_all(mut argv, ["-filter_complex", mix_filter(take.gain)])
+    push_all(mut argv, ["-map", "0:v:0", "-map", "[mix]", "-map", "[desktop]", "-map", "[mic]", "-c:v", "copy"])
+    if mp4 && take.choice.codec is .H265 { push_all(mut argv, ["-tag:v", "hvc1"]) }
+    push_all(mut argv, ["-c:a", if mp4 { "aac" } else { "libopus" }, "-b:a", "128k"])
+    push_all(mut argv, ["-metadata:s:a:0", "$label=Desktop + microphone", "-disposition:a:0", "default"])
+    push_all(mut argv, ["-metadata:s:a:1", "$label=Desktop", "-disposition:a:1", "0"])
+    push_all(mut argv, ["-metadata:s:a:2", "$label=Microphone", "-disposition:a:2", "0"])
+    push_all(mut argv, ["-shortest", take.output.clone()])
+    argv
+}
+
+fn mix_filter(gain: str) -> str {
+    let microphone = [
+        "[2:a]aresample=async=1000:first_pts=0:osf=fltp",
+        "highpass=f=80",
+        "agate=threshold=0.002:ratio=3:attack=5:release=250",
+        "volume=${gain}dB",
+        "acompressor=threshold=-24dB:ratio=4:attack=10:release=200:makeup=3",
+        "pan=mono|c0=FL+FR",
+        "alimiter=limit=0.89:level=false:latency=true",
+        "pan=stereo|c0=c0|c1=c0",
+        "asplit[mic][mic_mix]",
+    ]
+    let desktop = "[1:a]aresample=async=1000:first_pts=0,asplit[desktop][desktop_mix]"
+    "$desktop;${std.text.join(microphone.to_vec(), ",")};[desktop_mix][mic_mix]amix=inputs=2:weights=0.70 1[mix]"
+}
+
+fn push_all(mut argv: Vec<str>, words: [str]) { for word in words { argv.push(word.clone()) } }

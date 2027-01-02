@@ -77,7 +77,6 @@
             local-models = self'.packages.local-models.tests.unit;
             local-models-commands = self'.packages.local-models.tests.commands;
             local-models-run = self'.packages.local-models.tests.run;
-            media-web = self'.packages.media-web.tests.stubs;
             devshell = self'.devShells.default;
             # Secrets stay on each host; the repository is public, so not even ciphertext goes in.
             no-committed-secrets = import ./unit-checks.nix { inherit lib pkgs; } {
@@ -262,6 +261,10 @@
             agent-memory = self'.packages.agent-memory.tests.unit;
             agent-memory-vm = import ../pkgs/services/agent-memory/vm-test.nix { inherit inputs lib pkgs; };
             game-latency-check = self'.packages.game-latency-check.tests.unit;
+            amd-co = self'.packages.amd-co.tests.unit;
+            media-web = self'.packages.media-web.tests.unit;
+            monitor-recorder = self'.packages.monitor-recorder.tests.unit;
+            wallpaper-randomize = self'.packages.wallpaper-randomize.tests.unit;
             sbox-launch = self'.packages.sbox-tools.tests.unit;
             sbox-tools = self'.packages.sbox-tools.tests.cache;
             wallpaper-autopause = self'.packages.wallpaper-autopause.tests.unit;

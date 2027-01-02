@@ -1,0 +1,111 @@
+namespace web
+
+/// What the person marks in fzf, as indexes into `entries`. Closing it picks nothing.
+fn pick(entries: Vec<Entry>) -> Vec<u64> needs { std.sys.Process } fails { kit.Failed } {
+    let rows: str = ""
+    for i in 0..entries.len() { rows.push("${std.text.join(cells(entries[i]), "\t")}\t$i\n") }
+    let argv: Vec<str> = [
+        "fzf", "--multi", "--delimiter", "\\t", "--with-nth", "1,2,3,4", "--tabstop", "4",
+        "--header", "label  port  title  url (tab: select several)",
+    ]
+    let options = std.sys.SpawnOptions {
+        stdin: .Pipe,
+        stdout: .Capture,
+        stderr: .Inherit,
+        own_group: false,
+        reset_sigpipe: true,
+        detached: false,
+    }
+    let output = try {
+        let child = std.sys.spawn_io(std.sys.argv_command(argv), options)?
+        // Someone can close the picker before it has read every row.
+        child.write_all(rows) ?? ()
+        child.close_stdin()
+        child.close()?
+    } catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run fzf: ${kind.message()}"),
+    }
+    match exit_code(output.status) {
+        0 => picked(output.stdout, entries.len()),
+        1 | 130 => [],
+        code => fail kit.failed("fzf exited with status $code; use --list or --json"),
+    }
+}
+
+fn picked(text: str, count: u64) -> Vec<u64> {
+    let found: Vec<u64> = []
+    for line in text.lines() {
+        let fields = line.split("\t")
+        if number(fields[fields.len() - 1]) is .Some(i) && i < count { found.push(i) }
+    }
+    found
+}
+
+fn open(host: str, entry: Entry, candidates: Vec<Candidate>)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if entry.via != "ssh" {
+        show_page(entry.url)?
+        return
+    }
+    for c in candidates {
+        if c.port != entry.port { continue }
+        let local = free_port(c.port)?
+        tunnel(host, c, local)?
+        let scheme = if entry.url.starts_with("https:") { "https" } else { "http" }
+        show_page("$scheme://localhost:$local/")?
+    }
+}
+
+/// `port` itself when this program may listen on it, so links with a port in them keep working,
+/// and otherwise one that the kernel picks.
+fn free_port(port: u64) -> u16 needs { std.sys.Net } fails { kit.Failed } {
+    let options = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 1, v6_only: .None }
+    for wanted in [port.to_u16(), 0] {
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(wanted), options) catch {
+            std.sys.IoError { .. } => continue,
+        }
+        let bound = try std.sys.Net.local_port(listener)
+        std.sys.Net.close_quiet(move listener)
+        if bound is .Ok(local) { return local }
+    }
+    fail kit.failed("no free local port for a tunnel")
+}
+
+priv fn tunnel(host: str, candidate: Candidate, local: u16)
+    needs { std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let target = "${in_url(candidate.target)}:${candidate.port}"
+    let forward = "127.0.0.1:$local:$target"
+    let command = std.sys.argv_command(ssh(["-f", "-N", "-o", "ExitOnForwardFailure=yes", "-L", forward, host.clone()]))
+    command.stdout = .Null
+    command.stderr = .Inherit
+    std.sys.timeout(mut command, (CONNECT_SECONDS + SESSION_SECONDS) * 1_000_000_000)
+    let output = std.sys.Process.run_status(command) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ssh: ${kind.message()}"),
+    }
+    if exit_code(output.status) != 0 { fail kit.failed("cannot open an SSH tunnel to $target on $host") }
+    std.sys.Stdio.eprintln("$TOOL: tunnel localhost:$local -> $host $target (stop with: pkill -f 'L 127.0.0.1:$local:')")
+}
+
+priv fn show_page(url: str) needs { std.sys.Env, std.sys.Fs, std.sys.Process } fails { kit.Failed } {
+    let argv: Vec<str> = ["xdg-open", url.clone()]
+    if std.sys.which("firefox", .AllowScripts).is_some() { argv = ["firefox", "--new-tab", url.clone()] }
+    let options = std.sys.SpawnOptions {
+        stdin: .Null,
+        stdout: .Null,
+        stderr: .Null,
+        own_group: true,
+        reset_sigpipe: true,
+        detached: true,
+    }
+    let browser = std.sys.spawn_io(std.sys.argv_command(argv), options) catch {
+        std.sys.IoError { kind, .. } => fail kit.failed("cannot run ${argv[0]} to open $url: ${kind.message()}"),
+    }
+    match browser.detach() {
+        .Ok(_) => (),
+        .Err(std.sys.IoDetachError { child, .. }) => child.abort(),
+    }
+}

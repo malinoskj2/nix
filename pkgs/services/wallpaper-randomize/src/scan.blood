@@ -1,0 +1,45 @@
+namespace wallpaper
+
+@derive(std.Json)
+pub struct Monitor { pub name: str }
+
+@derive(std.Json)
+pub struct File { pub path: str, pub kind: str = "" }
+
+@derive(std.Json)
+pub struct Scan {
+    pub discovery: Option<str> = .None
+    pub owner: Option<str> = .None
+    pub monitors: Vec<Monitor> = []
+    pub files: Vec<File> = []
+    pub assignments: Map<str, std.json.Value> = Map.new()
+}
+
+/// Output discovery can fail or come back empty while the session starts, and Tohru's owner follows
+/// hotplug every three seconds, so a monitor that just appeared may not be advertised yet. Either
+/// way the scan is retried rather than taken as a session without monitors.
+fn wait_for_monitors(wanted: [str], attempts: u64) -> Scan
+    needs { std.sys.Clock, std.sys.Process }
+    fails { kit.Failed }
+{
+    loop (attempt: u64 = 1) {
+        match try scan(wanted) {
+            .Ok(found) => return found,
+            .Err(failure) => if attempt >= attempts { fail kit.failed("no usable output list from $OWNER scan: ${failure.message}") },
+        }
+        std.sys.Clock.sleep(std.time.seconds(1))
+        continue(attempt + 1)
+    }
+}
+
+fn scan(wanted: [str]) -> Scan needs { std.sys.Process } fails { kit.Failed } {
+    let text = kit.capture([OWNER, "scan"], 60)?
+    let found = std.json.decode<Scan>(text) catch { e => fail kit.failed("it isn't the expected JSON: $e") }
+    if found.discovery != .Some("ok") { fail kit.failed("it couldn't list the outputs") }
+    if found.monitors.is_empty() { fail kit.failed("it lists no monitors") }
+    let names = [m.name.clone() for m in found.monitors]
+    for name in wanted {
+        if !names.contains(name) { fail kit.failed("it has no monitor '$name', only ${std.text.join(names, ", ")}") }
+    }
+    found
+}

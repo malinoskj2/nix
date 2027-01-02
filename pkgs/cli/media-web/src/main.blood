@@ -1,0 +1,103 @@
+namespace web
+
+const TOOL: str = "media-web"
+const MAX_TIMEOUT: u64 = 3600
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Find the web UIs running on the media host and open the chosen ones in Firefox.\n\nWithout --list or --json, a picker shows them. Ports that answer only on the host itself (loopback or firewalled) open through an SSH tunnel to a local port.",
+    after_help: "Environment:\n  MEDIA_WEB_HOST   Host to inspect when --host is missing\n  MEDIA_WEB_DEBUG  Any value is the same as --debug\n\nExit codes:\n  0 success or nothing picked, 1 failure or no web UI to show, 2 refused command line\n\nExamples:\n  media-web\n  media-web --list --api\n  media-web --host pi --json",
+)
+pub struct Args {
+    @cli.Command(short: "H", help: "SSH host to inspect [default: $$MEDIA_WEB_HOST or media]")
+    host: Option<str>
+    @cli.Command(short: "l", help: "Print the web UIs instead of opening a picker")
+    list: bool
+    @cli.Command(short: "j", help: "Print the web UIs as JSON")
+    json: bool
+    @cli.Command(short: "a", help: "Also include ports that answer with JSON")
+    api: bool
+    @cli.Command(short: "t", value_name: "SEC", default: "2", help: "Seconds to wait for each connection, at most 3600")
+    timeout: u64
+    @cli.Command(short: "d", help: "Report discovery and every probe on stderr")
+    debug: bool
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio } {
+    kit.run<Args>(TOOL) { args => try browse(args) }
+}
+
+fn browse(args: Args)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Net, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    if args.list && args.json { fail kit.usage("--list and --json print the same web UIs; use one of them") }
+    if args.timeout == 0 || args.timeout > MAX_TIMEOUT {
+        fail kit.usage("--timeout must be a whole number of seconds from 1 to $MAX_TIMEOUT")
+    }
+    let host = args.host ?? preset("MEDIA_WEB_HOST") ?? "media"
+    if host.is_empty() || host.starts_with("-") { fail kit.usage("'$host' is not an SSH host") }
+    let picking = !args.list && !args.json
+    if picking && !std.sys.Stdio.is_tty(0) && !std.sys.Stdio.is_tty(2) {
+        fail kit.failed("the picker needs a terminal; use --list or --json")
+    }
+    let search = Search { api: args.api, timeout: args.timeout, debug: args.debug || preset("MEDIA_WEB_DEBUG").is_some() }
+    let found = provide { Reached(host.clone()) } { find(host, search)? }
+    if args.json {
+        kit.print_json(found.entries)?
+        return
+    }
+    if found.entries.is_empty() { fail kit.failed("no web UIs found on $host") }
+    if args.list {
+        kit.print(table(found.entries))?
+        return
+    }
+    for i in pick(found.entries)? { open(host, found.entries[i], found.candidates)? }
+}
+
+priv fn preset(name: str) -> Option<str> needs { std.sys.Env } {
+    let value = std.sys.Env.var(name) ?? ""
+    if value.is_empty() { .None } else { .Some(value) }
+}
+
+@derive(Copy)
+pub struct Search { pub api: bool, pub timeout: u64, pub debug: bool }
+
+pub struct Found { pub entries: Vec<Entry>, pub candidates: Vec<Candidate> }
+
+fn find(host: str, search: Search) -> Found
+    needs { Machines, std.sys.Process, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let lan = lan_address(host)?
+    let discovery = discover(host)?
+    note(search, "candidates=${discovery.candidates.len()} sites=${discovery.sites.len()} lan_addr=$lan")
+    let targets: Vec<Target> = []
+    for c in discovery.candidates { if c.lan { targets.push(Target { address: lan.clone(), port: c.port }) } }
+    let direct = probe_ports(.Here, targets, search)?
+    let hidden: Vec<Target> = []
+    for c in discovery.candidates {
+        if !c.lan || is_unreachable(direct, c.port) { hidden.push(Target { address: c.target.clone(), port: c.port }) }
+    }
+    let tunneled: Vec<PortAnswer> = []
+    match try probe_ports(.There, hidden, search) {
+        .Ok(answers) => tunneled = answers.clone(),
+        .Err(failure) => std.sys.Stdio.eprintln("$TOOL: probing through ssh failed: ${failure.message}"),
+    }
+    let pages = probe_sites(discovery.sites, lan, search)?
+    let entries = group(listed(discovery.candidates, direct, tunneled, discovery.sites, pages, lan, search.api))
+    note(search, "direct=${answered(direct)} ssh=${answered(tunneled)} sites=${answered_sites(pages)} kept=${entries.len()}")
+    Found { entries, candidates: discovery.candidates.clone() }
+}
+
+/// The address SSH itself would connect to, so aliases in its configuration work here too.
+priv fn lan_address(host: str) -> str needs { std.sys.Process } fails { kit.Failed } {
+    for line in kit.capture(ssh(["-G", host.clone()]), 10)?.lines() {
+        if line.starts_with("hostname ") { return line["hostname ".len()..line.len()].trim() }
+    }
+    fail kit.failed("ssh has no address for $host")
+}
+
+fn note(search: Search, message: str) needs { std.sys.Stdio } {
+    if search.debug { std.sys.Stdio.eprintln("$TOOL: ${with_spaces(message)}") }
+}

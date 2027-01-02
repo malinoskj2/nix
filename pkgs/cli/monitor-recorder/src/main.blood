@@ -1,0 +1,97 @@
+namespace recorder
+
+const TOOL: str = "monitor-recorder"
+
+@derive(Copy, Eq, cli.Value)
+pub enum Codec {
+    H264
+    @cli.Value(alias: "hevc")
+    H265
+    Av1
+}
+
+@derive(Copy, Eq, cli.Value)
+pub enum Container { Mkv, Mp4 }
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Record a Hyprland monitor with NVIDIA NVENC and desktop and microphone audio.\n\nWithout --monitor, a terminal picker asks for the monitor, codec and container. Press Ctrl+C or close the terminal to finalize the recording. A recording has a mix plus separate desktop and microphone tracks.",
+    after_help: "Environment:\n  MONITOR_RECORDER_MIC_GAIN_DB  Microphone gain in dB [default: 20]\n\nExit codes:\n  0 success or nothing picked, 1 failure, 2 refused command line. A recording stopped and\n  finalized by a signal exits 130 (Ctrl+C), 129 (closed terminal) or 143 (TERM).\n\nExamples:\n  monitor-recorder\n  monitor-recorder --monitor DP-1 --codec av1 --container mp4 --out ~/clips",
+)
+pub struct Args {
+    @cli.Command(value_name: "NAME", help: "Record this monitor without asking, such as DP-1")
+    monitor: Option<str>
+    @cli.Command(help: "Video codec, h264 unless picked")
+    codec: Option<Codec>
+    @cli.Command(help: "File type, mkv unless picked")
+    container: Option<Container>
+    @cli.Command(alias: "output-dir", value_name: "DIR", help: "Folder for the recording [default: ~/Videos/recordings]")
+    out: Option<str>
+}
+
+pub fn main() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+{
+    kit.run_for_code<Args>(TOOL) { args => try record(args) }
+}
+
+/// Answers 0, or 128+N for a recording that signal N stopped and finalized.
+fn record(args: Args) -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Signals, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let gain = microphone_gain()?
+    let folder = output_folder(args.out)?
+    let .Some(choice) = choose(args, monitors()?)? else { return 0 }
+    let audio = audio_sources()?
+    let take = Take { choice, audio, gain, output: output_file(folder, choice)? }
+    std.sys.Stdio.eprintln("Recording ${take.choice.monitor} with ${take.choice.codec.encoder()} to ${take.output}")
+    let signals = std.sys.Signals.open([.Hup, .Int, .Term]) catch {
+        e => fail kit.failed("cannot watch for Ctrl+C: $e"),
+    }
+    let ended = try run_pipeline(take.recorder_argv(std.sys.Env.var("LD_LIBRARY_PATH") ?? ""), take.muxer_argv(), signals)
+    std.sys.Signals.close(move signals) ?? ()
+    match ended {
+        .Ok(.Some(signal)) => (128 + signal.number()).to_u8(),
+        .Ok(.None) => 0,
+        .Err(failure) => fail kit.failed("${failure.message}; check ${take.output}"),
+    }
+}
+
+fn microphone_gain() -> str needs { std.sys.Env } fails { kit.Failed } {
+    let gain = std.sys.Env.var("MONITOR_RECORDER_MIC_GAIN_DB") ?? ""
+    if gain.is_empty() { return "20" }
+    if !is_decimal(gain) { fail kit.failed("MONITOR_RECORDER_MIC_GAIN_DB must be a number in dB, not '$gain'") }
+    gain
+}
+
+/// Digits with an optional sign and fraction. The value goes into an ffmpeg filter as it is.
+fn is_decimal(text: str) -> bool {
+    let start: u64 = if text.starts_with("-") || text.starts_with("+") { 1 } else { 0 }
+    let parts = text[start..text.len()].clone().split(".")
+    if parts.len() > 2 { return false }
+    for part in parts {
+        if part.is_empty() { return false }
+        for i in 0..part.len() { if part.byte(i) < '0' || part.byte(i) > '9' { return false } }
+    }
+    true
+}
+
+fn output_folder(out: Option<str>) -> str needs { std.sys.Env } fails { kit.Failed } {
+    if out is .Some(folder) { return folder.clone() }
+    let .Some(home) = std.sys.Env.var("HOME") else { fail kit.failed("HOME is unset; pass --out DIR") }
+    "$home/Videos/recordings"
+}
+
+fn output_file(folder: str, choice: Choice) -> str needs { std.sys.Clock, std.sys.Fs } fails { kit.Failed } {
+    try {
+        std.sys.Fs.make_dir_all(folder)?
+        let real = std.sys.Fs.resolve(folder)?
+        let now = std.time.local(std.time.Timestamp { ns: std.time.wall_ns() })?
+        let fraction = "${1_000_000_000 + now.time.nano.to_u64()}"
+        let stamp = "${std.time.format_civil(now, "%Y-%m-%d_%H-%M-%S")}-${fraction[1..10]}"
+        "$real/$stamp-${choice.monitor.replace("/", "_")}.${choice.container.extension()}"
+    } catch {
+        std.sys.IoError { path, kind } => fail kit.failed("cannot prepare the output folder $path: ${kind.message()}"),
+    }
+}

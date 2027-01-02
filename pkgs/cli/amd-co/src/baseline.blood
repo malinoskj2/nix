@@ -1,0 +1,90 @@
+namespace offsets
+
+const STATE: str = "/run/amd-co"
+
+/// Opens the state folder and locks it until the descriptor is closed.
+fn open_state() -> std.os.Fd needs { std.sys.Fs } fails { kit.Failed } {
+    if (try std.sys.Fs.create_dir_mode(STATE, 0o700)) is .Err(refusal) && !(refusal.kind is .Exists) {
+        fail kit.failed("cannot create $STATE: $refusal")
+    }
+    let state = std.sys.Fs.open(STATE, .Read) catch { e => fail kit.failed("cannot open $STATE: $e") }
+    let locked = try std.sys.Fs.lock(state, .ExclusiveNonBlocking)
+    if locked is .Err(refusal) {
+        std.sys.Fs.close_quiet(move state)
+        if refusal.kind is .WouldBlock { fail kit.failed("another amd-co command is running") }
+        fail kit.failed("cannot lock $STATE: $refusal")
+    }
+    state
+}
+
+fn boot_id() -> str needs { std.sys.Fs } fails { kit.Failed } {
+    let id = first_line("/proc/sys/kernel/random/boot_id") ?? ""
+    if !is_uuid(id) { fail kit.failed("invalid boot ID") }
+    id
+}
+
+fn is_uuid(text: str) -> bool {
+    if text.len() != 36 { return false }
+    for i in 0..text.len() {
+        let c = text.byte(i)
+        let hex = (c >= '0' && c <= '9') || (c >= 'a' && c <= 'f')
+        let dash = i == 8 || i == 13 || i == 18 || i == 23
+        if dash != (c == '-') || (!dash && !hex) { return false }
+    }
+    true
+}
+
+fn baseline_path(boot: str) -> str { "$STATE/bios-$boot" }
+
+fn is_recorded(path: str) -> bool needs { std.sys.Fs } fails { kit.Failed } {
+    std.sys.Fs.exists(path) catch { e => fail kit.failed("cannot look for a BIOS baseline: $e") }
+}
+
+/// The offsets after a digest of them and the boot they were checked in.
+fn baseline_record(boot: str, bios: [i64]) -> str {
+    let offsets = std.text.join(["$offset" for offset in bios], " ")
+    "${std.enc.hex_32(std.crypto.sha256("$boot $offsets\n"))} $offsets\n"
+}
+
+fn read_baseline(boot: str) -> Option<Vec<i64>> needs { std.sys.Fs } fails { kit.Failed } {
+    let path = baseline_path(boot)
+    if !is_recorded(path)? { return .None }
+    let .Some(record) = read_text(path) else { fail kit.failed("unreadable BIOS baseline") }
+    let fields = std.text.split_whitespace(record)
+    if fields.len() != CORES + 1 { fail kit.failed("incomplete BIOS baseline") }
+    let bios: Vec<i64> = []
+    for i in 1..fields.len() {
+        let .Some(offset) = parse_offset(fields[i]) else { fail kit.failed("invalid offset '${fields[i]}' in the BIOS baseline") }
+        bios.push(offset)
+    }
+    if record != baseline_record(boot, bios) { fail kit.failed("corrupt or stale BIOS baseline") }
+    .Some(bios)
+}
+
+fn record_bios(boot: str, bios: [i64]) needs { std.sys.Fs, std.sys.Stdio } fails { kit.Failed } {
+    let path = baseline_path(boot)
+    if is_recorded(path)? { fail kit.failed("BIOS baseline already recorded for this boot") }
+    let current = read_cores()?
+    for core in 0..CORES {
+        if current[core] != bios[core] {
+            fail kit.failed("core $core reads ${current[core]}, BIOS says ${bios[core]}. Possible runtime override. Reboot and verify again.")
+        }
+    }
+    try {
+        let file = std.sys.AtomicFile.create(path, 0o600)?
+        if (try file.write_all(baseline_record(boot, bios))) is .Err(unwritten) {
+            std.sys.AtomicFile.abort(move file)
+            fail unwritten
+        }
+        std.sys.AtomicFile.commit(move file)?
+    } catch {
+        e => fail kit.failed("cannot record the BIOS baseline: $e"),
+    }
+    kit.print("Recorded verified BIOS offsets for this boot.\n")?
+}
+
+fn read_text(path: str) -> Option<str> needs { std.sys.Fs } { try std.sys.Fs.read_text(path) }
+
+fn first_line(path: str) -> Option<str> needs { std.sys.Fs } {
+    read_text(path).map { move text => text.trim().clone() }
+}

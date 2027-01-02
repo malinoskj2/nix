@@ -1,0 +1,199 @@
+namespace web
+
+priv struct Reaction { place: Place, holds: str, code: i32, stdout: str }
+
+/// Answers a command with the first reaction whose text its words hold, and 127 without one.
+priv layer Staged(move reactions: Vec<Reaction>): Machines {
+    fn run(place: Place, commands: Vec<Vec<str>>, _seconds: u64) -> Vec<Ran> fails { kit.Failed } {
+        let answers: Vec<Ran> = []
+        for argv in commands {
+            let words = "${std.text.join(argv, " ")} "
+            let ran = Ran { code: 127, stdout: [] }
+            for r in reactions {
+                if r.place == place && words.contains(r.holds) {
+                    let bytes: Vec<u8> = []
+                    bytes.push_str(r.stdout)
+                    ran = Ran { code: r.code, stdout: bytes }
+                    break
+                }
+            }
+            answers.push(ran.clone())
+        }
+        answers
+    }
+}
+
+priv fn says(status: str, kind: str, body: str) -> str {
+    "$body${std.text.from_scalar(31)}$status\t${if status == "000" { "0.000000" } else { "0.001" }}\t$kind"
+}
+
+priv fn web_page(place: Place, holds: str, title: str) -> Reaction {
+    Reaction { place, holds: holds.clone(), code: 0, stdout: says("200", "text/html", "<title>$title</title>") }
+}
+
+priv const CONFIG: str = r#"{"apps":{"http":{"servers":{"srv0":{"listen":[":80"],"routes":[
+  {"match":[{"host":["10.0.0.1"]}],"handle":[{"handler":"file_server"}]},
+  {"match":[{"host":["home.test"]}],"handle":[{"handler":"file_server"}]},
+  {"match":[{"host":["a.test"]}],"handle":[{"handler":"reverse_proxy","upstreams":[{"dial":"app:80"}]}]},
+  {"match":[{"host":["long.a.test"],"path":["/x*","y"]}],"handle":[{"handler":"subroute","routes":[{"handle":[{"handler":"reverse_proxy","upstreams":[{"dial":"app:80"}]}]}]}]},
+  {"match":[{"host":["*.wild.test"]}]}]},
+  "tls":{"listen":["tcp/:443","0.0.0.0:8443","unix//run/x"],"routes":[{"match":[{"host":["s.test"]}]}]}}}}}"#
+
+priv const SS: str = r#"LISTEN 0 4096 0.0.0.0:80 0.0.0.0:* users:(("caddy main",pid=12,fd=3),("caddy",pid=13,fd=3))
+LISTEN 0 4096 127.0.0.1:9000 0.0.0.0:* users:(("node",pid=7,fd=3))
+LISTEN 0 4096 [::1]:9000 [::]:*
+LISTEN 0 4096 *:8443 *:*
+LISTEN 0 4096 192.168.5.1:53 0.0.0.0:*
+"#
+
+priv const PLAIN: Search = Search { api: false, timeout: 2, debug: false }
+
+priv fn discovered(reactions: Vec<Reaction>) -> Result<Discovery, kit.Failed> {
+    provide { Staged(reactions.clone()), std.sys.Stdio.Capture } { try discover("media") }
+}
+
+test "a port keeps the names of its container, service and process" {
+    let found = discovered([
+        .{ place: .There, holds: "ss -ltnpH", code: 0, stdout: SS },
+        .{ place: .There, holds: "/cgroup", code: 2, stdout: "/proc/7/cgroup:user@1000.service\n/proc/7/cgroup:app.service\n" },
+        .{ place: .There, holds: "docker ps", code: 0, stdout: "proxy\tcaddy:2\t0.0.0.0:80->80/tcp, [::]:80->80/tcp, 443/tcp\ngame\tx\t0.0.0.0:7000-7002->7000-7002/tcp, 0.0.0.0:7000->7000/udp\n" },
+    ])?
+    let ports = [c.port for c in found.candidates]
+    assert ports == [53, 80, 7000, 7001, 7002, 8443, 9000]
+    let web = found.candidates[1].clone()
+    assert web.label == "proxy" && web.processes == ["caddy main"] && web.lan && web.target == "127.0.0.1"
+    let local = found.candidates[6].clone()
+    assert local.label == "app" && local.units == ["app"] && !local.lan && local.target == "127.0.0.1"
+    assert found.candidates[0].target == "192.168.5.1" && found.candidates[5].label == "port 8443"
+}
+
+test "a host that lists no ports at all is a failure, and one missing tool is not" {
+    assert discovered([]) is .Err(failure) && failure.message.contains("neither ss nor docker")
+    assert discovered([.{ place: .There, holds: "docker ps", code: 0, stdout: "" }]) is .Ok(_)
+}
+
+test "sites come from Caddy's hosts, paths, ports and nested upstreams" {
+    let sites = by_url(caddy_sites("proxy", std.json.Value.parse(CONFIG)?))
+    let urls: Vec<str> = [s.url.clone() for s in sites]
+    assert urls == [
+        "http://10.0.0.1/", "http://a.test/", "http://home.test/", "http://long.a.test/x", "http://long.a.test/y",
+        "http://s.test:8443/", "https://s.test/",
+    ]
+    assert sites[3].upstream == "app:80" && sites[3].label == "long.a.test/x" && sites[2].upstream == ""
+    assert caddy_sites("proxy", std.json.Value.parse("null")?).is_empty()
+}
+
+priv fn ports(reactions: Vec<Reaction>, address: str) -> Vec<PortAnswer> fails { kit.Failed } {
+    provide { Staged(reactions.clone()), std.sys.Stdio.Capture } {
+        probe_ports(.Here, [Target { address: address.clone(), port: 81 }], PLAIN)?
+    }
+}
+
+test "a port is asked over HTTPS when it refuses plain HTTP, and not when nothing answers" {
+    let hint = Reaction { place: .Here, holds: "http://10.0.0.1:81/", code: 0, stdout: says("400", "text/html", "Client sent an HTTP request to an HTTPS server.") }
+    let reset = Reaction { place: .Here, holds: "http://10.0.0.1:81/", code: 52, stdout: "${std.text.from_scalar(31)}000\t0.002\t" }
+    let refused = Reaction { place: .Here, holds: "http://10.0.0.1:81/", code: 7, stdout: says("000", "", "") }
+    let secure = web_page(.Here, "https://10.0.0.1:81/", "Safe")
+    for first in [hint, reset.clone()] {
+        let answer = ports([first.clone(), secure.clone()], "10.0.0.1")?
+        assert answer[0].outcome is .Answered { page } && page.url == "https://10.0.0.1:81/" && page.title == "Safe"
+    }
+    assert ports([refused, secure], "10.0.0.1")?[0].outcome is .Unreachable
+    assert ports([reset], "10.0.0.1")?[0].outcome is .Nothing
+    assert ports([web_page(.Here, "http://[fe80::1]:81/", "Six")], "fe80::1")?[0].outcome is .Answered { .. }
+}
+
+test "a title is one short line of text that is safe to print" {
+    assert title_of("<html><TITLE lang=en>\n A &amp; B\t &#39;C&#39; </TITLE>") == "A & B 'C'"
+    assert title_of("<title>a\u{1b}[31mb</title>") == "a [31mb"
+    assert title_of("<h1>none</h1>") == "" && title_of("") == ""
+    assert title_of("<title>${std.text.repeat("é", 100)}</title>") == std.text.repeat("é", 60)
+}
+
+priv fn grouped(pages: Vec<(str, str)>) -> Vec<Entry> fails { kit.Failed, std.json.Bad } {
+    let sites = by_url(caddy_sites("proxy", std.json.Value.parse(CONFIG)?))
+    let web = candidates([Binding { port: 80, address: "0.0.0.0", container: "proxy" }], Map.new())
+    let reactions: Vec<Reaction> = []
+    for (url, title) in pages { reactions.push(web_page(.Here, "$url ", title)) }
+    provide { Staged(reactions.clone()), std.sys.Stdio.Capture } {
+        let direct = probe_ports(.Here, [Target { address: "10.0.0.1", port: 80 }], PLAIN)?
+        group(listed(web, direct, [], sites, probe_sites(sites, "10.0.0.1", PLAIN)?, "10.0.0.1", false))
+    }
+}
+
+test "the addresses of one page become aliases of its shortest name" {
+    let entries = grouped([
+        ("http://10.0.0.1:80/", "Home"), ("http://10.0.0.1/", "Home"), ("http://home.test/", "Home"),
+        ("http://a.test/", "App"), ("http://long.a.test/x", "App"), ("http://long.a.test/y", "Other"),
+    ])?
+    let urls: Vec<str> = [e.url.clone() for e in entries]
+    assert urls == ["http://10.0.0.1/", "http://a.test/", "http://home.test/", "http://long.a.test/y"]
+    assert entries[0].aliases.len() == 1 && entries[0].aliases[0].url == "http://10.0.0.1:80/"
+    assert entries[1].aliases.len() == 1 && entries[1].aliases[0].label == "long.a.test/x"
+    assert entries[2].aliases.is_empty() && entries[3].upstream == "app:80"
+}
+
+test "empty answers never merge and JSON counts only when asked for" {
+    let blank = Page { url: "http://a/", status: 200, content_type: "text/html", title: "", hash: "" }
+    assert same_page(blank, 80, "listener") == "http://a/"
+    let data = Page { url: "http://a/", status: 200, content_type: "application/JSON", title: "", hash: "1" }
+    assert is_shown(blank, false) && !is_shown(data, false) && is_shown(data, true)
+}
+
+test "the remote script keeps words whole and its answers come back byte for byte" {
+    assert script([["echo", "it's $$HOME"]]).contains("r 0 'echo' 'it'\\''s $$HOME' &\n")
+    let answers = read_answers("0 AAH/\n127 \n")
+    assert answers.len() == 2 && answers[0].stdout == [0, 1, 255] && answers[1].code == 127 && answers[1].stdout.is_empty()
+    assert read_answers("0 AAH/\nbroken").is_empty() && read_answers("").is_empty()
+}
+
+test "the table lines up by characters and the picker answers rows" {
+    let entry = entry_of(Page { url: "http://a/", status: 200, content_type: "", title: "Café", hash: "" }, 80, "a")
+    let other = entry_of(Page { url: "http://b/", status: 200, content_type: "", title: "", hash: "" }, 8080, "long")
+    other.via = "ssh"
+    assert table([entry, other]) == "a     80    Café  http://a/\nlong  8080  -     http://b/ (ssh)\n"
+    assert picked("a\t80\tCafé\thttp://a/\t1\nx\t9\n", 2) == [1]
+}
+
+test "a tunnel takes the port's own number unless something listens there" {
+    provide { std.sys.Net.Live } {
+        let spare = free_port(0)?
+        assert free_port(spare.to_u64())? == spare
+        let options = std.sys.ListenOptions { reuse_addr: true, reuse_port: false, backlog: 1, v6_only: .None }
+        let listener = std.sys.Net.listen(std.sys.SocketAddr.localhost(spare), options)?
+        let other = try free_port(spare.to_u64())
+        std.sys.Net.close_quiet(move listener)
+        assert other is .Ok(port) && port != spare
+    }
+}
+
+test "nothing a page or a Caddy configuration says reaches the terminal as a control character" {
+    let escape = std.text.from_scalar(27)
+    let typed = "text/html;$escape]0;owned${std.text.from_scalar(7)} charset=x"
+    let page = Reaction { place: .Here, holds: "http://10.0.0.1:81/", code: 0, stdout: says("200", typed, "<title>t</title>") }
+    let shown = provide { Staged([page]), std.sys.Stdio.Capture } {
+        let loud = Search { api: false, timeout: 2, debug: true }
+        let answers = probe_ports(.Here, [Target { address: "10.0.0.1", port: 81 }], loud)?
+        assert answers[0].outcome is .Answered { page: kept } && kept.content_type == "text/html; ]0;owned charset=x"
+        std.sys.Stdio.Capture.stderr_text()?
+    }
+    assert shown.contains("type=text/html; ]0;owned charset=x") && !shown.contains(escape)
+
+    let entry = entry_of(Page { url: "http://a/${escape}c\t\n/x", status: 200, content_type: "", title: "T", hash: "" }, 80, "a\n${escape}b\tc")
+    assert table([entry.clone()]) == "a b c  80  T  http://a/ c /x\n"
+    entry.via = "ssh"
+    assert cells(entry)[3] == "http://a/ c /x (ssh)"
+}
+
+priv fn waits(count: u64) -> u64 {
+    let commands: Vec<Vec<str>> = []
+    for _ in 0..count { commands.push(["true"]) }
+    script(commands).split("\nwait\n").len() - 1
+}
+
+test "the remote script runs at most WIDTH commands at once and the session has a limit" {
+    assert waits(1) == 1 && waits(WIDTH) == 1 && waits(WIDTH + 1) == 2 && waits(WIDTH * 3) == 3
+    assert session_limit(1, 4) == 34 && session_limit(WIDTH, 4) == 34 && session_limit(WIDTH + 1, 4) == 38
+    let argv = " ${std.text.join(ssh(["media"]), " ")} "
+    assert argv.contains(" -o BatchMode=yes ") && argv.contains(" -o ConnectTimeout=10 ") && argv.ends_with(" media ")
+}

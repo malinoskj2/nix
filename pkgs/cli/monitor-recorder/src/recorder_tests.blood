@@ -1,0 +1,115 @@
+namespace recorder
+
+const TWO: str = r#"[{"name":"DP-1","description":"Dell","id":0},{"name":"HDMI-A/1","description":"LG"}]"#
+const SINKS: str = r#"[{"name":"x","monitor_source":"x.monitor"},{"name":"speakers","monitor_source":"speakers.monitor"},{"name":"null","monitor_source":""}]"#
+
+priv fn take(codec: Codec, container: Container) -> Take {
+    Take {
+        choice: Choice { monitor: "DP-1", codec, container },
+        audio: Audio { desktop: "speakers.monitor", microphone: "mic" },
+        gain: "20",
+        output: "/videos/take",
+    }
+}
+
+priv fn has(argv: Vec<str>, words: str) -> bool { " ${std.text.join(argv, " ")} ".contains(" $words ") }
+
+test "each codec and container gets its own encoder, quality and tags" {
+    let plain = take(.H264, .Mkv)
+    assert has(plain.recorder_argv(""), "LD_LIBRARY_PATH=/run/opengl-driver/lib wf-recorder --output DP-1")
+    assert has(plain.recorder_argv("/a:/b"), "LD_LIBRARY_PATH=/run/opengl-driver/lib:/a:/b")
+    assert has(plain.recorder_argv(""), "--codec h264_nvenc") && has(plain.recorder_argv(""), "-p qp=21")
+    assert has(plain.muxer_argv(), "-c:v copy -c:a libopus -b:a 128k -metadata:s:a:0 title=Desktop + microphone")
+    assert has(plain.muxer_argv(), "-shortest /videos/take")
+    assert has(take(.Av1, .Mkv).recorder_argv(""), "--codec av1_nvenc") && has(take(.Av1, .Mkv).recorder_argv(""), "-p qp=76")
+    let apple = take(.H265, .Mp4).muxer_argv()
+    assert has(apple, "-c:v copy -tag:v hvc1 -c:a aac") && has(apple, "-metadata:s:a:2 handler_name=Microphone")
+}
+
+test "the microphone gain is a plain number before it reaches the filter" {
+    for good in ["20", "-3.5", "+6", "0.25"] { assert is_decimal(good) }
+    for bad in ["", "-", "loud", "1.", ".5", "1.2.3", "1,volume=9", "1e3"] { assert !is_decimal(bad) }
+    assert mix_filter("-3.5").contains(",volume=-3.5dB,")
+}
+
+priv fn sources(sink: str, source: str) -> Result<Audio, kit.Failed> {
+    provide { kit.Scripted([
+        .{ command: "pactl get-default-sink", stdout: "$sink\n" },
+        .{ command: "pactl get-default-source", stdout: "$source\n" },
+        .{ command: "pactl --format=json list sinks", stdout: SINKS },
+    ]) } { try audio_sources() }
+}
+
+test "audio comes from the default output's monitor and a real microphone" {
+    assert sources("speakers", "mic") is .Ok(audio) && audio.desktop == "speakers.monitor" && audio.microphone == "mic"
+    assert sources("null", "mic") is .Err(failure) && failure.message.contains("no monitor source")
+    assert sources("gone", "mic") is .Err(failure) && failure.message.contains("no monitor source")
+    assert sources("speakers", "speakers.monitor") is .Err(failure) && failure.message.contains("isn't a microphone")
+    assert sources("speakers", "") is .Err(failure) && failure.message.contains("isn't a microphone")
+}
+
+priv struct Chosen { label: str, screen: str }
+
+priv fn chosen(monitor: Option<str>, codec: Option<Codec>, typed: str, tty: bool) -> Chosen fails { std.Malformed, std.json.Bad } {
+    let screens = std.json.decode<Vec<Monitor>>(TWO)?
+    provide { std.sys.Stdio.Capture } {
+        std.sys.Stdio.Capture.set_tty(tty)
+        std.sys.Stdio.Capture.feed_text(typed)
+        let label: str = match try choose(Args { monitor: monitor.clone(), codec, container: .None, out: .None }, screens) {
+            .Ok(.Some(choice)) => "${choice.monitor} ${choice.codec.encoder()} ${choice.container.extension()}",
+            .Ok(.None) => "cancelled",
+            .Err(failure) => failure.message.clone(),
+        }
+        Chosen { label, screen: std.sys.Stdio.Capture.stderr_text()? }
+    }
+}
+
+test "options are used as given and the picker asks for the rest" {
+    assert chosen(.Some("DP-1"), .None, "", false)?.label == "DP-1 h264_nvenc mkv"
+    assert chosen(.Some("DP-9"), .None, "", false)?.label == "unknown monitor 'DP-9'; active monitors: DP-1, HDMI-A/1"
+    assert chosen(.None, .None, "1\n", false)?.label.contains("use --monitor NAME")
+    let picked = chosen(.None, .None, "9\n\n2\n3\n2\n", true)?
+    assert picked.label == "HDMI-A/1 av1_nvenc mp4"
+    let menu = "1) DP-1 — Dell\n2) HDMI-A/1 — LG\n"
+    let asked = "Monitor to record (Ctrl+D to cancel): "
+    assert picked.screen == "${menu}${asked}Select a number from the list.\n${asked}${menu}${asked}1) h264\n2) h265\n3) av1\nVideo codec: 1) mkv\n2) mp4\nContainer: "
+    assert chosen(.None, .Some(.H265), "1\n1\n", true)?.label == "DP-1 hevc_nvenc mkv"
+    assert chosen(.None, .None, "1\n", true)?.label == "cancelled"
+}
+
+test "a recording is named after its time and monitor" {
+    provide { std.sys.MemFs, std.sys.Clock.Fixed } {
+        let choice = Choice { monitor: "HDMI-A/1", codec: .H264, container: .Mp4 }
+        assert output_file("/videos", choice)? == "/videos/1970-01-01_00-00-00-000000000-HDMI-A_1.mp4"
+        assert std.sys.Fs.exists("/videos")?
+    }
+}
+
+priv fn piped(recorder: str, muxer: str, signal: Option<std.sys.Signal>) -> str needs { std.sys.Process } fails { std.sys.IoError } {
+    provide { std.sys.Signals.Test } {
+        let signals = std.sys.Signals.open([.Int, .Term])?
+        defer std.sys.Signals.close(move signals) ?? ()
+        if signal is .Some(raised) { std.sys.Signals.Test.inject(raised) }
+        match try run_pipeline(["sh", "-c", recorder.clone()], ["sh", "-c", muxer.clone()], signals) {
+            .Ok(.Some(stopped)) => "stopped by ${stopped.number()}",
+            .Ok(.None) => "done",
+            .Err(failure) => failure.message.clone(),
+        }
+    }
+}
+
+test "every byte crosses a full pipe and either program's failure is named" {
+    provide { std.sys.SystemProcess } {
+        assert piped("head -c 3000000 /dev/zero", "sleep 0.1; test $$(wc -c) = 3000000", .None)? == "done"
+        assert piped("exit 4", "cat >/dev/null", .None)? == "wf-recorder exited with status 4"
+        assert piped("cat /dev/zero", "exit 7", .None)? == "ffmpeg exited with status 7"
+        assert piped("cat /dev/zero", "head -c 10 >/dev/null", .None)? == "ffmpeg stopped before the recorder did"
+    }
+}
+
+test "the first signal asks both programs to finish and is the answer" {
+    provide { std.sys.SystemProcess } {
+        let recorder = "trap 'exit 0' TERM; while :; do echo x; sleep 0.05; done"
+        assert piped(recorder, "trap : TERM; cat >/dev/null; exit 9", .Some(.Int))? == "stopped by 2"
+    }
+}

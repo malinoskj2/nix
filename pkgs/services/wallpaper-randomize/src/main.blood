@@ -1,0 +1,86 @@
+namespace wallpaper
+
+const TOOL: str = "wallpaper-randomize"
+const OWNER: str = "tohru-wallpaper"
+
+@derive(cli.Command)
+@cli.Command(
+    about: "Give monitors random video wallpapers through Tohru's wallpaper owner.\n\nNames every connected monitor unless you list some. A monitor gets a video that differs from its last one and, while there are enough to go round, from every other monitor's. When the owner isn't running, the choice is saved for its next start.",
+    after_help: "Environment:\n  WALLPAPER_ASSIGNMENTS         The owner's assignments file, needed while it isn't running\n  WALLPAPER_RANDOMIZE_ATTEMPTS  Times to ask for the monitors, one second apart [default: 30]\n\nExamples:\n  wallpaper-randomize\n  wallpaper-randomize DP-1\n  wallpaper-randomize --missing",
+)
+pub struct Args {
+    @cli.Command(help: "Leave monitors alone that already have a wallpaper the owner can play")
+    missing: bool
+    @cli.Command(positional: true, value_name: "MONITOR", help: "Monitors to change, such as DP-1")
+    monitors: Vec<str>
+}
+
+pub fn main() -> u8
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio }
+{
+    kit.run<Args>(TOOL) { args => try randomize(args) }
+}
+
+fn randomize(args: Args)
+    needs { std.sys.Clock, std.sys.Env, std.sys.Fs, std.sys.Process, std.sys.Random, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let scan = wait_for_monitors(args.monitors, attempts()?)?
+    let monitors = if args.monitors.is_empty() { [m.name.clone() for m in scan.monitors] } else { distinct(args.monitors) }
+    let library = open_library(scan.files)?
+    if library.videos.is_empty() { return }
+    if scan.owner == .Some("tohru") {
+        ask_owner(library.plan(scan.assignments, monitors, args.missing), args.missing)?
+    } else {
+        save_for_next_start(library, monitors, args.missing)?
+    }
+}
+
+fn attempts() -> u64 needs { std.sys.Env } fails { kit.Failed } {
+    let .Some(text) = std.sys.Env.var("WALLPAPER_RANDOMIZE_ATTEMPTS") else { return 30 }
+    std.num.parse_u64(text) catch {
+        _ => fail kit.failed("WALLPAPER_RANDOMIZE_ATTEMPTS must be a whole number, not '$text'"),
+    }
+}
+
+fn distinct(names: [str]) -> Vec<str> {
+    let once: Vec<str> = []
+    for name in names { if !once.contains(name) { once.push(name.clone()) } }
+    once
+}
+
+/// The owner checks and assigns under its assignments lock, so with `apply-missing` a monitor
+/// assigned since the scan keeps its wallpaper.
+fn ask_owner(picks: Vec<Pick>, missing: bool) needs { std.sys.Process, std.sys.Stdio } fails { kit.Failed } {
+    let refused: Vec<str> = []
+    for pick in picks {
+        let action = if missing { "apply-missing" } else { "apply" }
+        if (try kit.capture([OWNER, action, pick.monitor.clone(), pick.video.clone()], 60)) is .Err(failure) {
+            std.sys.Stdio.eprintln("$TOOL: ${pick.monitor}: ${failure.message}")
+            refused.push(pick.monitor.clone())
+        }
+    }
+    if !refused.is_empty() { fail kit.failed("no new wallpaper on ${std.text.join(refused, ", ")}; see 'systemctl --user status tohru-wallpaper'") }
+}
+
+/// Without a running owner the picks go straight to its assignments, decided and written under the
+/// lock it takes, so an assignment written meanwhile is never replaced.
+fn save_for_next_start(library: Library, monitors: Vec<str>, missing: bool)
+    needs { std.sys.Env, std.sys.Fs, std.sys.Stdio }
+    fails { kit.Failed }
+{
+    let path = std.sys.Env.var("WALLPAPER_ASSIGNMENTS") ?? ""
+    if path.is_empty() { fail kit.failed("the wallpaper owner is not running here and WALLPAPER_ASSIGNMENTS is unset") }
+    let saved = try {
+        if (try std.path.parent(path)) is .Ok(folder) { std.sys.Fs.make_dir_all(folder)? }
+        std.sys.Fs.with_lock("$path.lock", .Exclusive) {
+            let assignments = read_assignments(path)?
+            let picks = library.plan(assignments, monitors, missing)
+            if !picks.is_empty() { write_assignments(path, assignments, picks)? }
+            !picks.is_empty()
+        }?
+    } catch {
+        std.sys.IoError { kind, path: place } => fail kit.failed("cannot save the assignments: $place: ${kind.message()}"),
+    }
+    if saved { std.sys.Stdio.eprintln("$TOOL: the owner is not running; saved for its next start") }
+}
