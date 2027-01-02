@@ -23,9 +23,9 @@ Tools in another language stay in it until they are ported.
    `tool help` is the same as `tool --help`.
    Help describes each command and option, gives the defaults and has an example.
 2. **Arguments.** Every argument is used or refused, including extra ones and
-   repeated options. A value that looks like an option, such as `--x` or `-x`, is
-   written `--option=value`. Negative numbers need nothing special. A tool that
-   deletes, switches or stops something does nothing without arguments.
+   repeated options. A value that starts with `--`, or with one of the tool's short
+   options such as `-h`, is written `--option=value`. A tool that deletes, switches
+   or stops something does nothing without arguments.
 3. **Exit codes.** 0 is success, 1 is a failure or findings, and 2 is a command
    line the tool refuses. Help lists any other code.
 4. **Output.** Data goes to stdout and everything else to stderr. An error is
