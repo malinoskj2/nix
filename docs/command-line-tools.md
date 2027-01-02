@@ -62,6 +62,7 @@ in [`pkgs/cli/blood-kit`](../pkgs/cli/blood-kit), adds what the standard needs:
 | --- | --- |
 | `kit.run<Args>(name) { args => try work(args) }` | Parses, runs, reports and picks the exit code |
 | `kit.run_for_code<Args>(name) { args => try work(args) }` | The same when `work` answers the exit code itself |
+| `kit.run_args_for_code<Args>(name, args) { args => try work(args) }` | The same with a command line the tool changed first |
 | `fail kit.failed(message)`, `fail kit.usage(message)` | Stop with exit 1 or 2 |
 | `kit.print(text)`, `kit.print_json(value)` | Write data to stdout |
 | `kit.capture(argv, seconds)` | Run a program and take its output, with a time limit |

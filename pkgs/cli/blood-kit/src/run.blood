@@ -13,7 +13,16 @@ pub fn run<T: cli.Command>(name: str, body: T -> Result<(), Failed>) -> u8 needs
 /// `body` answers the code for a run that didn't fail.
 @inline
 pub fn run_for_code<T: cli.Command>(name: str, body: T -> Result<u8, Failed>) -> u8 needs { std.sys.Env, std.sys.Stdio } {
-    let args = asked_for_help<T>(name, std.os.args())
+    run_args_for_code<T>(name, std.os.args(), body)
+}
+
+/// Like `run_for_code`, for a tool that changes its command line before it's parsed, such as one that
+/// marks where another program's arguments begin.
+@inline
+pub fn run_args_for_code<T: cli.Command>(name: str, given: [str], body: T -> Result<u8, Failed>) -> u8
+    needs { std.sys.Stdio }
+{
+    let args = asked_for_help<T>(name, given)
     let json = wants_json(args)
     if missing_value<T>(name, args) is .Some(stopped) {
         return report(name, json, usage("${refusal(stopped.message)}; run '$name --help'"))
