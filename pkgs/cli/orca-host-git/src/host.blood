@@ -1,0 +1,155 @@
+namespace hostgit
+
+const CLONE_PROTOCOLS: str = "https:http:ssh"
+
+/// Turns the ref guard back on among the events that are off. Repository config is out of
+/// sandboxes' reach in the repositories it guards, so this runs no hook of theirs.
+priv fn ref_guard() -> Vec<str> {
+    settings([
+        "hook.orca-sandbox-refs.event=reference-transaction", "hook.orca-sandbox-refs.command=$REF_GUARD",
+        "hook.orca-sandbox-refs.enabled=true", "hook.reference-transaction.enabled=true",
+    ])
+}
+
+priv fn Session.protocols(session: Session) -> str { session.environment.get("ORCA_HOST_GIT_PROTOCOLS") ?? CLONE_PROTOCOLS }
+
+/// Git outside the jail for commands that use no repository, and for clone, which makes its own.
+fn Session.free(session: Session, args: [std.bytes.Bytes]) -> Program {
+    let argv = words([session.git.clone(), "--no-pager"])
+    add(mut argv, session.globals)
+    add_texts(mut argv, session.host_overrides)
+    add(mut argv, args)
+    Program { argv, environment: session.environment.with([("GIT_ALLOW_PROTOCOL", session.protocols())]), cwd: session.cwd.clone() }
+}
+
+/// The repository a command would use, with its paths checked as the jail's mounts are, or nothing
+/// outside one. Paths come back canonical, and the jail refuses any that isn't.
+fn Session.repository(session: Session) -> Option<Repository> needs { std.sys.Fs, std.sys.Process } fails { Stop } {
+    let question = session.free(words([
+        "rev-parse", "--path-format=absolute", "--git-dir", "--git-common-dir", "--is-inside-work-tree", "--show-toplevel",
+    ]))
+    question.environment.set("GIT_ALLOW_PROTOCOL", "")
+    let (_, printed) = question.printed(.Null)?
+    let .Some(repository) = read_repository(std.text.from_utf8_lossy(printed))? else { return .None }
+    let cwd = session.cwd.clone()
+    if repository.top is .Some(top) {
+        if work_root(session.globals, session.environment, cwd) != .Some(top.clone()) { fail refusal("refusing work tree $top for $cwd") }
+        if !inside(cwd, top) { fail refusal("work tree $top doesn't contain $cwd") }
+    } else if !inside(cwd, repository.gitdir) {
+        fail refusal("${repository.gitdir} doesn't contain $cwd")
+    }
+    for (name, path) in [("Git", repository.gitdir.clone()), ("common", repository.common.clone())] {
+        if !repository.owns(path, cwd) || session.guards(path) { fail refusal("refusing $name directory $path") }
+    }
+    .Some(repository)
+}
+
+/// Whether exposing `path` would expose a directory sandboxes can't write.
+fn Session.guards(session: Session, path: str) -> bool {
+    for kept in session.protected { if inside(kept, path) { return true } }
+    false
+}
+
+/// Sandboxes write only parts of these repositories' Git directories (agent-sandbox's
+/// nix_repo_mounts), and can plant a symlink or a symbolic ref there at any time. Git would follow
+/// such a symlink anywhere it can write, and such a ref to a branch sandboxes can't move. So for
+/// these repositories symlinks there lead nowhere, and the ref guard refuses changes to refs
+/// sandboxes can't write, wherever a sandbox's ref could steer Git. That holds as long as no
+/// worktree reads a config.worktree of its own.
+fn Session.is_shared(session: Session, common: str) -> bool needs { std.sys.Fs, std.sys.Process } fails { Stop } {
+    for listed in (session.environment.get("ORCA_HOST_GIT_SANDBOX_REPOS") ?? "").split(":") {
+        let .Some(found) = physical(listed) else { continue }
+        if "$found/.git" != common { continue }
+        let question = Program {
+            argv: words([session.git.clone(), "config", "--file", "$common/config", "--type=bool", "--get", "extensions.worktreeConfig"]),
+            environment: session.environment.clone(), cwd: "/",
+        }
+        let (_, answer) = question.printed(.Null)?
+        if std.text.from_utf8_lossy(answer).trim() == "true" {
+            fail refusal("refusing $common: sandboxes could write its worktrees' config")
+        }
+        return true
+    }
+    false
+}
+
+/// Host commands use only the repository that was checked, and symlinks in its Git directories lead
+/// nowhere, since a sandbox may own them whole or have pointed its worktree at one of its own. Root
+/// in a user namespace of its own only to mount, Git then runs as the caller again, keeping the whole
+/// filesystem and the network, so ssh and credential helpers find their home.
+fn Session.host(mut session: Session, args: [std.bytes.Bytes]) -> Program
+    needs { Posix, std.sys.Fs, std.sys.Process, std.sys.Random } fails { Stop }
+{
+    let .Some(repository) = session.repository()? else { fail refusal("not a Git repository: ${session.cwd}") }
+    let directories = [repository.common.clone()].to_vec()
+    if !inside(repository.gitdir, repository.common) { directories.push(repository.gitdir.clone()) }
+    // Unlike in the jail, the main checkout gets the guard too: worktree add -B there would follow a
+    // sandbox's symbolic branch to main.
+    let guard = if session.is_shared(repository.common)? { ref_guard() } else { [] }
+    session.start_broker()?
+    let argv = words([UNSHARE, "--user", "--map-root-user", "--mount", "--propagation", "private", "--", MOUNTS, "${directories.len()}"])
+    add_texts(mut argv, directories)
+    add_texts(mut argv, [
+        UNSHARE, "--user", "--map-user=${Posix.getuid()}", "--map-group=${Posix.getgid()}", "--", session.git.clone(), "--no-pager",
+    ])
+    add(mut argv, session.globals)
+    add_texts(mut argv, session.host_overrides)
+    add_texts(mut argv, session.ssh_variant())
+    add_texts(mut argv, guard)
+    add(mut argv, args)
+    let environment = session.environment.with([
+        ("GIT_DIR", repository.gitdir), ("GIT_COMMON_DIR", repository.common), ("GIT_SSH_COMMAND", SSH),
+        ("ORCA_HOST_GIT_SSH_SOCKET", session.broker_socket.clone()), ("GIT_ALLOW_PROTOCOL", session.protocols()),
+    ])
+    if repository.top is .Some(top) { environment.set("GIT_WORK_TREE", top) }
+    Program { argv, environment, cwd: session.cwd.clone() }
+}
+
+priv fn Session.ssh_command(session: Session) -> str {
+    session.environment.get("GIT_SSH_COMMAND") ?? session.trusted.values.lookup("core.sshcommand") ?? "ssh"
+}
+
+/// The variant Git would pick for the ssh it would run.
+fn Session.ssh_variant(session: Session) -> Vec<str> {
+    let set = session.trusted.values.lookup("ssh.variant") ?? ""
+    if session.environment.get("GIT_SSH_VARIANT").is_some() || !set.is_empty() { return [] }
+    if ssh_variant_of(session.ssh_command()) is .Some(name) { settings(["ssh.variant=$name"]) } else { [] }
+}
+
+fn ssh_variant_of(command: str) -> Option<str> {
+    let end: u64 = 0
+    while end < command.len() && !std.text.is_ascii_space(command.byte(end)) { end = end + 1 }
+    let parts = command[0..end].clone().split("/")
+    let program = parts[parts.len() - 1].lower()
+    let name = std.text.strip_suffix(program, ".exe") ?? program
+    if one_of(name, ["ssh", "plink", "tortoiseplink"]) { .Some(name) } else { .None }
+}
+
+/// The ssh Git would run runs outside the namespace, where ownership reads as it does on the host.
+/// The broker ends with the wrapper, or with the Git that took its place.
+priv fn Session.start_broker(mut session: Session)
+    needs { Posix, std.sys.Process, std.sys.Random } fails { Stop }
+{
+    if session.broker != 0 { return }
+    let directory = session.environment.get("XDG_RUNTIME_DIR") ?? session.environment.get("TMPDIR") ?? "/tmp"
+    let random = std.rand.below(4_294_967_296) catch { std.os.Errno { .. } => fail refusal("no random number for the ssh socket") }
+    session.broker_socket = "$directory/orca-host-git-ssh-${Posix.getpid()}-$random"
+    let environment = session.environment.with([
+        ("ORCA_HOST_GIT_SSH_SOCKET", session.broker_socket.clone()), ("ORCA_HOST_GIT_SSH_COMMAND", session.ssh_command()),
+    ])
+    let command = std.sys.argv_command([
+        SETPRIV, "--pdeathsig", "TERM", "--", SOCAT, "-lf", "/dev/null", "-t", "86400",
+        "UNIX-LISTEN:${session.broker_socket},fork,umask=077", "EXEC:$SSH --serve",
+    ])
+    command.env = .Some(environment.texts())
+    let options = std.sys.SpawnOptions { stdin: .Null, stdout: .Null, stderr: .Inherit, own_group: false, reset_sigpipe: false }
+    let child = std.sys.spawn_io(command, options) catch { problem => fail refusal("can't start the ssh broker: $problem") }
+    session.broker = child.pid().to_i32()
+    if child.detach() is .Err(left) { let std.sys.IoDetachError { child, .. } = move left; child.abort() }
+}
+
+/// Programs in the jail can't reach the broker, and one that runs next to a jail would only linger.
+fn Session.stop_broker(mut session: Session) needs { Posix } {
+    if session.broker != 0 { let _ = Posix.kill(session.broker, SIGTERM) }
+    session.broker = 0
+}

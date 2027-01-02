@@ -530,6 +530,7 @@
             repo-land = self'.packages.repo-land.tests.landing;
             bot-sandbox-refresh = self'.packages.bot-sandbox-refresh.tests.notify;
             orca-host-git = self'.packages.orca-ade.tests.hostGit;
+            orca-host-git-unit = self'.packages.orca-host-git.tests.unit;
             sandbox-display = self'.packages.agent-sandbox.displayTests;
             sandbox-steam = self'.packages.agent-sandbox.steamTests;
           }

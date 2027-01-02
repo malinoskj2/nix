@@ -196,6 +196,7 @@
           "nix-health"
           "nix-land"
           "orca-ade"
+          "orca-host-git"
           "orca-json"
           "orca-patch-report"
           "orca-restart"

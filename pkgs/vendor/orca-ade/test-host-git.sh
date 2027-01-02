@@ -16,7 +16,7 @@ git config --global init.defaultBranch main
 git config --global diff.trusted.textconv 'sed s/^/trusted:/'
 git config --global credential.helper '!f() { echo username=u; echo pass""word=trusted; }; f'
 
-guarded() { bash -o errexit -o nounset -o pipefail "$wrapper" "$@"; }
+guarded() { "$wrapper" "$@"; }
 
 # A program the repository names. It marks the host, and copies the home directory's secret into
 # the repository, where a sandbox could read it.
@@ -385,6 +385,15 @@ guarded -C "$app" worktree add --quiet -b w1 "$ws/w1"
 guarded -C "$app" worktree add --quiet -b w2 "$ws/w2"
 guarded -C "$app" worktree add --quiet -b nested "$app/.worktrees/nested"
 [[ -f $ws/w1/sub/a.txt && ! -e $app/.git/worktrees/w1/locked ]]
+# A checkout that fails leaves the worktree unlocked, as Git's own add does.
+git -C "$app" config filter.failing.smudge false
+git -C "$app" config filter.failing.required true
+echo '*.txt filter=failing' >"$app/.git/info/attributes"
+if guarded -C "$app" worktree add --quiet -b failing "$ws/failing" 2>/dev/null; then exit 1; fi
+[[ -d $app/.git/worktrees/failing && ! -e $app/.git/worktrees/failing/locked ]]
+rm "$app/.git/info/attributes"
+git -C "$app" config --remove-section filter.failing
+guarded -C "$app" worktree remove --force "$ws/failing"
 git -C "$app" worktree add --quiet -b stale "$ws/stale"
 rm -rf "$ws/stale"
 echo b >>"$app/sub/a.txt"
@@ -538,6 +547,10 @@ guarded -C "$app" worktree remove --force -- "$ws/w2"
 (cd "$HOME" && guarded init --quiet "$HOME/projects/new")
 (cd "$HOME" && guarded init --quiet projects/relative)
 (cd "$root" && guarded init --quiet --template= "$HOME/projects/templated")
+mkdir "$root/template"
+touch "$root/template/marker"
+(cd "$root" && guarded init --quiet --template template "$HOME/projects/shaped")
+[[ -e $HOME/projects/shaped/.git/marker ]]
 [[ -d $HOME/projects/new/.git && -d $HOME/projects/relative/.git && -d $HOME/projects/templated/.git ]]
 (cd "$HOME" && guarded init --quiet 2>&1 || true) | grep -q "won't initialize"
 [[ ! -e $HOME/.git ]]
@@ -821,17 +834,17 @@ chmod +x "$root/bin/fake-ssh/ssh"
 export ORCA_HOST_GIT_PROTOCOLS=ssh GIT_SSH_COMMAND=$root/bin/fake-ssh/ssh
 git -C "$nix" remote add viassh "fakehost:$upstream"
 git -C "$nix" remote add failing "otherhost:$upstream"
-timeout 60 bash -o errexit -o nounset -o pipefail "$wrapper" -C "$nixwt" fetch --quiet viassh
+timeout 60 "$wrapper" -C "$nixwt" fetch --quiet viassh
 [[ $(git -C "$nix" rev-parse refs/remotes/viassh/main) == "$other" ]]
 [[ $(sort -u "$root/ssh-log") == "$(readlink /proc/self/ns/user) version=2" ]] || {
   echo "ssh ran in another user namespace, or without Git's protocol: $(sort -u "$root/ssh-log")" >&2
   exit 1
 }
-timeout 60 bash -o errexit -o nounset -o pipefail "$wrapper" -C "$nixwt" push --quiet viassh HEAD:refs/heads/malinoskj2/viassh
+timeout 60 "$wrapper" -C "$nixwt" push --quiet viassh HEAD:refs/heads/malinoskj2/viassh
 [[ $(git -C "$upstream" rev-parse malinoskj2/viassh) == "$(git -C "$nixwt" rev-parse HEAD)" ]]
 # A failing ssh ends the command rather than leaving it waiting on the broker.
 status=0
-timeout 60 bash -o errexit -o nounset -o pipefail "$wrapper" -C "$nixwt" fetch --quiet failing 2>/dev/null || status=$?
+timeout 60 "$wrapper" -C "$nixwt" fetch --quiet failing 2>/dev/null || status=$?
 [[ $status != 0 && $status != 124 ]]
 # Git doesn't wait for the ssh it ends, which then removes its status file.
 for ((i = 0; i < 100; i++)); do

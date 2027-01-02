@@ -1,0 +1,34 @@
+namespace hostgit
+
+priv shareable extern service Posix {
+    fn execve(path: std.ffi.CStr, @ptr argv: [u64], @ptr environment: [u64]) -> i32 fails { std.os.Errno } = "execve";
+    fn chdir(path: std.ffi.CStr) -> i32 fails { std.os.Errno } = "chdir";
+    fn open(path: std.ffi.CStr, flags: i32, ...mode: u32) -> i32 fails { std.os.Errno } = "open";
+    fn close(fd: i32) -> i32 = "close";
+    fn kill(pid: i32, signal: i32) -> i32 = "kill";
+    fn getpid() -> i32 = "getpid";
+    fn getuid() -> u32 = "getuid";
+    fn getgid() -> u32 = "getgid";
+}
+
+/// Answers why the program couldn't replace this one: on success it doesn't return. Arguments and
+/// environment go through as the bytes they are.
+fn become_program(argv: [std.bytes.Bytes], environment: Environment) -> Stop needs { Posix } {
+    let started = try {
+        provide { std.mem.Arena } {
+            let words: Vec<u64> = []
+            for word in argv { words.push(std.ffi.CStr.from_bytes(word.view_of())?.as_ptr()) }
+            words.push(0)
+            let lines = environment.lines()
+            let entries: Vec<u64> = []
+            for line in lines { entries.push(std.ffi.CStr.from_bytes(line.view_of())?.as_ptr()) }
+            entries.push(0)
+            Posix.execve(std.ffi.CStr.from_bytes(argv[0].view_of())?, words.view_of(), entries.view_of())?
+        }
+        "it returned"
+    } catch {
+        std.os.Errno { code } => std.os.Errno { code }.message(),
+        std.Malformed { .. } => "an argument holds a NUL byte",
+    }
+    unstartable(argv[0], started)
+}

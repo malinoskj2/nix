@@ -1,0 +1,236 @@
+namespace hostgit
+
+const PULL_BOTH: [str; 7] = [
+    "-q", "--quiet", "-v", "--verbose", "--progress", "--no-progress", "--recurse-submodules",
+]
+const PULL_FETCH_VALUES: [str; 11] = [
+    "--depth", "--deepen", "--shallow-since", "--shallow-exclude", "-o", "--server-option", "--upload-pack", "-j", "--jobs",
+    "--negotiation-tip", "--refmap",
+]
+const PULL_FETCH: [str; 22] = [
+    "--all", "-a", "--append", "--atomic", "-f", "--force", "-k", "--keep", "--prune", "--no-prune", "-t", "--tags", "--no-tags",
+    "--unshallow", "--update-shallow", "--set-upstream", "--show-forced-updates", "--no-show-forced-updates", "-4", "--ipv4", "-6",
+    "--ipv6",
+]
+const PULL_MERGE_VALUES: [str; 4] = ["-s", "--strategy", "-X", "--strategy-option"]
+const CLONE_VALUES: [str; 22] = [
+    "-o", "--origin", "-b", "--branch", "-u", "--upload-pack", "--reference", "--reference-if-able", "--separate-git-dir", "-c",
+    "--config", "--depth", "--shallow-since", "--shallow-exclude", "--server-option", "-j", "--jobs", "--template", "--filter",
+    "--bundle-uri", "--ref-format", "--revision",
+]
+
+/// A pull's options, split between the fetch and the merge.
+pub struct Pull {
+    fetch: Vec<std.bytes.Bytes> = []
+    merge: Vec<std.bytes.Bytes> = []
+    positional: Vec<std.bytes.Bytes> = []
+    dry_run: bool = false
+}
+
+fn read_pull(args: [std.bytes.Bytes]) -> Pull fails { Stop } {
+    let pull = Pull {}
+    let at: u64 = 1
+    while at < args.len() {
+        let option = text(args[at])
+        let arg = args[at].clone()
+        at = at + 1
+        if option == "--" {
+            add(mut pull.positional, args[at..args.len()])
+            break
+        } else if !option.starts_with("-") {
+            pull.positional.push(arg)
+        } else if one_of(option, PULL_BOTH) || option == "--no-recurse-submodules" || joined(option, ["--recurse-submodules"]) {
+            pull.fetch.push(arg.clone())
+            pull.merge.push(arg)
+        } else if one_of(option, PULL_FETCH_VALUES) {
+            pull.fetch.push(arg)
+            pull.fetch.push(value_after(args, at - 1)?)
+            at = at + 1
+        } else if one_of(option, PULL_MERGE_VALUES) {
+            pull.merge.push(arg)
+            pull.merge.push(value_after(args, at - 1)?)
+            at = at + 1
+        } else if one_of(option, PULL_FETCH) || (option.starts_with("--") && joined(option, PULL_FETCH_VALUES)) {
+            pull.fetch.push(arg)
+        } else if option == "--dry-run" {
+            pull.fetch.push(arg)
+            pull.dry_run = true
+        } else {
+            pull.merge.push(arg)
+        }
+    }
+    pull
+}
+
+@derive(Eq, Show)
+pub struct Clone { destination: str, has_destination: bool, checkout: bool, ended: bool }
+
+fn read_clone(args: [std.bytes.Bytes]) -> Clone fails { Stop } {
+    let named: Vec<std.bytes.Bytes> = []
+    let checkout = true
+    let ended = false
+    let at: u64 = 1
+    while at < args.len() {
+        let option = text(args[at])
+        if !ended && option == "--" {
+            ended = true
+        } else if ended || !option.starts_with("-") {
+            named.push(args[at].clone())
+        } else if one_of(option, CLONE_VALUES) {
+            at = at + 1
+        } else if one_of(option, ["-n", "--no-checkout", "--bare", "--mirror"]) {
+            checkout = false
+        }
+        at = at + 1
+    }
+    // Git makes the directory itself then, and names it.
+    if !checkout { return Clone { destination: "", has_destination: false, checkout, ended } }
+    if named.len() > 1 && !named[1].is_empty() {
+        return Clone { destination: path_of(named[1])?, has_destination: true, checkout, ended }
+    }
+    let destination = if named.is_empty() { "" } else { directory_of_source(path_of(named[0])?) }
+    if destination.is_empty() { fail refusal("clone needs a destination directory") }
+    Clone { destination, has_destination: false, checkout, ended }
+}
+
+/// The directory Git makes for a clone that names none.
+fn directory_of_source(source: str) -> str {
+    let end = source.len()
+    while end > 0 && source.byte(end - 1) == '/' { end = end - 1 }
+    let name = source[0..end].clone()
+    name = std.text.strip_suffix(name, "/.git") ?? name
+    name = std.text.strip_suffix(name, ".git") ?? name
+    let start = name.len()
+    while start > 0 && name.byte(start - 1) != '/' && name.byte(start - 1) != ':' { start = start - 1 }
+    name[start..name.len()].clone()
+}
+
+pub struct Init { options: Vec<std.bytes.Bytes> = [], directory: Option<str> = .None }
+
+fn read_init(args: [std.bytes.Bytes], cwd: str) -> Init fails { Stop } {
+    let init = Init {}
+    let ended = false
+    let at: u64 = 1
+    while at < args.len() {
+        let option = text(args[at])
+        if ended || !option.starts_with("-") {
+            if init.directory.is_some() { fail refusal("init takes one directory") }
+            init.directory = .Some(path_of(args[at])?)
+        } else if option == "--" {
+            ended = true
+        } else if option == "--separate-git-dir" || joined(option, ["--separate-git-dir"]) {
+            fail refusal("init --separate-git-dir isn't supported")
+        } else if option == "--template" || joined(option, ["--template"]) {
+            let given = if option == "--template" { path_of(value_after(args, at)?)? } else {
+                std.text.strip_prefix(path_of(args[at])?, "--template=") ?? ""
+            }
+            if option == "--template" { at = at + 1 }
+            init.options.push(word("--template=${if given.is_empty() { "" } else { absolute(given, cwd) }}"))
+        } else if one_of(option, ["-b", "--initial-branch", "--object-format", "--ref-format"]) {
+            init.options.push(args[at].clone())
+            init.options.push(value_after(args, at)?)
+            at = at + 1
+        } else {
+            init.options.push(args[at].clone())
+        }
+        at = at + 1
+    }
+    init
+}
+
+/// Whether a remote command talks to the remote, rather than only changing config.
+fn remote_needs_network(args: [std.bytes.Bytes]) -> bool {
+    for arg in args[1..args.len()] {
+        let given = text(arg)
+        if one_of(given, ["update", "prune", "show", "set-head"]) { return true }
+        if !given.starts_with("-") { return false }
+    }
+    false
+}
+
+/// A `remote add` without its fetch.
+pub struct RemoteAdd { args: Vec<std.bytes.Bytes>, name: std.bytes.Bytes, fetch: bool = false }
+
+fn read_remote_add(args: [std.bytes.Bytes]) -> RemoteAdd fails { Stop } {
+    let adding = RemoteAdd { args: words(["remote", "add"]), name: word("") }
+    let at: u64 = 2
+    while at < args.len() {
+        let option = text(args[at])
+        if one_of(option, ["-f", "--fetch"]) {
+            adding.fetch = true
+        } else if option == "--no-fetch" {
+            adding.fetch = false
+        } else {
+            adding.args.push(args[at].clone())
+            if one_of(option, ["-t", "--track", "-m", "--master"]) {
+                adding.args.push(value_after(args, at)?)
+                at = at + 1
+            } else if !option.starts_with("-") && adding.name.is_empty() {
+                adding.name = args[at].clone()
+            }
+        }
+        at = at + 1
+    }
+    adding
+}
+
+/// A `worktree add` without its checkout.
+pub struct WorktreeAdd { args: Vec<std.bytes.Bytes> = [], path: Option<str> = .None, checkout: bool = true, lock: bool = false }
+
+fn read_worktree_add(args: [std.bytes.Bytes]) -> WorktreeAdd fails { Stop } {
+    let adding = WorktreeAdd {}
+    let ended = false
+    let at: u64 = 2
+    while at < args.len() {
+        let option = text(args[at])
+        if !ended && option == "--no-checkout" {
+            adding.checkout = false
+        } else if !ended && option == "--checkout" {
+        } else {
+            adding.args.push(args[at].clone())
+            if ended || !option.starts_with("-") {
+                if adding.path.is_none() { adding.path = .Some(path_of(args[at])?) }
+            } else if option == "--" {
+                ended = true
+            } else if option == "--lock" {
+                adding.lock = true
+            } else if one_of(option, ["-b", "-B", "--reason"]) {
+                adding.args.push(value_after(args, at)?)
+                at = at + 1
+            }
+        }
+        at = at + 1
+    }
+    adding
+}
+
+/// The worktrees and paths a `worktree` command names.
+fn worktree_operands(args: [std.bytes.Bytes]) -> Vec<str> fails { Stop } {
+    let named: Vec<str> = []
+    let ended = false
+    let at: u64 = 2
+    while at < args.len() {
+        let option = text(args[at])
+        if option == "--" {
+            ended = true
+        } else if !ended && option == "--reason" {
+            at = at + 1
+        } else if ended || !option.starts_with("-") {
+            named.push(path_of(args[at])?)
+        }
+        at = at + 1
+    }
+    named
+}
+
+/// The one worktree in `git worktree list --porcelain -z` that `named` or `path` stands for.
+fn worktree_named(listing: str, named: str, path: str) -> str fails { Stop } {
+    let found: Vec<str> = []
+    for line in listing.split("\0") {
+        let entry: Option<str> = try std.text.strip_prefix(line, "worktree ")
+        let .Some(rest) = entry else { continue }
+        if rest == path || rest.ends_with("/$named") { found.push(rest) }
+    }
+    if found.len() != 1 { fail refusal("no worktree named $named") }
+    found[0].clone()
+}

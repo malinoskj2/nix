@@ -481,7 +481,7 @@ shows: status and diff polling, commits, worktree creation and removal, pull,
 clone, fetch and push. Sandboxes can write those repositories' `.git/config`,
 `.git/info/attributes`, worktree config and `.gitattributes`, and plain Git
 runs programs they name. Orca's `git`, `gh` and `glab` calls therefore go
-through a wrapper (`pkgs/vendor/orca-ade/host-git.sh`, selected by
+through a wrapper (`pkgs/cli/orca-host-git`, selected by
 `ORCA_HOST_GIT_PATH`). `gh` and `glab` find it as `git` on their PATH, so the
 Git they run is covered too.
 

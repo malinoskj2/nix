@@ -1,0 +1,34 @@
+namespace hostgit
+
+fn repository(gitdir: str, common: str, top: Option<str>) -> Repository {
+    Repository { gitdir: gitdir.clone(), common: common.clone(), top: top.clone() }
+}
+
+test "the repository is read from rev-parse's lines" {
+    assert read_repository("/r/.git\n/r/.git\ntrue\n/r\n")? == .Some(repository("/r/.git", "/r/.git", .Some("/r")))
+    assert read_repository("/r/.git\n/r/.git\nfalse\n\n")? == .Some(repository("/r/.git", "/r/.git", .None))
+    assert read_repository("")? == .None
+}
+
+test "a newline in a path is refused" {
+    let read: Result<Option<Repository>, Stop> = try read_repository("/r\n/x/.git\n/r/.git\ntrue\n/r\n")
+    assert read == .Err(refusal("can't read the repository's paths"))
+}
+
+test "only the work tree's own Git directories belong to it" {
+    let plain = repository("/r/.git", "/r/.git", .Some("/r"))
+    assert plain.owns("/r/.git", "/r")
+    assert !plain.owns("/other/.git", "/r")
+    let submodule = repository("/top/.git/modules/s", "/top/.git/modules/s", .Some("/top/s"))
+    assert submodule.owns("/top/.git/modules/s", "/top/s")
+    let linked = repository("/main/.git/worktrees/w", "/main/.git", .Some("/w"))
+    assert linked.owns("/main/.git", "/w")
+    assert linked.owns("/main/.git/worktrees/w", "/w")
+    assert !repository("/evil/worktrees/w", "/evil", .Some("/w")).owns("/evil", "/w")
+}
+
+test "the root directory holds everything" {
+    assert inside("/home", "/")
+    assert inside("/a/b", "/a")
+    assert !inside("/ab", "/a")
+}

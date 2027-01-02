@@ -1,0 +1,108 @@
+namespace hostgit
+
+/// Outside the jail, no hook the repository configures or keeps in its hooks directory runs.
+const EVENTS: [str; 28] = [
+    "applypatch-msg", "pre-applypatch", "post-applypatch", "pre-commit", "pre-merge-commit", "prepare-commit-msg", "commit-msg",
+    "post-commit", "pre-rebase", "post-checkout", "post-merge", "pre-push", "pre-receive", "update", "proc-receive", "post-receive",
+    "post-update", "reference-transaction", "push-to-checkout", "pre-auto-gc", "post-rewrite", "sendemail-validate",
+    "fsmonitor-watchman", "p4-changelist", "p4-prepare-changelist", "p4-post-changelist", "p4-pre-submit", "post-index-change",
+]
+
+/// Every program Git could start, with its default.
+const PINNED: [(str, str); 7] = [
+    ("core.askPass", ""), ("core.sshCommand", "ssh"), ("gpg.program", "gpg"), ("gpg.openpgp.program", "gpg"),
+    ("gpg.x509.program", "gpgsm"), ("gpg.ssh.program", "ssh-keygen"), ("gpg.ssh.defaultKeyCommand", ""),
+]
+
+/// System, global and Orca's own command-line config. Repository config is never enumerated,
+/// because it can change between any two reads: every program it could name is pinned.
+pub struct Trusted {
+    /// The last value of each key, by its name in lower case.
+    values: Map<str, str>
+    credential_helpers: Vec<str>
+    /// The hooks named for pre-push, in order, and the command of every hook.
+    pre_push: Vec<str>
+    commands: Map<str, str>
+}
+
+/// Reads `git config --list --show-scope -z`, which prints each scope and then `key\nvalue`.
+fn read_trusted(listing: [u8]) -> Trusted fails { Stop } {
+    let trusted = Trusted { values: Map.new(), credential_helpers: [], pre_push: [], commands: Map.new() }
+    let at: u64 = 0
+    let is_scope = true
+    while at < listing.len() {
+        let end = std.bytes.find_byte(listing, at, listing.len(), 0)
+        if !is_scope { trusted.take(listing[at..end])? }
+        is_scope = !is_scope
+        at = end + 1
+    }
+    trusted
+}
+
+priv fn Trusted.take(mut trusted: Trusted, entry: [u8]) fails { Stop } {
+    let split = std.bytes.find_byte(entry, 0, entry.len(), '\n')
+    let key = std.text.from_utf8_lossy(entry[0..split])
+    let lower = key.lower()
+    if !one_of(lower.split(".")[0], ["core", "credential", "gpg", "hook", "ssh"]) { return }
+    let value = std.text.from_utf8_slice(entry[std.num.min(split + 1, entry.len())..entry.len()]) catch {
+        std.Malformed { .. } => fail refusal("the global Git config's $key isn't UTF-8"),
+    }
+    if lower.starts_with("credential.") && lower.ends_with("helper") { trusted.credential_helpers.push("$key=$value") }
+    if lower.starts_with("hook.") && lower.ends_with(".event") && lower.len() > "hook..event".len() {
+        let name = key["hook.".len()..key.len() - ".event".len()].clone()
+        if value == "pre-push" && !trusted.pre_push.contains(name) { trusted.pre_push.push(name) }
+    }
+    if lower.starts_with("hook.") && lower.ends_with(".command") && lower.len() > "hook..command".len() {
+        trusted.commands.insert(key["hook.".len()..key.len() - ".command".len()].clone(), value.clone())
+    }
+    trusted.values.insert(lower, value)
+}
+
+/// What to set on every command, in the jail or outside it.
+fn Trusted.overrides(trusted: Trusted) -> Vec<str> {
+    // Housekeeping prunes worktrees, and in the jail every one outside the repository looks deleted.
+    // On the host it reads gc.recentObjectsHook, a list that a command-line value only adds to.
+    let out = settings([
+        "core.fsmonitor=false", "core.pager=cat", "core.alternateRefsCommand=true", "gc.auto=0", "maintenance.auto=false",
+    ])
+    for (key, default) in PINNED { set(mut out, "$key=${trusted.values.lookup(key.lower()) ?? default}") }
+    // An empty helper empties the list, URL-scoped helpers included, before the trusted ones return.
+    set(mut out, "credential.helper=")
+    for helper in trusted.credential_helpers { set(mut out, helper) }
+    out
+}
+
+/// What to set as well on a command outside the jail.
+fn Trusted.host_overrides(trusted: Trusted) -> Vec<str> {
+    let out = settings(["core.hooksPath=${trusted.values.lookup("core.hookspath") ?? "/dev/null"}", "fetch.writeCommitGraph=false"])
+    for event in EVENTS { set(mut out, "hook.$event.enabled=false") }
+    out
+}
+
+/// The commands of the pre-push hooks that are on.
+fn Trusted.pre_push_commands(trusted: Trusted) -> Vec<str> {
+    let out: Vec<str> = []
+    for name in trusted.pre_push {
+        if trusted.values.lookup("hook.${name.lower()}.enabled") == .Some("false") { continue }
+        if trusted.commands.lookup(name) is .Some(command) && !command.is_empty() { out.push(command) }
+    }
+    out
+}
+
+/// The path in a global setting, with `~` for the home directory.
+fn Trusted.path(trusted: Trusted, key: str, home: str) -> Option<str> {
+    let value = trusted.values.lookup(key)?
+    if value.is_empty() { return .None }
+    .Some(if value.starts_with("~") { "$home${value[1..value.len()]}" } else { value })
+}
+
+fn settings(values: [str]) -> Vec<str> {
+    let out: Vec<str> = []
+    for value in values { set(mut out, value) }
+    out
+}
+
+fn set(mut out: Vec<str>, value: str) {
+    out.push("-c")
+    out.push(value.clone())
+}
