@@ -394,6 +394,30 @@ test("keeps entries whose content changes or that become tracked during the tran
   assert.ok(s.lines.some((l) => l.includes("tracked by git")));
 });
 
+test("keeps a folder that got a name that isn't UTF-8 during the transfer, and says why", () => {
+  const f = fixture();
+  const kept = put(path.join(f.tmp, "a/b/old.bin"), "old!", 45);
+  const beside = put(path.join(f.tmp, "a/beside.bin"), "old!", 45);
+  ageTree(path.join(f.tmp, "a"), 45);
+  const s = sweep(f, beforeTrackedCheck(f, 2, `touch "$(printf '%s/late\\377' '${path.dirname(kept)}')"`));
+  assert.equal(s.status, 0);
+  assert.ok(fs.existsSync(kept));
+  assert.ok(!fs.existsSync(beside));
+  assert.ok(s.lines.some((l) => l.startsWith("kept .tmp/a/b: holds 'late")), s.output);
+});
+
+test("an emptied folder that can't be removed fails the run", () => {
+  const f = fixture();
+  const held = path.join(f.tmp, "a/b");
+  put(path.join(held, "old.bin"), "old!", 45);
+  ageTree(path.join(f.tmp, "a"), 45);
+  const s = sweep(f, beforeTrackedCheck(f, 2, `chmod 555 '${path.dirname(held)}'`));
+  fs.chmodSync(path.dirname(held), 0o755);
+  assert.equal(s.status, 1);
+  assert.ok(fs.existsSync(held));
+  assert.ok(s.lines.some((l) => l.includes(".tmp/a/b: Permission denied")), s.output);
+});
+
 test("keeps originals when the transfer fails", () => {
   const f = fixture();
   put(path.join(f.tmp, "shots/old.png"), "old", 45);

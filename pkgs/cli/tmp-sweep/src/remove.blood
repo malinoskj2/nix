@@ -62,6 +62,19 @@ fn remove_cache(plan: Plan, cache: Candidate) needs { std.os.Libc } fails { Refu
     remove_tree(parent, name)?
 }
 
+/// What an open directory holds, or why nothing in it may go.
+priv enum Contents { Entries { entries: Vec<std.sys.DirEntry> }, Kept { reason: str } }
+
+/// Lists `dir` through its descriptor, so that a directory that took its place isn't listed instead.
+priv fn list_open(dir: std.os.DirFd) -> Contents needs { std.os.Libc } fails { std.os.Errno } {
+    let listing = std.os.list_dir_lossless("/proc/self/fd/${dir.borrow().raw_fd()}")?
+    for entry in listing.entries { if entry.name == ".git" { return .Kept("holds a Git checkout") } }
+    if !listing.invalid.is_empty() {
+        return .Kept("holds '${std.text.from_utf8_lossy(listing.invalid[0])}', a name that isn't UTF-8")
+    }
+    .Entries(listing.entries.clone())
+}
+
 /// Removes a cache directory, refusing to enter a nested Git checkout.
 priv fn remove_tree(parent: std.os.DirFd, name: str) needs { std.os.Libc } fails { Refused } {
     empty_tree(open_child(parent, name)?, name)?
@@ -70,8 +83,10 @@ priv fn remove_tree(parent: std.os.DirFd, name: str) needs { std.os.Libc } fails
 
 priv fn empty_tree(move dir: std.os.DirFd, name: str) needs { std.os.Libc } fails { Refused } {
     defer dir.close_quiet()
-    let entries = dir.list_dir() catch { error => fail refused(name, error) }
-    for entry in entries { if entry.name == ".git" { fail Refused { reason: "$name holds a Git checkout" } } }
+    let entries = match list_open(dir) catch { error => fail refused(name, error) } {
+        .Entries(entries) => entries.clone(),
+        .Kept(reason) => fail Refused { reason: "$name $reason" },
+    }
     for entry in entries {
         if is_dir(stat_child(dir, entry.name)?) { remove_tree(dir, entry.name)? } else {
             dir.unlink_at(entry.name, 0) catch { error => fail refused(entry.name, error) }
@@ -118,8 +133,10 @@ priv fn Remover.entry(remover: Remover, mut run: Run, plan: Plan, dir: std.os.Di
     match std.sys.stat_meta(stat).kind {
         .Dir => {
             let kept = remover.tree(mut run, plan, open_child(dir, name)?, member, identity(stat))?
-            // It stays as long as something in it does.
-            if kept.is_none() { dir.unlink_at(name, std.os.AT_REMOVEDIR) ?? () }
+            if kept.is_none() && (try dir.unlink_at(name, std.os.AT_REMOVEDIR)) is .Err(error) {
+                // It stays as long as something in it does.
+                if error.code != std.os.ENOTEMPTY && error.code != std.os.EEXIST { fail refused(member, error) }
+            }
             kept
         },
         .Symlink => remover.link(dir, name, member)?,
@@ -134,8 +151,10 @@ priv fn Remover.tree(remover: Remover, mut run: Run, plan: Plan, move dir: std.o
 {
     defer dir.close_quiet()
     if identity(stat_dir(dir, member)?) != id { return .Some("replaced while removing") }
-    let entries = dir.list_dir() catch { error => fail refused(member, error) }
-    for entry in entries { if entry.name == ".git" { return .Some("holds a Git checkout") } }
+    let entries = match list_open(dir) catch { error => fail refused(member, error) } {
+        .Entries(entries) => entries.clone(),
+        .Kept(reason) => return .Some(reason),
+    }
     for entry in entries {
         let child = "$member/${entry.name}"
         let stat = stat_child(dir, entry.name)?
